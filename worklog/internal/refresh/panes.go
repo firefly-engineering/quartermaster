@@ -79,7 +79,7 @@ func (s BlockedState) WaitsOnDeveloper(r *record.Record, boxed func(*record.Reco
 	if r.Blocked {
 		return true
 	}
-	since, ok := s.entries[r.ID][r.Pane]
+	since, ok := s.entries[r.ID][paneKey(r, r.Pane)]
 	if !ok || since.After(now) {
 		return false
 	}
@@ -97,7 +97,7 @@ func (s BlockedState) Untimed(r *record.Record, boxed func(*record.Record) bool)
 	if !s.kept || r == nil || r.Blocked || !SandboxedUnattended(boxed, r) {
 		return false
 	}
-	_, ok := s.entries[r.ID][r.Pane]
+	_, ok := s.entries[r.ID][paneKey(r, r.Pane)]
 	return !ok
 }
 
@@ -111,9 +111,9 @@ func (p Plan) KeepBlockedPanes() error {
 }
 
 // paneOp is a change to what a record says of its pane: `blocked`, and the pane itself when
-// drop. pane is the one read, which Apply checks again.
+// drop. pane is the one read, on machine on, which Apply checks again.
 type paneOp struct {
-	id, pane      string
+	id, pane, on  string
 	blocked, drop bool
 }
 
@@ -122,7 +122,9 @@ type paneOp struct {
 // unattended record's pane stays out of *Waiting on you* until it has been blocked past
 // BlockedPanes.After; an attended or unsandboxed one is marked at once. It plans only a change.
 // It also drops the pane of a refused publish whose tab is closed, which is nobody's any more.
-// A rex failure leaves every record and stored blocked timestamp as it is, with a warning.
+// Each pane is looked for on its own machine's rex. One that fails leaves its records and their stored
+// blocked timestamps as they are, with a warning, but for another machine that does not answer, which
+// Plan.Unanswered says.
 func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 	nowFn := time.Now
 	after := config.DefaultBlockedAfter
@@ -145,7 +147,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 
 	var marked []*record.Record
 	for _, rec := range recs {
-		if (rec.Pane != "" || rec.Blocked) && !g.paneAway(rec) { // rex here may have another pane of that id
+		if rec.Pane != "" || rec.Blocked {
 			marked = append(marked, rec)
 		}
 	}
@@ -153,33 +155,49 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 		p.blockedState = timeSnapshot{path: path, pattern: blockedPanesFile + ".*", write: path != "" && len(old.Entries) > 0, state: next}
 		return
 	}
-	agents, err := g.agents(ctx)
-	if err != nil {
-		p.warnings = append(p.warnings, "which panes are blocked was not read: rex: "+err.Error())
-		return
-	}
-	byPane := map[string]rex.Agent{}
-	for _, a := range agents {
-		byPane[a.Pane] = a
-	}
+	byPane := map[string]map[string]rex.Agent{} // by machine; nil for one whose agents could not be read
 	for _, rec := range marked {
-		a, found := byPane[rec.Pane]
+		at := g.server(rec)
+		on, read := byPane[at.Machine]
+		if !read {
+			agents, err := at.Agents(ctx)
+			switch {
+			case err == nil:
+				on = map[string]rex.Agent{}
+				for _, a := range agents {
+					on[a.Pane] = a
+				}
+			case at.Machine == "":
+				p.warnings = append(p.warnings, "which panes are blocked was not read: rex: "+err.Error())
+			case at.Why() == nil:
+				p.warnings = append(p.warnings, "which panes of machine "+at.Machine+" are blocked was not read: rex: "+err.Error())
+			}
+			byPane[at.Machine] = on
+		}
+		key := paneKey(rec, rec.Pane)
+		if on == nil || g.silent(rec) {
+			if since, ok := old.Entries[rec.ID][key]; ok {
+				next.set(rec.ID, key, since)
+			}
+			continue
+		}
+		a, found := on[rec.Pane]
 		open := rec.Open() && !p.movesToFinished(rec.ID)
 		isBlocked := open && found && a.IsBlocked()
 		blocked := false
 		if isBlocked {
 			if SandboxedUnattended(g.Run.Published, rec) {
-				since, ok := old.Entries[rec.ID][rec.Pane]
+				since, ok := old.Entries[rec.ID][key]
 				if !ok || since.After(now) {
 					since = now
 				}
-				next.set(rec.ID, rec.Pane, since)
+				next.set(rec.ID, key, since)
 			}
 			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Published, now, after)
 		}
-		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: blocked}
+		op := paneOp{id: rec.ID, pane: rec.Pane, on: rec.PaneMachine, blocked: blocked}
 		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {
-			_, err := g.Rex.PaneGet(ctx, rec.Pane)
+			_, err := at.Rex.PaneGet(ctx, rec.Pane)
 			op.drop = rex.Code(err) == rex.PaneNotFound
 		}
 		if op.blocked != rec.Blocked || op.drop {
@@ -206,7 +224,7 @@ func (p Plan) applyPanes(tx *record.Tx) (applied []Applied, skipped []Skipped, e
 			skipped = append(skipped, Skipped{Item: op.id, Reason: err.Error()})
 			continue
 		}
-		if r.Pane != op.pane || r.PaneMachine != "" || op.blocked && !r.Open() {
+		if r.Pane != op.pane || r.PaneMachine != op.on || op.blocked && !r.Open() {
 			continue
 		}
 		a := Applied{Applied: run.Applied{Item: r.ID, From: r.State.String(), To: r.State.String()}}

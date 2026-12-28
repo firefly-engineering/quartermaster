@@ -30,8 +30,10 @@ type RefreshOutput struct {
 	Waits        []refresh.Wait    `json:"waits,omitempty" jsonschema:"the sandboxed runs whose rework, response or rebase waits for its environment to be prepared for the project, which only the developer does"`
 	Started      []refresh.Started `json:"started,omitempty" jsonschema:"the sandboxed runs whose agent for a rework, response or rebase this refresh started in a named environment, which is so prepared for the project"`
 	KeptTabs     []refresh.KeptTab `json:"kept_tabs,omitempty" jsonschema:"the DONE or DROPPED records whose tabs refresh could not close because their agents are working or blocked, once that has lasted longer than the configured time"`
-	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
-	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a run claimed in an environment the config no longer has, or a deprecated config key, or a dashboard file with the developer's edits of what is now generated differently, or lacking a view or formula; none when all is well"`
+	// Unanswered is what refresh knows nothing of: bosun raises an event for each (ADR 0018).
+	Unanswered []refresh.Unanswered `json:"unanswered,omitempty" jsonschema:"the configured machines that are not this one and whose rex server does not answer, or that a record names and the config lacks, each with its records, which were left as they are; absent when all answer"`
+	Rituals    []ritual.State       `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
+	Warnings   []string             `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a run claimed in an environment the config no longer has, or a deprecated config key, or a dashboard file with the developer's edits of what is now generated differently, or lacking a view or formula; none when all is well"`
 }
 
 // refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
@@ -105,7 +107,10 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
-	closed, kept, err := rec.CloseRead(ctx, s, date, "refresh", func(*record.Record) bool { return true })
+	silent := plan.Unanswered()
+	closed, kept, err := rec.CloseRead(ctx, s, date, "refresh", func(r *record.Record) bool {
+		return !slices.ContainsFunc(silent, func(u refresh.Unanswered) bool { return slices.Contains(u.Items, r.ID) })
+	})
 	applied = append(applied, closed...)
 	for _, k := range kept {
 		// An IN_REVIEW record's is skipped by the plan already.
@@ -137,7 +142,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	w := recordWritten(filepath.Join(vault, record.Dir), plan.Written(res))
 	return RefreshOutput{Written: Written(w),
-		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Waits: plan.Waits(), Started: plan.Started(), KeptTabs: plan.KeptTabs(), Rituals: rituals, Warnings: warnings}, nil
+		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Waits: plan.Waits(), Started: plan.Started(), KeptTabs: plan.KeptTabs(), Unanswered: silent, Rituals: rituals, Warnings: warnings}, nil
 }
 
 // reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved, its writes dated
@@ -150,7 +155,7 @@ func (d Deps) reconciler(date string) refresh.Reconciler {
 		Watch:        &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
 		KeptTabs:     &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
 		BlockedPanes: &refresh.BlockedPanes{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.BlockedAfter), Now: d.Now},
-		Tracker:      trk, Rex: runs.Rex, JJ: runs.JJ, Git: runs.Git, GH: runs.GH,
+		Tracker:      trk, Rex: runs.Rex, Machines: runs.Machines, JJ: runs.JJ, Git: runs.Git, GH: runs.GH,
 		Projects: runs.Projects, TrustFiles: d.Config.TrustFiles(), Environment: runs.Environment, Models: d.Config.Models, Harnesses: d.Config.Harness,
 		Sources: trk,
 		Run:     runs.Settings,

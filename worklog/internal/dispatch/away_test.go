@@ -131,6 +131,7 @@ func TestFreshOnAnotherMachine(t *testing.T) {
 		return nil, nil, 0
 	}})
 	m.Client = f.rex.Client().On("shirka")
+	stocked(t, m, root)
 	here := f.away(t, m, root)
 	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)

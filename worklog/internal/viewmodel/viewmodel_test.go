@@ -254,3 +254,19 @@ func TestRowFields(t *testing.T) {
 		t.Errorf("row %+v", r)
 	}
 }
+
+// A row says which machine its pane and its run are on when that is not this one.
+func TestRowNamesAnotherMachine(t *testing.T) {
+	t.Parallel()
+	front := map[string]string{
+		"away": "state: TODO\nkind: issue\nws: /w\npane: s/p\nmachine: shirka\npane_machine: shirka\n",
+		"here": "state: TODO\nkind: issue\nws: /w\npane: s/p\nmachine: ash\npane_machine: ash\n",
+	}
+	cfg := config.Config{Machine: map[string]config.Machine{"ash": {}, "shirka": {Rex: "shirka"}}}
+	for id, want := range map[string]string{"away": "shirka", "here": ""} {
+		r := vm.Of(vm.In{Records: records(t, front, id), Config: cfg}).Section(vm.SectionBacklog).Rows[0]
+		if r.PaneMachine != want || r.Machine != want {
+			t.Errorf("%s: pane on %q, run on %q, want %q", id, r.PaneMachine, r.Machine, want)
+		}
+	}
+}

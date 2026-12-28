@@ -1,11 +1,12 @@
 // Package placement picks which machine of its project's pool a run goes to and how it is isolated
 // there (ADR 0033): [Choose], pure, over the machines as they are now, and [None], why there is
-// none and whether that is a wait. What is configured, what is running and which machines answer
-// are its caller's to find out.
+// none and whether that is a wait. What is configured, what is running, which machines answer and what
+// each lacks of what it declares are its caller's to find out.
 package placement
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -21,6 +22,10 @@ type Machine struct {
 	Max          int      // the most runs at once; 0 is no cap
 	Running      []string // the ids of the records whose runs hold a place there
 	Answers      bool     // whether it can be reached
+	// Broken is why it takes no run for now, and Missing each of Capabilities and Harnesses that was
+	// looked for and is not there, to why.
+	Broken  string
+	Missing map[string]string
 }
 
 // free is how many more runs m takes.
@@ -103,6 +108,37 @@ func (w Want) Fit(m Machine) (isolation, unfit string) {
 	return "", fmt.Sprintf("%s %s", m, strings.Join(why, ", and "))
 }
 
+// fails is why a run that m would give isolation cannot go there for now, as m's preflight failed; "" when
+// it can. A boundary that is not there is not left for another isolation: it was declared, and is to be
+// repaired.
+func (w Want) fails(m Machine, isolation string) string {
+	if m.Broken != "" || len(m.Missing) == 0 {
+		return m.Broken
+	}
+	without := func(names ...string) bool { // it can go there with none of names
+		has := func(all []string) []string {
+			return slices.DeleteFunc(slices.Clone(all), func(n string) bool { return slices.Contains(names, n) })
+		}
+		left := m
+		left.Capabilities, left.Harnesses = has(m.Capabilities), has(m.Harnesses)
+		kept, unfit := w.Fit(left)
+		return unfit == "" && kept == isolation
+	}
+	missing := slices.Sorted(maps.Keys(m.Missing))
+	if without(missing...) {
+		return ""
+	}
+	alone := slices.DeleteFunc(slices.Clone(missing), func(name string) bool { return without(name) })
+	if len(alone) == 0 {
+		alone = missing // several harnesses, any of which would do
+	}
+	var why []string
+	for _, name := range alone {
+		why = append(why, name+": "+m.Missing[name])
+	}
+	return strings.Join(why, ", ")
+}
+
 const noHarness = "no harness the run may start on"
 
 // starts reports whether m has a harness the run may start on, isolated as kind.
@@ -114,22 +150,24 @@ func (w Want) starts(m Machine, kind string) bool {
 // None is why no machine of a pool can take a run now.
 type None struct {
 	// Unfit says of each machine that could never take it what it lacks, Full of each that could
-	// which runs hold its places, and Silent of each that could that it does not answer.
-	Unfit, Full, Silent []string
+	// which runs hold its places, Silent of each that could that it does not answer, and Failing of each
+	// that could what its preflight found.
+	Unfit, Full, Silent, Failing []string
 }
 
-// Waits reports whether some machine could take the run, once it has a place or answers.
-func (n *None) Waits() bool { return len(n.Full)+len(n.Silent) > 0 }
+// Waits reports whether some machine could take the run, once it has a place, answers or is
+// repaired.
+func (n *None) Waits() bool { return len(n.Full)+len(n.Silent)+len(n.Failing) > 0 }
 
 func (n *None) Error() string {
 	if n.Waits() {
-		return strings.Join(slices.Concat(n.Full, n.Silent), "; ")
+		return strings.Join(slices.Concat(n.Full, n.Silent, n.Failing), "; ")
 	}
 	return "no machine of its pool can take it: " + strings.Join(n.Unfit, "; ")
 }
 
 // Choose picks the machine of pool that a run which wants w goes to. Of those that fit it, that
-// answer and that are under their cap, it is the one with the most free slots, the first in the
+// answer, whose preflight does not fail for it and that are under their cap, it is the one with the most free slots, the first in the
 // pool's order when several have as many; one with no cap is as free as can be. The error is a *None.
 func Choose(pool []Machine, w Want) (Choice, error) {
 	var none None
@@ -142,6 +180,8 @@ func Choose(pool []Machine, w Want) (Choice, error) {
 			none.Unfit = append(none.Unfit, unfit)
 		case !m.Answers:
 			none.Silent = append(none.Silent, fmt.Sprintf("%s does not answer", m))
+		case w.fails(m, isolation) != "":
+			none.Failing = append(none.Failing, fmt.Sprintf("%s fails its preflight: %s", m, w.fails(m, isolation)))
 		case m.free() <= 0:
 			none.Full = append(none.Full, fmt.Sprintf("%s is at its cap (%d/%d): ^%s", m, len(m.Running), m.Max, strings.Join(m.Running, ", ^")))
 		case m.free() > most:

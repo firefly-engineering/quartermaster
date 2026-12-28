@@ -1020,7 +1020,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	if m.id != "" {
 		own = prev.Tier
 	}
-	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Marker().Model, prev.Marker().Harness) {
+	if r.holds(m.repo, tier, ref) || r.runPreflightHolds(m.repo, own, prev.Marker()) {
 		return candidate{}, false
 	}
 	c := m.candidate

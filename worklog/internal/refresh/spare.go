@@ -19,7 +19,7 @@ type spare struct{ id, ws string }
 func (g *gatherer) spares(ctx context.Context, recs []*record.Record, p *Plan) {
 	for _, rec := range recs {
 		over := rec.State == note.Done || rec.State == note.Dropped || rec.State == note.Todo || rec.Phase == record.PhasePublished
-		if rec.SpareWS == "" || !over || rec.Pane != "" && rec.WS != "" {
+		if rec.SpareWS == "" || !over || rec.Pane != "" && rec.WS != "" || g.silent(rec) {
 			continue
 		}
 		if g.deps().Misplaced(rec, rec.SpareWS) {

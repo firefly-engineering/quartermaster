@@ -314,7 +314,8 @@ func TestRefreshRemovesTheSpareCheckoutElsewhere(t *testing.T) {
 			v.add("r-1", fm+"kind: issue\nref: o/r#1\nmachine: shirka\nspare_environment: none\nspare_ws: "+spare+"\n")
 			here, there := environmenttest.New(t), environmenttest.New(t)
 			cfg := config.Config{Machine: map[string]config.Machine{"shirka": {Rex: "shirka"}}}
-			rec := Reconciler{Rex: rextest.New(t).Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
+			rec := Reconciler{Rex: rextest.New(t).Client(), Machines: map[string]rex.Client{"shirka": rextest.New(t).Client()},
+				Git: noGit, Projects: config.Projects{Root: "/src"},
 				Tracker:     tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("OPEN", "", "")}}}).run),
 				Environment: environment.Set{Default: here, Away: cfg.Elsewhere, Elsewhere: map[string]environment.Environment{"shirka": there}}}
 			rec.Run.Away = func(r *record.Record, ws string) bool { return dispatch.Away(cfg, r, ws) }

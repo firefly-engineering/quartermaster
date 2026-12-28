@@ -362,6 +362,37 @@ func TestTickPreflight(t *testing.T) {
 	wantOutput(t, f.mustRun(), warning)
 }
 
+// TestTickMachines: a machine that stops answering is one line and one event, closed once it answers; one
+// that lacks what it declares is another, and holds none of the work of a project that has another machine.
+func TestTickMachines(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "[dispatch]\nmax = 4\n"+dispatchTOML("o/web", tiers(t)[0], 2))
+	f.issues("o/web", `[{"number":5,"title":"Web","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}]}]`)
+	f.wl.on("rituals ", `{"models":[{"name":"weak","channels":[{"harness":"plain","quota":{"account":"a"}}]}],"tier_minimum":{"default":"weak"},"harnesses":{"plain":{"kind":"claude","account":"a"}}}`)
+	f.wl.on("projects ", `{"default_accounts":["a"],"projects":[{"repo":"o/web","accounts":["a"],"elsewhere":true}]}`)
+	f.wl.on("record ", `{"record":null}`)
+	f.wl.on(`item {"repo":"o/web","ref":"o/web#5"`, `{"record":{"id":"web-5","state":"TODO","kind":"issue"}}`)
+	f.wl.on("preflight ", `{"harnesses":[{"harness":"plain","failures":["harness plain: x"]}],"machines":[{"machine":"ash","failures":["nix: nix not found"]},{"machine":"shirka","unanswered":true,"failures":["no route"]}]}`)
+	f.wl.on("refresh ", `{"applied":[],"unanswered":[{"machine":"shirka","reason":"no route","items":["r-1","r-2"]}]}`)
+
+	out := f.mustRun()
+	wantOutput(t, out, "bosun: refresh: machine shirka does not answer, 2 record(s) left as they were: no route\n")
+	for _, event := range []string{"bosun-machine-silent-shirka", "bosun-machine-preflight-ash"} {
+		if n := len(f.calls.starting(`worklog item {"id":"` + event + `"`)); n != 1 {
+			t.Errorf("%d events %s, want one:\n%s", n, event, f.calls)
+		}
+	}
+	f.calls.want(t, dispatched("web-5"))
+	f.calls.lack(t, "bosun-machine-preflight-shirka")
+
+	f.wl.on("preflight ", `{"harnesses":[{"harness":"plain"}],"machines":[{"machine":"ash"},{"machine":"shirka"}]}`)
+	f.wl.on("refresh ", `{"applied":[]}`)
+	f.wl.on("read ", `{"records":[{"id":"bosun-machine-silent-shirka","kind":"event","state":"TODO","title":"x"},{"id":"bosun-machine-preflight-ash","kind":"event","state":"TODO","title":"x"}]}`)
+	f.calls.reset()
+	f.mustRun()
+	f.calls.want(t, `transition {"item":"bosun-machine-silent-shirka"`, `transition {"item":"bosun-machine-preflight-ash"`)
+}
+
 // TestTickReviewPreflight: a harness that fails the preflight of a reviewer alone raises an event and
 // its work is dispatched all the same, on the host; the event closes when the check passes, and when
 // the entry is gone.

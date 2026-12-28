@@ -37,7 +37,7 @@ Built today:
   line pipes into the same command with its own `--account <name>`.
 - `worklog decisions`: this month's spend and today's calls of the optional decision module, with
   their caps ([spec §9.4](docs/spec.md#94-decisions)). A CLI command only.
-- `worklog jump <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
+- `worklog jump [--machine <name>] <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
 - `worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>`: the ▶ button handler;
   flags are read before the first positional argument, and any `--config` or `--vault` given is handed on

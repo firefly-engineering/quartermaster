@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -22,12 +25,13 @@ type AttentionInput struct {
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked (with the record whose dispatch marker records it), except that a sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after"`
 	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING on the developer (its phase question, stuck, stalled, exited or refused-report, or its publish refused), and every open record labelled decision, triage, ritual or event"`
-	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or a record could not be read; and each sandboxed, unattended blocked pane held out of in_session that no refresh has timed yet"`
+	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, here or on another machine, or a record could not be read; and each sandboxed, unattended blocked pane held out of in_session that no refresh has timed yet"`
 }
 
 // InSessionView is a blocked agent pane.
 type InSessionView struct {
-	Pane      string `json:"pane" jsonschema:"the pane, <session_id>/<block_id>: what jump takes"`
+	Pane      string `json:"pane" jsonschema:"the pane, <session_id>/<block_id>: what jump takes, with --machine when machine is set"`
+	Machine   string `json:"machine,omitempty" jsonschema:"the configured machine whose rex has the pane; absent for this one"`
 	Agent     string `json:"agent" jsonschema:"the program in the pane, as claude"`
 	Name      string `json:"name,omitempty" jsonschema:"the agent's name, its block's label"`
 	Workspace string `json:"workspace,omitempty" jsonschema:"the pane's workspace label"`
@@ -43,17 +47,21 @@ type AsyncView struct {
 	Title   string `json:"title"`
 	State   string `json:"state"`
 	Stage   string `json:"stage,omitempty" jsonschema:"which agent's turn the item's run is at: implement, rework, review, respond or publish; absent with no run"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, what it asks in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
+	Why     string `json:"why" jsonschema:"blocked: an item whose agent waited at a prompt when last seen, on a machine that does not answer now; question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, what it asks in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
 	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled or exited: the item's summary, without its leading question:, stuck:, stalled: or worker exited:; why publish refused: the question it asks, with what was changed and what each choice does, or for a record refused before it kept that, the summary without publish refused:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
-	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
+	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: jump takes the item"`
+	// PaneMachine and Machine are viewmodel.Row's.
+	PaneMachine string `json:"pane_machine,omitempty" jsonschema:"the configured machine whose rex has the pane; absent for this one"`
+	Machine     string `json:"machine,omitempty" jsonschema:"the configured machine the item's run is on; absent for this one, or with no run"`
 	// Choices are record.Choices, as a developer or their agent makes them.
 	Choices []string `json:"choices,omitempty" jsonschema:"why publish refused: what the developer can do with the run: send back (a new agent takes up what was refused, in the same checkout) and, where --force passes the gate, publish anyway (worklog publish --force <id>); each is a link of the item's row on the dashboard, and only the developer's to make"`
 	Scope   string   `json:"scope,omitempty" jsonschema:"why ritual: what a lapse blocks, global, harness:<name> or project:<owner/repo>"`
 }
 
-// attention lists what waits on the user (ADR 0014): blocked agent panes, read from rex, and
+// attention lists what waits on the user (ADR 0014): blocked agent panes, read from the rex of every
+// machine, and
 // the open records that ask something or wait on a decision, as the dashboard's view model has them
 // (ADR 0031), those of a project switched off included. It never writes. Rex failing
 // leaves the records' half.
@@ -65,50 +73,67 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 	if err != nil {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("some records could not be read, so some items may be missing: %v", err))
 	}
-	byPane := map[string]*record.Record{}
+	type place struct{ machine, pane string } // an id is a pane's on its own machine alone
+	byPane := map[place]*record.Record{}
 	for _, r := range rs {
-		if r.Pane != "" && !d.paneAway(r) { // rex here may have another pane of that id
-			byPane[r.Pane] = r
+		if r.Pane == "" {
+			continue
 		}
+		at := place{pane: r.Pane}
+		if d.paneAway(r) {
+			at.machine = r.PaneMachine
+		}
+		byPane[at] = r
 	}
 
-	rc := d.Host.Rex
-	agents, err := rc.AgentList(ctx)
-	var labels map[string]string
-	if err == nil {
-		labels, err = workspaceLabels(ctx, rc)
-	}
-	if err != nil {
-		out.Warnings = append(out.Warnings, "in-session items are missing: "+err.Error())
-	}
+	servers := dispatch.NewServers(d.Host.Rex, dispatch.Rexes(d.Machines))
+	servers.Ask(ctx)
 	blocked := refresh.LoadBlockedPanes(d.StateDir)
 	now := time.Now().UTC()
 	if d.Now != nil {
 		now = d.Now().UTC()
 	}
 	after := time.Duration(d.Config.Refresh.BlockedAfter)
-	for _, a := range agents {
-		if !a.IsBlocked() {
-			continue
+	for _, machine := range append([]string{""}, slices.Sorted(maps.Keys(d.Machines))...) {
+		at := servers.On(machine)
+		agents, err := at.Agents(ctx)
+		var labels map[string]string
+		if err == nil {
+			labels, err = workspaceLabels(ctx, at.Rex)
 		}
-		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
-		if r, ok := byPane[a.Pane]; ok {
-			if !blocked.WaitsOnDeveloper(r, d.published, now, after) {
-				if blocked.Untimed(r, d.published) {
-					out.Warnings = append(out.Warnings, fmt.Sprintf("pane %s of %s reports blocked and no refresh has timed it yet: it is listed once a refresh has seen it blocked longer than [refresh] blocked_after; if this lasts, refresh is not running or cannot write blocked-panes.json", a.Pane, r.ID))
-				}
+		if err != nil {
+			on := ""
+			if machine != "" {
+				on = " of machine " + machine
+			}
+			out.Warnings = append(out.Warnings, "in-session items"+on+" are missing: "+err.Error())
+		}
+		for _, a := range agents {
+			if !a.IsBlocked() {
 				continue
 			}
-			v.Item, v.Project, v.Title = r.ID, r.Repo, r.Title
+			v := InSessionView{Pane: a.Pane, Machine: machine, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
+			if r, ok := byPane[place{machine, a.Pane}]; ok {
+				if !blocked.WaitsOnDeveloper(r, d.published, now, after) {
+					if blocked.Untimed(r, d.published) {
+						out.Warnings = append(out.Warnings, fmt.Sprintf("pane %s of %s reports blocked and no refresh has timed it yet: it is listed once a refresh has seen it blocked longer than [refresh] blocked_after; if this lasts, refresh is not running or cannot write blocked-panes.json", a.Pane, r.ID))
+					}
+					continue
+				}
+				v.Item, v.Project, v.Title = r.ID, r.Repo, r.Title
+			}
+			out.InSession = append(out.InSession, v)
 		}
-		out.InSession = append(out.InSession, v)
 	}
 
 	for _, r := range viewmodel.Of(viewmodel.In{Records: rs, Config: d.Config}).Waits {
-		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, Stage: string(r.Stage), Why: string(r.Why)}
+		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, PaneMachine: r.PaneMachine, Machine: r.Machine, Stage: string(r.Stage), Why: string(r.Why)}
 		switch r.Why {
 		case viewmodel.WhyBlocked:
-			continue // in_session has it, from rex
+			if r.PaneMachine == "" || servers.On(r.PaneMachine).Why() == nil {
+				continue // in_session has it, from rex
+			}
+			v.Text = viewmodel.AskBlocked // as far as is known
 		case viewmodel.WhyRefused:
 			v.Text = cmp.Or(r.Question, r.Reason)
 			for _, a := range r.Actions {

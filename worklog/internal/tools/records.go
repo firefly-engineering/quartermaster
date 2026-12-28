@@ -50,7 +50,7 @@ func recordView(r *record.Record) (RecordView, error) {
 		}
 	}
 	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
-		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Model: r.Model, Harness: r.Harness}
+		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Machine: r.Machine, Model: r.Model, Harness: r.Harness}
 	}
 	p, err := r.Prompt()
 	if err != nil {

@@ -183,7 +183,7 @@ func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
 		return err
 	}
 	cfg.ResolveAccounts(pcs.AccountsFor)
-	cfg.ResolveEnvironments(pcs.EnvironmentFor)
+	cfg.ResolveEnvironments(pcs.EnvironmentFor, pcs.ElsewhereFor)
 	cfg.Triage.FollowupLabel = pcs.FollowupLabel
 	cfg.NeedsLabelPrefix = pcs.NeedsLabelPrefix
 	byRepo := map[string]config.LinearSource{}

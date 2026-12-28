@@ -73,10 +73,12 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 	list(record.KeyBranch, r.Branches)
 	list(record.KeyForced, r.Forced)
 	field(record.KeyPane, r.Pane)
+	field(record.KeyPaneMachine, row.PaneMachine)
 	if r.Blocked {
 		field(record.KeyBlocked, viewmodel.AskBlocked)
 	}
 	field(record.KeyWS, r.WS)
+	field(record.KeyMachine, row.Machine)
 	field(record.KeyCreated, r.Created)
 	field(record.KeyChanged, r.Changed)
 	field(record.KeyClosed, r.Closed)

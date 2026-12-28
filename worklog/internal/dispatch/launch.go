@@ -33,6 +33,8 @@ type launch struct {
 	// machine is the configured machine the agent works on, whose harnesses alone it may start on: ""
 	// is this one with no name, or a reviewer's, and leaves them all.
 	machine string
+	// without is the harnesses of machine's that are not there, which the agent may not start on.
+	without []string
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none. paneOn is the machine it is on, as its record keeps it.
 	pane, prevWS, paneOn string
@@ -154,7 +156,9 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	}
 	if l.machine != "" {
 		has := cfg.Candidate(l.machine).Harnesses
-		cfg.Models = modelsOn(cfg, func(harness string) bool { return slices.Contains(has, harness) })
+		cfg.Models = modelsOn(cfg, func(harness string) bool {
+			return slices.Contains(has, harness) && !slices.Contains(l.without, harness)
+		})
 		needs += " on a harness of machine " + l.machine
 	}
 	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, l.repo, l.tier, l.previous)

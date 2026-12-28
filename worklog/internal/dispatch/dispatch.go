@@ -38,7 +38,9 @@
 // machine and isolation a fresh dispatch goes to, by placement, chosen and held under the machines'
 // own locks ([ErrBusy] when none is free, [ErrElsewhere] for a run that would be isolated on another
 // machine than this one). away.go is a run there: its machine as a launch reaches it (spot), and its checkout, a
-// clone made from a bundle. optout.go decides whether a run's issue opts out of the stages (OptedOut), and
+// clone made from a bundle. preflight.go checks a configured machine against what it declares
+// (PreflightMachine), which a dispatch does before it chooses one, and servers.go asks each machine's rex
+// server, so a pane's id is only ever looked up on its own (Servers). optout.go decides whether a run's issue opts out of the stages (OptedOut), and
 // whether its first report may yet be reworked (MayRework).
 //
 // A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
@@ -414,7 +416,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	release := at.release
 	defer func() { release() }() // when nothing was claimed
-	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
+	l.claimed, l.chosen, l.machine, l.without = at.claimed, at.chosen, at.machine, at.without
 	there, err := d.spot(at.machine)
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)

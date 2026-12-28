@@ -12,6 +12,10 @@
 // Refresh reads no bucket and no day's note: a record is one work item, whatever the day
 // (ADR 0021).
 //
+// A record's pane is asked about on the rex server of the machine that has it, and its checkouts removed on
+// theirs (ADR 0033). The records of a machine that does not answer are left as they are, whatever other
+// evidence there is, and [Plan.Unanswered] names it (rex.go).
+//
 // The evidence, per record that is not DONE or DROPPED:
 //
 //   - rex, for every record with a pane: `blocked` is set while the pane's agent waits at a
@@ -110,8 +114,11 @@ import (
 
 // Reconciler gathers the evidence for a refresh.
 type Reconciler struct {
-	Tracker  tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
-	Rex      rex.Client      // calls rex
+	Tracker tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
+	Rex     rex.Client      // calls this machine's rex
+	// Machines are the rex clients of the other configured machines, by their names. A record's pane is
+	// looked for on its own machine's alone.
+	Machines map[string]rex.Client
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
 	GH       Runner          // runs gh, to read the rate-limit budget and to publish; nil reads none and publishes nothing
 	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
@@ -202,6 +209,7 @@ type Plan struct {
 	waits        []Wait
 	started      []Started
 	keptTabs     []KeptTab
+	unanswered   []Unanswered // the machines that do not answer (rex.go)
 	warnings     []string
 	panes        []paneOp             // what records say of their panes (panes.go), changed after the moves
 	oldPanes     []oldPaneOp          // triage agents' old panes to drop (rex.go), after the panes
@@ -262,6 +270,12 @@ func (p Plan) KeptTabs() []KeptTab {
 	return slices.Clone(p.keptTabs)
 }
 
+// Unanswered returns the other machines whose rex server does not answer, by name, each with the records
+// that were left as they are for it.
+func (p Plan) Unanswered() []Unanswered {
+	return slices.Clone(p.unanswered)
+}
+
 // Warnings returns the findings Gather made that are not about one record's move, one line each:
 // a private task (ADR 0017) of a DONE record that bw would not read or close, or a trust file that
 // still names a checkout it removed. It forgets them.
@@ -283,6 +297,7 @@ type move struct {
 	ack       string // the summary an acked status writes
 	wasStatus string // the sent status when read, which Status replaces
 	pane, ws  string // the marker when read
+	paneOn    string // the machine of pane, as the record has it
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -290,12 +305,17 @@ type gatherer struct {
 	Reconciler
 	refs        map[note.Ref]evidence
 	members     map[string][]*record.Record // a batch's members, by the batch's id
-	agentList   []agent
-	agentsErr   error
-	agentsRead  bool
+	servers     *dispatch.Servers           // each machine's rex, its agents read once
 	watched     watched
 	keptRunning []keptObservation
 	keptUnknown map[keptKey]bool
+	left        map[string]bool // the records left as they are, by id: their machine did not answer
+}
+
+// gatherer is a gatherer that has asked nothing yet.
+func (r Reconciler) gatherer() *gatherer {
+	return &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, left: map[string]bool{}, members: map[string][]*record.Record{},
+		servers: dispatch.NewServers(r.Rex, r.Machines)}
 }
 
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the
@@ -307,10 +327,14 @@ type gatherer struct {
 // A record with a run is settled in its turn, and written then. What the order of that matters to
 // is kept by it: the follow-ups owed are filed before any record is checked, so a publish lists
 // them, and a batch comes after its members, whose moves it counts.
+//
+// Every other machine is asked first whether it answers. The records of one that does not are left as
+// they are, whatever else is known of them ([Plan.Unanswered]): an agent there may well be at work.
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
-	members := map[string][]*record.Record{}
-	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
+	g := r.gatherer()
+	members := g.members
 	var p Plan
+	g.servers.Ask(ctx)
 	recs = g.retryFollowups(ctx, &p, recs)
 	if p.err != nil {
 		return p
@@ -328,6 +352,11 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		if rec.Batch != "" {
 			members[rec.Batch] = append(members[rec.Batch], rec)
 		}
+		if g.silent(rec) {
+			g.left[rec.ID] = true
+			g.noteKeptTab(rec, rec.Pane, nil, true, "")
+			continue
+		}
 		switch rec.Kind {
 		case record.KindAction, record.KindRitual, record.KindEvent, record.KindDecision:
 			continue // the user's, or a view of a check: no ref to read, no worker
@@ -344,7 +373,8 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 			}
 			continue
 		}
-		if g.item(ctx, &p, rec); p.err != nil {
+		g.whole(&p, rec, func() { g.item(ctx, &p, rec) })
+		if p.err != nil {
 			return p
 		}
 	}
@@ -358,7 +388,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 	}
 	for _, rec := range batches {
-		if g.batch(ctx, &p, rec, members[rec.ID], states); p.err != nil {
+		if g.whole(&p, rec, func() { g.batch(ctx, &p, rec, members[rec.ID], states) }); p.err != nil {
 			return p
 		}
 	}
@@ -383,6 +413,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 	}
 	g.settleKeptTabs(&p)
+	p.unanswered = g.unanswered(recs)
 	return p
 }
 
@@ -406,7 +437,7 @@ func (g *gatherer) batch(ctx context.Context, p *Plan, rec *record.Record, ms []
 		return
 	}
 	m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: from.String()}}, from: from, kind: rec.Kind,
-		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}.transition(to, summary)
+		summary: rec.Summary, pane: rec.Pane, paneOn: rec.PaneMachine, ws: rec.WS}.transition(to, summary)
 	if rec.WS != "" {
 		var reason string
 		if m, reason = g.release(ctx, p, m, rec); reason != "" {
@@ -543,7 +574,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			if rec.Ref != (note.Ref{}) {
 				had += " " + rec.Ref.URL()
 			}
-			links, reason := g.reply(ctx, rec.ID, rec.Pane, had)
+			links, reason := g.reply(ctx, rec, had)
 			if len(links) > 0 {
 				m = m.transition(from, "")
 				m.wasStatus, m.Status, m.Links = status, statusAcked, links
@@ -595,10 +626,10 @@ func (g *gatherer) todoPane(ctx context.Context, p *Plan, rec *record.Record) (d
 	if rec.Pane == "" || rec.WS != "" || rec.State != note.Todo {
 		return false, ""
 	}
-	gone, reason := g.paneGone(ctx, rec.Pane)
+	gone, reason := g.paneGone(ctx, rec)
 	if gone {
 		m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String()}, Pane: rec.Pane},
-			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
+			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, paneOn: rec.PaneMachine, ws: rec.WS}
 		if rec.Ref != (note.Ref{}) {
 			m.Ref = rec.Ref.String()
 		}
@@ -617,7 +648,7 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 	}
 	from := rec.State
 	m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: from.String(), To: from.String()}}, from: from, state: from,
-		kind: rec.Kind, pane: rec.Pane, ws: rec.WS}
+		kind: rec.Kind, pane: rec.Pane, paneOn: rec.PaneMachine, ws: rec.WS}
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
 	}
@@ -639,9 +670,6 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Record) (move, string) {
 	if rec.Pane != "" {
 		tab, kept, reason := g.closeTab(ctx, rec)
-		if g.paneAway(rec) {
-			return m, reason
-		}
 		if reason != "" {
 			g.noteKeptTab(rec, rec.Pane, kept, kept == nil, reason)
 			return m, reason
@@ -776,7 +804,7 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.Workspace != "" && r.WS != m.Workspace {
 		return fmt.Errorf("it no longer records ws %s", m.Workspace)
 	}
-	if m.Pane != "" && (r.Pane != m.Pane || r.PaneMachine != "") {
+	if m.Pane != "" && (r.Pane != m.Pane || r.PaneMachine != m.paneOn) {
 		return fmt.Errorf("it no longer records pane %s", m.Pane)
 	}
 	if m.Workspace == "" && r.WS != m.ws || m.Pane == "" && r.Pane != m.pane {

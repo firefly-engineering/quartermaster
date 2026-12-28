@@ -49,15 +49,17 @@ import (
 type Deps struct {
 	Settings
 
-	Tracker  tracker.Tracker // reads the ticket the reviewer is given; nil is no tracker
-	Rex      rex.Client      // calls rex, about a worker's and a reviewer's pane
+	Tracker tracker.Tracker // reads the ticket the reviewer is given; nil is no tracker
+	Rex     rex.Client      // calls this machine's rex, about a worker's and a reviewer's pane
+	// Machines are the rex clients of the machines that are not this one, by their names.
+	Machines map[string]rex.Client
 	JJ, Git  Runner          // run jj and git
 	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
 	// Environment hands over a run's commits, report and recommendations; required.
 	Environment environment.Runs
-	// Agents lists rex's agents, for a caller that reads them once; nil asks Rex.
-	Agents func(context.Context) ([]rex.Agent, error)
+	// Servers is Rex and Machines for a caller that reads each one's agents once; nil asks them anew.
+	Servers *dispatch.Servers
 }
 
 // Settings is what only a run needs: what the reconciler has no other use for.
@@ -108,6 +110,18 @@ type Settings struct {
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through GH.
 	Filer tracker.Filer
+}
+
+// server is the rex server that has rec's pane.
+func (d Deps) server(rec *record.Record) *dispatch.Server {
+	servers := d.Servers
+	if servers == nil {
+		servers = dispatch.NewServers(d.Rex, d.Machines)
+	}
+	if d.PaneAway != nil && d.PaneAway(rec) {
+		return servers.On(rec.PaneMachine)
+	}
+	return servers.On("")
 }
 
 // collect is the work of the run in c (dispatch.CheckoutOf): this package reads its files,

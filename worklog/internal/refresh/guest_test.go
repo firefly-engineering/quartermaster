@@ -3,6 +3,7 @@ package refresh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -286,9 +287,22 @@ func TestNoRestWithNoReadAfterTheTab(t *testing.T) {
 		t.Parallel()
 		g := newInGuest(t)
 		g.says(asks)
-		g.add("r", fm+"pane: w1/p1\n")
+		g.add("r", fm+"pane: w1/p1\npane_machine: shirka\n")
+		there := rextest.New(t)
+		there.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "mine", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		})
 		g.rec.Run.PaneAway = func(*record.Record) bool { return true }
+		g.rec.Machines = map[string]rex.Client{"shirka": there.Client()}
 		g.run(g.rec)
-		g.is("its pane is not this rex's", "running")
+		g.is("its tab is there, and not here", "running")
+		there.Edit(func(s *rextest.State) { s.Sessions = nil })
+		g.opens(true)
+		g.rec.Machines["shirka"] = rex.Client{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no route") }}
+		g.run(g.rec)
+		g.is("its machine does not answer", "running")
+		g.rec.Machines["shirka"] = there.Client()
+		g.run(g.rec)
+		g.is("its tab is gone there, whatever is here", "stopped")
 	})
 }

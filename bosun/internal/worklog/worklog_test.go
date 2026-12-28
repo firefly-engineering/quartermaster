@@ -290,9 +290,9 @@ func TestEnvironments(t *testing.T) {
 	t.Parallel()
 	c := New(func(_ context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "projects") {
-			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open"},{"repo":"p/none","accounts":[]}]}`), nil
+			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open","elsewhere":true},{"repo":"p/none","accounts":[]}]}`), nil
 		}
-		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}]}`), nil
+		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}],"machines":[{"machine":"shirka","failures":["nix: x"]}]}`), nil
 	}, "")
 	p, err := c.Projects(t.Context())
 	if err != nil {
@@ -303,7 +303,13 @@ func TestEnvironments(t *testing.T) {
 			t.Errorf("%s: environment %q, want %q", repo, got, want)
 		}
 	}
-	pre, err := c.Preflight(t.Context())
+	if !p.ElsewhereFor("o/open") || p.ElsewhereFor("o/r") {
+		t.Error("elsewhere is not the project's own")
+	}
+	pre, machines, err := c.Preflight(t.Context())
+	if len(machines) != 1 || machines[0].Machine != "shirka" || len(machines[0].Failures) != 1 {
+		t.Errorf("machines %+v", machines)
+	}
 	if err != nil || len(pre) != 2 || len(pre["claude"].Failures) != 0 || len(pre[PreflightKey("box", "claude")].Failures) != 1 {
 		t.Errorf("preflight %+v, %v", pre, err)
 	}

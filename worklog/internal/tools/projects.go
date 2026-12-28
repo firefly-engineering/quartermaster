@@ -25,6 +25,8 @@ type ProjectConfig struct {
 	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less, when its runs may be isolated by playpen, those playpen cannot run on"`
 	// Environment is where the project's runs work (dispatch.RunEnvironment).
 	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032), or +sandbox, the default playpen, or +none, the host, when its isolation gives one of those; when its machines would not all give the same, the one the project names. Absent for none: each harness's sandbox key then decides"`
+	// Elsewhere keeps bosun from holding on this machine what another can take (ADR 0033).
+	Elsewhere bool `json:"elsewhere,omitempty" jsonschema:"whether its machines include another than this one: a dispatch then checks each machine and passes over one that fails, so a harness failing its preflight here holds none of its work"`
 }
 
 // ProjectsReadOutput is projects_read's result.
@@ -49,9 +51,10 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		NeedsLabelPrefix: d.Config.Dispatch.NeedsLabelPrefix,
 	}
 	environment := func(repo string) string { return dispatch.RunEnvironment(d.Config, d.Environment, repo) }
+	elsewhere := func(repo string) bool { return slices.ContainsFunc(d.Config.Pool(repo), d.Config.Elsewhere) }
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
-		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, owner+"/*")), Environment: environment(owner + "/*")}
+		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, owner+"/*")), Environment: environment(owner + "/*"), Elsewhere: elsewhere(owner + "/*")}
 		if l := w.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}
@@ -59,7 +62,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 	}
 	for _, repo := range slices.Sorted(maps.Keys(d.Config.Projects.Repos)) {
 		pr := d.Config.Projects.Project(repo)
-		v := ProjectConfig{Repo: repo, Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, repo)), Environment: environment(repo)}
+		v := ProjectConfig{Repo: repo, Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, repo)), Environment: environment(repo), Elsewhere: elsewhere(repo)}
 		if l := pr.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}

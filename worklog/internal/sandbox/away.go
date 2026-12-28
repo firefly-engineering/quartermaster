@@ -64,7 +64,7 @@ func (a away) Allows() environment.Allows {
 }
 
 // Preflight implements environment.Environment: whether each harness can be handed its tokens, and the
-// minters that make them here. What the machine lacks is not looked at.
+// minters that make them here. What the machine itself has is dispatch.PreflightMachine's to look at.
 func (a away) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
 	out := make([]environment.Readiness, len(harnesses))
 	for i, h := range harnesses {

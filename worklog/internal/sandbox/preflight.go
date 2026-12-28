@@ -50,6 +50,14 @@ func Preflight(cfg config.Config, command string, env []string, harness string) 
 	return failures, warnings
 }
 
+// Absent is why the program name is not one that env runs, as Preflight says it; "" when it is.
+func Absent(name string, env []string) string {
+	if _, err := resolve(name, env); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 // resolve is the executable name names: itself when it is an absolute path to one, else the
 // first of that name on env's PATH (lookPath). Its error completes "<what> ".
 func resolve(name string, env []string) (string, error) {

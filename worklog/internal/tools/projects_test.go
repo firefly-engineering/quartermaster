@@ -122,3 +122,16 @@ func TestProjectsReadNone(t *testing.T) {
 		t.Errorf("projects = %q, want %q", out.String(), want)
 	}
 }
+
+// A project whose pool has another machine says so, and one that stays on this one does not.
+func TestProjectsReadElsewhere(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.Config.Harness = config.Defaults().Harness
+	d.Config.Machine = map[string]config.Machine{"ash": {}, "shirka": {Rex: "shirka"}}
+	d.Config.Projects.Repos = map[string]config.Project{"o/both": {Pool: []string{"ash", "shirka"}}, "o/here": {Pool: []string{"ash"}}}
+	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
+	if err != nil || len(out.Projects) != 2 || !out.Projects[0].Elsewhere || out.Projects[1].Elsewhere {
+		t.Errorf("%+v, %v", out.Projects, err)
+	}
+}

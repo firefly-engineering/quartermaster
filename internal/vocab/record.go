@@ -41,6 +41,8 @@ type Record struct {
 type Marker struct {
 	Pane string `json:"pane,omitempty" jsonschema:"the pane its prompt was last sent to"`
 	Ws   string `json:"ws,omitempty" jsonschema:"a fresh dispatch's checkout path"`
+	// Machine is where Ws is (ADR 0033): work that goes on goes back there.
+	Machine string `json:"machine,omitempty" jsonschema:"the configured machine the checkout is on; absent when this machine has no name in the config"`
 	// Model and Harness are the channel its worker last ran on (ADR 0024), by config name, which a
 	// dispatch again reuses while it can.
 	Model   string `json:"model,omitempty" jsonschema:"the model its worker runs, by its name in config"`
