@@ -456,6 +456,7 @@ func (m *program) screenText() string {
 		if m.opened == nil && m.dialog == nil && l.row >= 0 && l.row == m.chosen {
 			l.style = chosen
 			if first := len(out) == 0 || lines[top+len(out)-1].row != l.row; first {
+				// cursor and gutter have equal length, so byte spans stay valid.
 				l.text = cursor + strings.TrimPrefix(l.text, gutter)
 			}
 		}
@@ -472,26 +473,62 @@ func (m *program) screenText() string {
 	return strings.Join(out, "\n")
 }
 
+// ansiStyle is the SGR style for st, nil when plain.
+func ansiStyle(st style) ansi.Style {
+	var s ansi.Style
+	switch st {
+	case heading:
+		return s.Bold().ForegroundColor(ansi.Cyan)
+	case dim:
+		return s.Faint()
+	case alert:
+		return s.Bold().ForegroundColor(ansi.Yellow)
+	case good:
+		return s.ForegroundColor(ansi.Green)
+	case chosen:
+		return s.Bold()
+	case action:
+		return s.ForegroundColor(ansi.Magenta)
+	case caution:
+		return s.ForegroundColor(ansi.Yellow)
+	default:
+		return nil
+	}
+}
+
+// spanStyle is the SGR style of a span on a line styled with lineStyle: a chosen row keeps its
+// emphasis alongside the span's colour.
+func spanStyle(lineStyle, st style) ansi.Style {
+	if lineStyle == chosen {
+		return slices.Concat(ansiStyle(lineStyle), ansiStyle(st))
+	}
+	return ansiStyle(st)
+}
+
 // paint is l cut to the terminal's width, and coloured when it has colour.
 func (m *program) paint(l line) string {
-	s := fit(l.text, max(m.width, 1))
-	if !m.o.Color || s == "" {
-		return s
+	l = fitLine(l, max(m.width, 1))
+	if !m.o.Color || l.text == "" {
+		return l.text
 	}
-	var st ansi.Style
-	switch l.style {
-	case heading:
-		st = st.Bold().ForegroundColor(ansi.Cyan)
-	case dim:
-		st = st.Faint()
-	case alert:
-		st = st.Bold().ForegroundColor(ansi.Yellow)
-	case good:
-		st = st.ForegroundColor(ansi.Green)
-	case chosen:
-		st = st.Bold()
-	default:
-		return s
+	base := ansiStyle(l.style)
+	styled := func(st ansi.Style, s string) string {
+		if s == "" || len(st) == 0 {
+			return s
+		}
+		return st.Styled(s)
 	}
-	return st.Styled(s)
+	var b strings.Builder
+	at := 0
+	for _, sp := range l.spans {
+		if sp.from > at {
+			b.WriteString(styled(base, l.text[at:sp.from]))
+		}
+		b.WriteString(styled(spanStyle(l.style, sp.style), l.text[sp.from:sp.to]))
+		at = sp.to
+	}
+	if at < len(l.text) {
+		b.WriteString(styled(base, l.text[at:]))
+	}
+	return b.String()
 }

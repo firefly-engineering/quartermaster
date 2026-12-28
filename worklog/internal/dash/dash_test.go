@@ -38,6 +38,9 @@ var vaultFS embed.FS
 //go:embed testdata/dash.golden
 var golden string
 
+//go:embed testdata/dash-color.golden
+var colorGolden string
+
 var now = time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 
 const pulse = `{"at": "2026-12-20T08:59:00Z", "cap": 4, "budgets": [
@@ -316,6 +319,9 @@ func TestAnySize(t *testing.T) {
 						t.Fatalf("%dx%d after %s: %d lines", w, h, k, len(lines))
 					}
 					for _, l := range lines {
+						if color {
+							assertNoOpenEscape(t, l)
+						}
 						if ansi.StringWidth(l) > max(w, 1) {
 							t.Fatalf("%dx%d after %s: %d cells: %q", w, h, k, ansi.StringWidth(l), l)
 						}
@@ -541,5 +547,251 @@ func TestViewModelHasNoTerminalLibrary(t *testing.T) {
 		if strings.HasPrefix(l, "charm.land/") || strings.HasPrefix(l, "github.com/charmbracelet/") {
 			t.Errorf("viewmodel depends on %s", strings.TrimSpace(l))
 		}
+	}
+}
+
+// assertNoOpenEscape checks that every ESC in s starts a complete SGR sequence (\x1b[...m) and
+// that no style is left open at the end of s.
+func assertNoOpenEscape(t *testing.T, s string) {
+	t.Helper()
+	open := false
+	for i := 0; i < len(s); {
+		if s[i] != '\x1b' {
+			i++
+			continue
+		}
+		if i+1 >= len(s) || s[i+1] != '[' {
+			t.Fatalf("incomplete or non-CSI escape at byte %d in %q", i, s)
+		}
+		j := i + 2
+		for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
+			j++
+		}
+		if j >= len(s) || s[j] != 'm' {
+			t.Fatalf("unterminated SGR escape at byte %d in %q", i, s)
+		}
+		params := s[i+2 : j]
+		open = params != "" && params != "0"
+		i = j + 1
+	}
+	if open {
+		t.Fatalf("SGR escape left open at end of %q", s)
+	}
+}
+
+// A page with colour on styles each action label apart from its line, giving confirming actions a
+// warning look and every other one common look, on both chosen and unchosen rows; stripping colour
+// leaves the no-colour screen byte for byte.
+func TestColorPageGolden(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t)
+	o.Width, o.Height = 80, 100
+
+	plainOpt := o
+	plainOpt.Color = false
+	plainModel := started(t, plainOpt)
+	press(plainModel, "down") // choose web-1 ("Refused by the reviewer"): [send back] [publish anyway]
+	plainScreen := plainModel.screenText()
+
+	colorOpt := o
+	colorOpt.Color = true
+	colorModel := started(t, colorOpt)
+	press(colorModel, "down")
+	got := colorModel.screenText()
+
+	if ansi.Strip(got) != plainScreen {
+		t.Errorf("stripping ANSI differs from no-colour screen:\ngot:\n%s\nwant:\n%s", ansi.Strip(got), plainScreen)
+	}
+	for _, l := range strings.Split(got, "\n") {
+		assertNoOpenEscape(t, l)
+	}
+
+	// Find the chosen row (with cursor) and an unchosen row for the same refused record.
+	var chosenLine, unchosenLine string
+	for _, l := range strings.Split(got, "\n") {
+		stripped := ansi.Strip(l)
+		if !strings.Contains(stripped, "Refused by the reviewer") {
+			continue
+		}
+		if strings.HasPrefix(stripped, cursor) {
+			chosenLine = l
+		} else if unchosenLine == "" {
+			unchosenLine = l
+		}
+	}
+	if chosenLine == "" || unchosenLine == "" {
+		t.Fatalf("missing chosen (%q) or unchosen (%q) refused row", chosenLine, unchosenLine)
+	}
+
+	normalAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
+	warnAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
+	chosenNormalAct := ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send back]")
+	chosenWarnAct := ansi.Style{}.Bold().ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
+
+	if !strings.Contains(unchosenLine, normalAct) || !strings.Contains(unchosenLine, warnAct) {
+		t.Errorf("unchosen row actions not styled as expected:\ngot: %q\nwant %q and %q", unchosenLine, normalAct, warnAct)
+	}
+	if !strings.Contains(chosenLine, chosenNormalAct) || !strings.Contains(chosenLine, chosenWarnAct) {
+		t.Errorf("chosen row actions not styled as expected:\ngot: %q\nwant %q and %q", chosenLine, chosenNormalAct, chosenWarnAct)
+	}
+	chosenTitle := ansi.Style{}.Bold().Styled("> ⏳ Refused by the reviewer  ")
+	if !strings.HasPrefix(chosenLine, chosenTitle) {
+		t.Errorf("chosen row title not styled as chosen:\ngot: %q\nwant prefix %q", chosenLine, chosenTitle)
+	}
+
+	// ESC is written as \x1b in the golden file so escape sequences stay readable in diffs.
+	escaped := strings.ReplaceAll(got, "\x1b", `\x1b`) + "\n"
+	if *update {
+		if err := os.WriteFile("testdata/dash-color.golden", []byte(escaped), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if escaped != colorGolden {
+		t.Errorf("got:\n%s\nwant (go test -update rewrites it):\n%s", escaped, colorGolden)
+	}
+}
+
+// A row narrower than its actions never leaves an escape open, fits within the terminal's width,
+// styles the kept prefix up to the cut, and matches the no-colour text byte for byte once escapes
+// are stripped.
+func TestNarrowRowActions(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t)
+	plainOpt, colorOpt := o, o
+	plainOpt.Height, plainOpt.Color = 40, false
+	colorOpt.Height, colorOpt.Color = 40, true
+	pm := started(t, plainOpt)
+	cm := started(t, colorOpt)
+
+	for _, chooseRefused := range []bool{false, true} {
+		if chooseRefused {
+			press(pm, "down")
+			press(cm, "down")
+		}
+		for w := 1; w <= 60; w++ {
+			pm.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+			cm.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+			plainScreen := pm.screenText()
+			colorScreen := cm.screenText()
+
+			if ansi.Strip(colorScreen) != plainScreen {
+				t.Fatalf("w=%d chosen=%v: stripped colour differs from plain:\ngot:  %q\nwant: %q", w, chooseRefused, ansi.Strip(colorScreen), plainScreen)
+			}
+			for _, l := range strings.Split(colorScreen, "\n") {
+				assertNoOpenEscape(t, l)
+				if gotW := ansi.StringWidth(l); gotW > w {
+					t.Fatalf("w=%d chosen=%v: line width %d > %d: %q", w, chooseRefused, gotW, w, l)
+				}
+				// When the refused row itself is narrower than its actions, its visible width hits w
+				// and the visible label prefix is still styled with no open escape.
+				if strings.Contains(ansi.Strip(l), "[send") && strings.HasSuffix(ansi.Strip(l), "…") {
+					if gotW := ansi.StringWidth(l); gotW != w {
+						t.Fatalf("w=%d chosen=%v: truncated action row width %d != %d: %q", w, chooseRefused, gotW, w, l)
+					}
+					if !strings.Contains(l, "\x1b[") {
+						t.Fatalf("w=%d chosen=%v: truncated action lost styling: %q", w, chooseRefused, l)
+					}
+				}
+			}
+			// Explicit checks on mid-label cuts of web-1 ("  ⏳ …  [send back] [publish anyway]").
+			if w == 14 {
+				wantAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send")
+				if chooseRefused {
+					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send")
+				}
+				if !strings.Contains(colorScreen, wantAct) {
+					t.Errorf("w=14 chosen=%v: cut normal action not styled up to ellipsis:\ngot: %q\nwant: %q", chooseRefused, colorScreen, wantAct)
+				}
+			}
+			if w == 25 {
+				wantAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[pub")
+				if chooseRefused {
+					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Yellow).Styled("[pub")
+				}
+				if !strings.Contains(colorScreen, wantAct) {
+					t.Errorf("w=25 chosen=%v: cut confirming action not styled up to ellipsis:\ngot: %q\nwant: %q", chooseRefused, colorScreen, wantAct)
+				}
+			}
+		}
+	}
+}
+
+// styledText joins the text of every SGR-styled slice matching st in s.
+func styledText(s string, st ansi.Style) string {
+	open := st.String()
+	var b strings.Builder
+	for {
+		_, after, ok := strings.Cut(s, open)
+		if !ok {
+			return b.String()
+		}
+		seg, rest, ok := strings.Cut(after, ansi.ResetStyle)
+		if !ok {
+			return b.String()
+		}
+		b.WriteString(seg)
+		s = rest
+	}
+}
+
+// The detail page styles its action labels the same way a row does, including when wrapped across
+// narrow widths.
+func TestDetailActionsStyled(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t)
+	plainOpt, colorOpt := o, o
+	plainOpt.Width, plainOpt.Height, plainOpt.Color = 80, 100, false
+	colorOpt.Width, colorOpt.Height, colorOpt.Color = 80, 100, true
+	pm := started(t, plainOpt)
+	cm := started(t, colorOpt)
+	press(pm, "down", "enter") // detail of web-1: offers: [send back] [publish anyway]
+	press(cm, "down", "enter")
+
+	normalAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
+	warnAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
+	wantOffers := "offers: " + normalAct + " " + warnAct
+	if s := cm.screenText(); !strings.Contains(s, wantOffers+"\n") {
+		t.Errorf("detail offers line not styled like a row:\nwant: %q\ngot:\n%s", wantOffers, s)
+	}
+
+	// Narrow widths wrap offers across lines without losing styling or leaving escapes open.
+	for w := 1; w <= 40; w++ {
+		pm.Update(tea.WindowSizeMsg{Width: w, Height: 100})
+		cm.Update(tea.WindowSizeMsg{Width: w, Height: 100})
+
+		ps, cs := pm.screenText(), cm.screenText()
+		if ansi.Strip(cs) != ps {
+			t.Fatalf("detail w=%d: stripped colour differs from plain:\ngot:\n%s\nwant:\n%s", w, ansi.Strip(cs), ps)
+		}
+		for _, l := range strings.Split(cs, "\n") {
+			assertNoOpenEscape(t, l)
+			if gotW := ansi.StringWidth(l); gotW > w {
+				t.Fatalf("detail w=%d: line width %d > %d: %q", w, gotW, w, l)
+			}
+		}
+		wantNormal := "[sendback]"
+		if strings.Contains(ps, "send back") {
+			wantNormal = "[send back]"
+		}
+		if got := styledText(cs, ansiStyle(action)); got != wantNormal {
+			t.Fatalf("detail w=%d: styled normal action = %q, want %q\nscreen:\n%q", w, got, wantNormal, cs)
+		}
+		wantWarn := "[publishanyway]"
+		if strings.Contains(ps, "publish anyway") {
+			wantWarn = "[publish anyway]"
+		}
+		if got := styledText(cs, ansiStyle(caution)); got != wantWarn {
+			t.Fatalf("detail w=%d: styled confirming action = %q, want %q\nscreen:\n%q", w, got, wantWarn, cs)
+		}
+	}
+
+	// At width 12, "[publish anyway]" splits across lines and both halves stay in the warning colour.
+	cm.Update(tea.WindowSizeMsg{Width: 12, Height: 100})
+	ns := cm.screenText()
+	wantHalf1 := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish")
+	wantHalf2 := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("anyway]")
+	if !strings.Contains(ns, wantHalf1) || !strings.Contains(ns, wantHalf2) {
+		t.Errorf("wrapped confirming action lost warning style at width 12:\ngot:\n%q", ns)
 	}
 }

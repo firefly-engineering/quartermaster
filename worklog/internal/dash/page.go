@@ -26,13 +26,22 @@ const (
 	alert
 	good
 	chosen
+	action
+	caution
 )
+
+// styleSpan is a styled byte range [from, to) within a line's text.
+type styleSpan struct {
+	from, to int
+	style    style
+}
 
 // line is one line of a screen, with nothing in it that a terminal would obey.
 type line struct {
 	text  string
 	style style
-	row   int // the index in page.rows of the row it is of, -1 for none
+	spans []styleSpan // non-overlapping, sorted by from, within [0, len(text)]
+	row   int         // the index in page.rows of the row it is of, -1 for none
 }
 
 // place is a row of a section.
@@ -74,6 +83,44 @@ func fit(s string, width int) string {
 	return ansi.Truncate(s, width, "…")
 }
 
+// shiftSpans returns spans shifted by delta bytes without mutating the caller's slice.
+func shiftSpans(spans []styleSpan, delta int) []styleSpan {
+	if delta == 0 || len(spans) == 0 {
+		return spans
+	}
+	out := make([]styleSpan, len(spans))
+	for i, sp := range spans {
+		out[i] = styleSpan{from: sp.from + delta, to: sp.to + delta, style: sp.style}
+	}
+	return out
+}
+
+// sliceSpans returns the spans overlapping [from, to), clamped and shifted to start at 0.
+func sliceSpans(spans []styleSpan, from, to int) []styleSpan {
+	var out []styleSpan
+	for _, sp := range spans {
+		a, b := max(sp.from, from), min(sp.to, to)
+		if a < b {
+			out = append(out, styleSpan{from: a - from, to: b - from, style: sp.style})
+		}
+	}
+	return out
+}
+
+// fitLine cuts l to width cells, clamping its spans to the text kept before any ellipsis.
+func fitLine(l line, width int) line {
+	if width <= 0 || ansi.StringWidth(l.text) <= width {
+		return l
+	}
+	s := fit(l.text, width)
+	if len(l.spans) > 0 {
+		kept := strings.TrimSuffix(s, "…")
+		l.spans = sliceSpans(l.spans, 0, len(kept))
+	}
+	l.text = s
+	return l
+}
+
 // pageOf is m drawn for width cells, no limit when 0 or less.
 func pageOf(m viewmodel.Model, now time.Time, width int) page {
 	var p page
@@ -100,7 +147,7 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 			}
 			n := len(p.rows)
 			p.rows = append(p.rows, place{s.Name, r})
-			add(plain, n, titleLine(r, width))
+			p.lines = append(p.lines, titleLine(r, n, width))
 			fields, text := columns(s, r, now)
 			if len(fields) > 0 {
 				add(dim, n, indent+strings.Join(fields, sep))
@@ -114,29 +161,55 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 }
 
 // titleLine is a row's icon and title, then the actions it offers, which a long title makes room for.
-func titleLine(r viewmodel.Row, width int) string {
+func titleLine(r viewmodel.Row, row, width int) line {
 	title := clean(r.Title)
 	if title == "" {
 		title = r.ID
 	}
 	head := gutter + string(r.State.Icon()) + " "
-	acts := actions(r)
+	acts, spans := actions(r)
 	if acts == "" {
-		return head + title
+		return fitLine(line{text: head + title, style: plain, row: row}, width)
 	}
 	if room := width - ansi.StringWidth(head) - ansi.StringWidth(acts) - 2; width > 0 {
 		title = fit(title, max(room, 1))
 	}
-	return head + title + "  " + acts
+	prefix := head + title + "  "
+	return fitLine(line{
+		text:  prefix + acts,
+		style: plain,
+		spans: shiftSpans(spans, len(prefix)),
+		row:   row,
+	}, width)
 }
 
-// actions are the labels of what a row offers, "" for nothing.
-func actions(r viewmodel.Row) string {
-	var out []string
-	for _, a := range r.Actions {
-		out = append(out, "["+clean(a.Label)+"]")
+// actionStyle is the style of a's label: confirming actions warn, every other shares one look.
+func actionStyle(a viewmodel.Action) style {
+	if a.Confirms() {
+		return caution
 	}
-	return strings.Join(out, " ")
+	return action
+}
+
+// actions formats the labels of what r offers and each label's byte span in the result, "" and nil
+// for nothing.
+func actions(r viewmodel.Row) (string, []styleSpan) {
+	if len(r.Actions) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	spans := make([]styleSpan, 0, len(r.Actions))
+	for i, a := range r.Actions {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		from := b.Len()
+		b.WriteByte('[')
+		b.WriteString(clean(a.Label))
+		b.WriteByte(']')
+		spans = append(spans, styleSpan{from: from, to: b.Len(), style: actionStyle(a)})
+	}
+	return b.String(), spans
 }
 
 // columns are the fields the view of s shows of r beside its title and actions, and the one that is
