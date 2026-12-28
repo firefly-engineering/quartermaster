@@ -1397,7 +1397,10 @@ last view, and the status line says so: no records' directory, or records none o
 One record that cannot be read hides no other: the status line names it, and its detail, when open,
 stays as last read and says that the record is not readable, or that it is gone. A line too long for the
 terminal is cut in the sections and wrapped in the detail. There is colour only when `NO_COLOR` is
-unset, and it is never the only sign of anything. Control and formatting characters in a record's
+unset, and it is never the only sign of anything. Each action's `[label]`, on a row and in the
+detail, is coloured apart from its line in the terminal's 16 ANSI colours — a warning look when it
+`Confirms` and one common look for every other — while the label's words carry the meaning without
+the colour. Control and formatting characters in a record's
 text are shown as `U+FFFD`. When its input or output is not a terminal, or `TERM` is `dumb`, it
 prints the view once as plain text, uncut, and exits.
 

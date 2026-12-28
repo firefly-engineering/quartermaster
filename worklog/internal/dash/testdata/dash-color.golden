@@ -1,0 +1,100 @@
+\x1b[1;36mPulse: design session\x1b[m
+Pipeline: 1/4 agents running · 1 queued · 2 in review
+On you: 3 waiting · 3 quick · 1 deep
+Budgets (2026-12-20 08:59 UTC):
+\x1b[1;33m  work, ahead of pace (kept 5m old)\x1b[m
+\x1b[1;33m    5h      ██████████│█▍░░░░░░░   62%  2h 30m  past the mark\x1b[m
+\x1b[1;33m    weekly  ███████████████│████  100%  1d 9h   past the mark\x1b[m
+\x1b[32m  antigravity (Claude and GPT models)\x1b[m
+\x1b[32m    weekly  ██▊│░░░░░░░░░░░░░░░░   14%  4d 15h\x1b[m
+\x1b[32m    5h      ░░░░░░░░░░░░░░░░░░░░    0%\x1b[m
+\x1b[2m  agy (Gemini Models): unknown\x1b[m
+\x1b[2m    agy not found\x1b[m
+
+\x1b[1;36m== Waiting on you: 3 ==\x1b[m
+  ⏳ Which way to go?  \x1b[35m[discuss]\x1b[m \x1b[35m[answer]\x1b[m
+\x1b[2m     acme/api · waiting 4d\x1b[m
+     question: a queue or a table?
+\x1b[1m> ⏳ Refused by the reviewer  \x1b[m\x1b[1;35m[send back]\x1b[m\x1b[1m \x1b[m\x1b[1;33m[publish anyway]\x1b[m
+\x1b[1m     acme/web · stage publish · waiting 2h\x1b[m
+\x1b[1m     Send it back, or publish it anyway. publish refused: review: main.go:12: t…\x1b[m
+  🔄 Its agent waits at a prompt  \x1b[35m[jump]\x1b[m
+\x1b[2m     acme/web · stage implement · waiting 12m\x1b[m
+     its agent waits at a prompt
+
+\x1b[1;36m== Next: 4 ==\x1b[m
+  🔍 A PR to review  \x1b[35m[review]\x1b[m
+\x1b[2m     acme/web · batch pair · stage publish · model opus (above the tier's minim…\x1b[m
+     opened the PR
+  ⏳ Which way to go?  \x1b[35m[discuss]\x1b[m \x1b[35m[answer]\x1b[m
+\x1b[2m     acme/api · waiting 4d\x1b[m
+     question: a queue or a table?
+  ⬜ Pick a colour  \x1b[35m[discuss]\x1b[m
+  ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  \x1b[35m[discuss]\x1b[m
+     a � reversed summary
+
+\x1b[1;36m== Quick feedback: 1 ==\x1b[m
+  ⬜ Pick a colour  \x1b[35m[discuss]\x1b[m
+
+\x1b[1;36m== Design session: 1 ==\x1b[m
+  ⏳ Which way to go?  \x1b[35m[discuss]\x1b[m \x1b[35m[answer]\x1b[m
+\x1b[2m     acme/api · waiting 4d\x1b[m
+     question: a queue or a table?
+
+\x1b[1;36m== In progress: 1 ==\x1b[m
+  🔄 Its agent waits at a prompt  \x1b[35m[jump]\x1b[m
+\x1b[2m     acme/web · stage implement · model haiku · waiting 12m\x1b[m
+
+\x1b[1;36m== In review: 1 ==\x1b[m
+  🔍 A PR to review  \x1b[35m[review]\x1b[m
+\x1b[2m     acme/web · batch pair · stage publish · model opus (above the tier's minim…\x1b[m
+     opened the PR
+
+\x1b[1;36m== Agent queue: 1 ==\x1b[m
+  ⬜ Queued for an agent  \x1b[35m[discuss]\x1b[m
+\x1b[2m     acme/api\x1b[m
+
+\x1b[1;36m== Backlog: 7 ==\x1b[m
+\x1b[2m-- no project\x1b[m
+  ⬜ Pick a colour  \x1b[35m[discuss]\x1b[m
+  ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  \x1b[35m[discuss]\x1b[m
+     a � reversed summary
+\x1b[2m-- acme/api\x1b[m
+  ⏳ Which way to go?  \x1b[35m[discuss]\x1b[m \x1b[35m[answer]\x1b[m
+\x1b[2m     waiting 4d\x1b[m
+     question: a queue or a table?
+  ⬜ Queued for an agent  \x1b[35m[discuss]\x1b[m
+\x1b[2m-- acme/web\x1b[m
+  ⏳ Refused by the reviewer  \x1b[35m[send back]\x1b[m \x1b[33m[publish anyway]\x1b[m
+\x1b[2m     stage publish · model opus · waiting 2h\x1b[m
+     publish refused: review: main.go:12: the lock is never released
+  🔄 Its agent waits at a prompt  \x1b[35m[jump]\x1b[m
+\x1b[2m     stage implement · model haiku · waiting 12m\x1b[m
+  🔍 A PR to review  \x1b[35m[review]\x1b[m
+\x1b[2m     batch pair · stage publish · model opus (above the tier's minimum) · PR ht…\x1b[m
+     opened the PR
+
+\x1b[1;36m== Landed: 2 ==\x1b[m
+\x1b[2m-- acme/api\x1b[m
+  ❌ Dropped today
+     dropped: not needed
+\x1b[2m-- acme/web\x1b[m
+  ✅ Landed today
+\x1b[2m     PR acme/web#31\x1b[m
+
+\x1b[1;36m== Opened: 1 ==\x1b[m
+\x1b[2m-- acme/api\x1b[m
+  ⬜ Queued for an agent  \x1b[35m[discuss]\x1b[m
+
+\x1b[1;36m== Still moving: 1 ==\x1b[m
+\x1b[2m-- acme/web\x1b[m
+  ⏳ Refused by the reviewer  \x1b[35m[send back]\x1b[m \x1b[33m[publish anyway]\x1b[m
+\x1b[2m     WAITING\x1b[m
+     publish refused: review: main.go:12: the lock is never released
+
+
+
+
+
+\x1b[2mread at 09:00:00\x1b[m
+\x1b[2mup/down row  tab section  enter detail  a act  r read again  q quit\x1b[m

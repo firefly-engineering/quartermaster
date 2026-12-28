@@ -20,9 +20,7 @@ import (
 func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width int) []line {
 	var out []line
 	add := func(st style, s string) {
-		for _, l := range strings.Split(wrap(s, width), "\n") {
-			out = append(out, line{text: l, style: st, row: -1})
-		}
+		out = append(out, wrapLine(line{text: s, style: st, row: -1}, width)...)
 	}
 	section := func(name string) {
 		add(plain, "")
@@ -36,8 +34,14 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 		}
 	}
 	list := func(key string, vs []string) { field(key, strings.Join(vs, ", ")) }
-	if acts := actions(row); acts != "" {
-		field("offers", acts)
+	if acts, spans := actions(row); acts != "" {
+		const prefix = "offers: "
+		out = append(out, wrapLine(line{
+			text:  prefix + acts,
+			style: plain,
+			spans: shiftSpans(spans, len(prefix)),
+			row:   -1,
+		}, width)...)
 	}
 	field("id", r.ID)
 	field(record.KeyState, r.State.String())
@@ -154,4 +158,27 @@ func wrap(s string, width int) string {
 		return s
 	}
 	return ansi.Wrap(s, width, "")
+}
+
+// wrapLine wraps l to width cells, carrying its spans across every line break.
+func wrapLine(l line, width int) []line {
+	wrapped := strings.Split(wrap(l.text, width), "\n")
+	out := make([]line, 0, len(wrapped))
+	pos := 0
+	for _, s := range wrapped {
+		if s == "" {
+			out = append(out, line{text: "", style: l.style, row: l.row})
+			continue
+		}
+		for pos < len(l.text) && l.text[pos] == ' ' && !strings.HasPrefix(l.text[pos:], s) {
+			pos++
+		}
+		var spans []styleSpan
+		if strings.HasPrefix(l.text[pos:], s) {
+			spans = sliceSpans(l.spans, pos, pos+len(s))
+			pos += len(s)
+		}
+		out = append(out, line{text: s, style: l.style, spans: spans, row: l.row})
+	}
+	return out
 }
