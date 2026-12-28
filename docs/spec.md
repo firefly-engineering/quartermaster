@@ -2805,8 +2805,10 @@ has the collected commits brought to the host checkout, by a git told to run no 
 is on its disk (`sync`), which gives its memory back. A later agent, or a collection, starts it again. It is left up while the last harness
 started there still runs (`~/run/pid`), or the tokens of one about to start are there. One that does not answer is left up too, with a
 warning at each `refresh`. A launch holds a lock of its own on the guest, not the run lock, from before it looks for it until its agent has
-started or is given up on, and *Rest* leaves a guest so held to the next `refresh`, without waiting: a dispatch never has its guest stopped
-under it. Nor has a collection, for whose command *Rest* waits.
+started or is given up on, and a collection holds the guest's own lock until its command has ended. *Rest* waits for neither: it leaves a guest
+so held to the next `refresh`, so neither a dispatch nor a collection has its guest stopped under it. A second launch into the same guest
+waits for the first to let go. It then looks for an agent as *Rest* does, and is refused, before it changes anything in the guest, when
+the first left one there or its tokens: the tabs were closed, and the record read, before the wait. It goes on when the first was given up on.
 
 *Remove*, once the run is settled and its commits are in the project, stops and deletes the guest, then the
 templates that only it kept. One that no longer answers keeps its run from being settled, and is named at each `refresh`: stop and

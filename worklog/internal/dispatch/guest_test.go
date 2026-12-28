@@ -614,13 +614,16 @@ func TestRestingGuest(t *testing.T) {
 	}
 	g.work(t, "done.txt")
 	asked := false
-	g.before = func(line string) { // a collection's command waits for no rest, and is not cut short by one
+	g.before = func(line string) { // a rest neither cuts a collection's command short nor waits for it
 		if strings.Contains(line, "for-each-ref") {
 			asked = true
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			if err := g.vm.Rest(ctx, c); !errors.Is(err, context.DeadlineExceeded) {
+			if err := g.vm.Rest(ctx, c); err != nil {
 				t.Errorf("rest during a collection: %v", err)
+			}
+			if m := g.guest(t); m.State != "running" {
+				t.Errorf("the guest is %s during a collection", m.State)
 			}
 		}
 	}
@@ -693,6 +696,71 @@ func TestNoRestWhileAnAgentIsStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rest("stopped")
+}
+
+// A launch that waited for another into the same guest is refused when that one left an agent there, or its
+// tokens, and changes nothing. It goes on when the other was given up.
+func TestLaunchAfterAnotherInTheSameGuest(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		past    environment.Past
+		end     func(t *testing.T, first environment.Launch, run string) // before the first lets go
+		refused bool
+	}{
+		"tokens wait": {environment.PastNeeded, func(*testing.T, environment.Launch, string) {}, true},
+		"agent at work": {environment.PastNeeded, func(t *testing.T, _ environment.Launch, run string) {
+			write(t, filepath.Join(run, "pid"), strconv.Itoa(os.Getpid())+"\n")
+			if err := os.Remove(filepath.Join(run, "tokens")); err != nil {
+				t.Error(err)
+			}
+		}, true},
+		"a guest to replace": {environment.PastNone, func(*testing.T, environment.Launch, string) {}, true},
+		"given up": {environment.PastNeeded, func(t *testing.T, first environment.Launch, _ string) {
+			if err := first.Undo(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			g := f.inGuests(t)
+			at := CheckoutAt(g.fresh(t).Workspace)
+			prepare := func(past environment.Past) (environment.Launch, error) {
+				return g.vm.Prepare(t.Context(), environment.Run{Checkout: at, Harness: "glm", Past: past})
+			}
+			// The tokens of the dispatch before are still there: they refuse no launch that did not wait.
+			first, err := prepare(environment.PastNeeded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := g.guest(t)
+			called, second := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(called)
+				l, err := prepare(c.past)
+				if err == nil {
+					l.Started()
+				}
+				second <- err
+			}()
+			<-called
+			select {
+			case err := <-second:
+				t.Fatalf("the second launch did not wait: %v", err)
+			case <-time.After(500 * time.Millisecond):
+			}
+			c.end(t, first, filepath.Join(m.Home, "run"))
+			first.Started()
+			err = <-second
+			if refused := err != nil && strings.Contains(err.Error(), "another dispatch started an agent"); refused != c.refused || !refused && err != nil {
+				t.Errorf("the second launch: %v", err)
+			}
+			if now := g.guest(t); now.Name != m.Name || now.State != "running" {
+				t.Errorf("the guest is %+v, was %+v", now, m)
+			}
+		})
+	}
 }
 
 // A login in origin's url goes to no guest.

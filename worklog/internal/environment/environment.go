@@ -49,7 +49,7 @@ type Environment interface {
 	// Rest gives back what the environment holds of the host for the run in c, as a guest's memory, while
 	// nobody works in it, and nothing of its work: the next Prepare or Collect takes it again. It does
 	// nothing when there is nothing to give back, or when it finds an agent there, or one between its
-	// Prepare and its Launch.Started.
+	// Prepare and its Launch.Started, or when a Collect is reading there: it waits for neither.
 	Rest(ctx context.Context, c Checkout) error
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone, or of a run that moved to another environment with its work. It

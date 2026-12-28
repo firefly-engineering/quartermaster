@@ -201,5 +201,8 @@ the implementation, and the developer's to confirm on its pull request:
   next agent finds it as it was.
   That such a guest is stopped, and that one left up is not counted, the developer confirmed on [#754](https://github.com/firefly-engineering/quartermaster/issues/754), with
   a known limit: the guest of a run that waits on them (a question, a stuck or refused run) or for its publisher or its review
-  stays up and is not counted, as its agent may still be in it, and counting it would have those waits stop unattended
-  dispatch. So these guests can still pile up without bound.
+  stays up and is not counted. It is not counted because those waits would then stop unattended dispatch. It stays up
+  because the developer answers a question or a stuck run in the tab its agent still has, and because
+  `IN_REVIEW` with no tab was the one long wait to settle, which keeps the rule simple. That is no safety constraint: the stop looks for an
+  agent in the guest itself, so it could serve a waiting run whose tab is closed. Until it does, these guests can pile up
+  without bound; a follow-up of [#754](https://github.com/firefly-engineering/quartermaster/issues/754) tracks that.
