@@ -100,7 +100,7 @@ type boundary struct {
 // there is where b's runs are on its machine, another than this one, and how their work comes back: as
 // that of the runs on its bare host, whose checkouts are in the same places.
 func (b boundary) there() away {
-	return away{cfg: b.cfg, name: b.on, m: b.p.Machine, host: b.p.Host, temp: b.p.Local, dir: b.p.Dir}
+	return away{cfg: b.cfg, name: b.on, m: b.p.Machine, host: b.p.Host, temp: b.p.Local}
 }
 
 // Allows implements environment.Environment. Playpen confines what an agent can read, write and
@@ -299,13 +299,18 @@ func (b boundary) removeThere(c environment.Checkout) (left []string) {
 		// First, as a folder is trusted by its real path, which cannot be told once it is gone.
 		if b.p.Agents != "" && b.p.Dir != "" {
 			trusted = b.p.Untrust(ctx, c.Repo, c.Name, c.Path)
+			if trusted != nil && (ctx.Err() != nil || errors.Is(trusted, machine.ErrNotReachable)) {
+				err, trusted = trusted, nil // nothing is deleted, so the next call has all of it to do
+				return err
+			}
 		}
 		if err := removeIn(ctx, a.m, at.root, at.checkout, at.run); err != nil || b.p.Dir == "" {
 			return err
 		}
 		return removeIn(ctx, a.m, path.Clean(b.p.Dir), RunDir(b.p.Dir, c.Repo, c.Name))
 	})
-	if trusted != nil && there && !errors.Is(err, machine.ErrNotReachable) {
+	// Whatever err is: a machine that stopped answering since may have deleted the checkout.
+	if trusted != nil && there {
 		left = append(left, stillTrusted(a.said(trusted)))
 	}
 	if err != nil {

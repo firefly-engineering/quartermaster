@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,6 +261,17 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 	}
 	if _, err := machine.LookPath(ctx, m, "qm-no-such-program", nil); !errors.Is(err, command.NotFound("qm-no-such-program")) {
 		t.Errorf("on the machine's own PATH: %v", err)
+	}
+
+	// A program is one only when it can be executed, by name or by path.
+	tool, plain := in+"/bin2/tool", in+"/bin2/plain"
+	located, missing, err := machine.Locate(ctx, m, tool, plain, in+"/bin", "qm-no-such-program", "bin2/tool", tool)
+	if err != nil || !maps.Equal(located, map[string]string{tool: tool}) {
+		t.Errorf("located %q, %v", located, err)
+	}
+	if want := map[string]string{plain: plain + " is not an executable file there", in + "/bin": in + "/bin is not an executable file there",
+		"qm-no-such-program": "qm-no-such-program not found on PATH there", "bin2/tool": "bin2/tool is not an absolute path"}; !maps.Equal(missing, want) {
+		t.Errorf("missing %q, want %q", missing, want)
 	}
 
 	for range 2 { // ones that are there already are no error

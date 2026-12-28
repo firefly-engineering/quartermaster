@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -420,28 +419,6 @@ func TestPreflightThere(t *testing.T) {
 	check([]string{"harness h: " + errNoState.Error()}, nil)
 }
 
-// A program is one there only when it can be executed, by name or by path, as on this machine.
-func TestLocate(t *testing.T) {
-	t.Parallel()
-	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
-			t.Parallel()
-			run, data := filepath.Join(a.dir, "run"), filepath.Join(a.dir, "data")
-			if err := errors.Join(a.m.WriteFile(t.Context(), run, nil, 0o755), a.m.WriteFile(t.Context(), data, nil, 0o644)); err != nil {
-				t.Fatal(err)
-			}
-			paths, missing, err := Locate(t.Context(), a.m, run, data, a.dir, "no-such-program", "bin/run", run)
-			if err != nil || !maps.Equal(paths, map[string]string{run: run}) {
-				t.Errorf("found %q, %v", paths, err)
-			}
-			if want := map[string]string{data: data + " is not an executable file there", a.dir: a.dir + " is not an executable file there",
-				"no-such-program": "no-such-program not found on PATH there", "bin/run": "bin/run is not an absolute path"}; !maps.Equal(missing, want) {
-				t.Errorf("missing %q, want %q", missing, want)
-			}
-		})
-	}
-}
-
 // git acts out, on m, the gits that a run's commits are bundled by, whose clone has one branch at id.
 func bundling(m *machinetest.Fake, id string, bundle []byte) machinetest.Program {
 	return func(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
@@ -488,17 +465,16 @@ func TestCollectThere(t *testing.T) {
 	programs["env"] = bundling(m, feat, bundle)
 
 	run := env.Collect(c)
-	report, recommendations := filepath.Join(c.Path, publish.ReportFile), filepath.Join(ReviewDir(env.p.Dir, c.Repo, c.Name), publish.RecommendationsFile)
+	report := filepath.Join(c.Path, publish.ReportFile)
 	writeT(t, filepath.Join(c.Path, ".git", "HEAD"), "here")
 	writeT(t, report, "here")
-	writeT(t, recommendations, "here")
 	before := tree(t, root)
 	if store, err := run.Store(ctx); err != nil || store != environment.Gone {
 		t.Errorf("with nothing there: store %v, %v", store, err)
 	}
-	for _, f := range []environment.File{environment.Report, environment.Recommendations} {
-		if b, err := run.File(ctx, f, 10); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("with nothing there: file %d %q, %v", f, b, err)
+	for f, want := range map[environment.File]error{environment.Report: os.ErrNotExist, environment.Recommendations: environment.ErrNoReviewer} {
+		if b, err := run.File(ctx, f, 10); !errors.Is(err, want) {
+			t.Errorf("with nothing there: file %d %q, %v; want %v", f, b, err, want)
 		}
 	}
 
@@ -521,40 +497,38 @@ func TestCollectThere(t *testing.T) {
 		}
 	}
 
-	for f, path := range map[environment.File]string{environment.Report: report, environment.Recommendations: recommendations} {
-		dir := filepath.Dir(path)
-		link := func(at, target string) {
-			t.Helper()
-			src := filepath.Join(t.TempDir(), "links")
-			if err := errors.Join(os.Mkdir(src, 0o755), os.Symlink(target, filepath.Join(src, filepath.Base(at))), machine.Remove(ctx, m, filepath.Dir(at)), m.CopyIn(ctx, src, filepath.Dir(at))); err != nil {
-				t.Fatal(err)
-			}
-		}
-		gets := func(what, content string, want error) {
-			t.Helper()
-			if b, err := run.File(ctx, f, 5); !errors.Is(err, want) || string(b) != content {
-				t.Errorf("file %d, %s: %q, %v; want %q, %v", f, what, b, err, content, want)
-			}
-		}
-		m.Mkdir(dir)
-		for content, want := range map[string]error{"there": nil, "larger": environment.TooLarge} {
-			if err := m.WriteFile(ctx, path, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if want != nil {
-				content = ""
-			}
-			gets("a file", content, want)
-		}
-		m.Mkdir("/secret")
-		if err := m.WriteFile(ctx, "/secret/"+filepath.Base(path), []byte("key"), 0o600); err != nil {
+	dir := filepath.Dir(report)
+	link := func(at, target string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "links")
+		if err := errors.Join(os.Mkdir(src, 0o755), os.Symlink(target, filepath.Join(src, filepath.Base(at))), machine.Remove(ctx, m, filepath.Dir(at)), m.CopyIn(ctx, src, filepath.Dir(at))); err != nil {
 			t.Fatal(err)
 		}
-		link(path, "/secret/"+filepath.Base(path))
-		gets("a link", "", environment.Symlink)
-		link(dir, "/secret")
-		gets("in a linked directory", "", environment.Symlink)
 	}
+	gets := func(what, content string, want error) {
+		t.Helper()
+		if b, err := run.File(ctx, environment.Report, 5); !errors.Is(err, want) || string(b) != content {
+			t.Errorf("%s: %q, %v; want %q, %v", what, b, err, content, want)
+		}
+	}
+	m.Mkdir(dir)
+	for content, want := range map[string]error{"there": nil, "larger": environment.TooLarge} {
+		if err := m.WriteFile(ctx, report, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if want != nil {
+			content = ""
+		}
+		gets("a file", content, want)
+	}
+	m.Mkdir("/secret")
+	if err := m.WriteFile(ctx, "/secret/"+filepath.Base(report), []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link(report, "/secret/"+filepath.Base(report))
+	gets("a link", "", environment.Symlink)
+	link(dir, "/secret")
+	gets("in a linked directory", "", environment.Symlink)
 	if after := tree(t, root); after != before {
 		t.Errorf("this disk was changed:\n%s\nwas\n%s", after, before)
 	}
@@ -778,6 +752,44 @@ func TestUntrustLinkedState(t *testing.T) {
 			if after := tree(t, away); after != before {
 				t.Errorf("changed through the link:\n%s\nwas\n%s", after, before)
 			}
+		})
+	}
+}
+
+// Trust that cannot be dropped is said by the call that deletes the checkout, though the machine stops
+// answering right after: the next one no longer says it. One that stops before leaves it all to the next.
+func TestRemoveThereHangsMidway(t *testing.T) {
+	t.Parallel()
+	const silent = "machine shirka: not reachable: it did not finish within 2m0s"
+	for name, c := range map[string]struct {
+		stops func(b boundary, c environment.Checkout, cmd machine.Command) bool
+		want  []string
+		gone  bool
+	}{
+		"after the checkout's removal": {func(b boundary, _ environment.Checkout, cmd machine.Command) bool {
+			return cmd.Program == "rm" && slices.Contains(cmd.Args, RunDir(b.p.Dir, "o/r", "issue-1"))
+		}, []string{"still trusted by its agy profile: ", silent}, true},
+		"while the trust is dropped": {func(b boundary, _ environment.Checkout, cmd machine.Command) bool {
+			return slices.Contains(cmd.Args, settingsFile(geminiDir(b.p.Agents, "qm-o-r-review-agy")))
+		}, []string{silent}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m := machinetest.New(nil)
+				env, run := playpenOn(t, m, "/box")
+				file := filepath.Join(run.Path, "README")
+				putThere(t, m, file, "there")
+				putThere(t, m, settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")), "not json")
+				env.p.Machine = &stuck{m, func(cmd machine.Command) bool { return c.stops(env, run, cmd) }}
+				left := env.Remove(run)
+				if !slices.EqualFunc(left, c.want, strings.Contains) {
+					t.Errorf("left %q, want %q", left, c.want)
+				}
+				if _, _, there := m.File(file); there == c.gone {
+					t.Errorf("the checkout is there: %v", there)
+				}
+			})
 		})
 	}
 }

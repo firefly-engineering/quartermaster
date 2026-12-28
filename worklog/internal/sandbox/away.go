@@ -41,7 +41,6 @@ type away struct {
 	m    machine.Machine
 	host hosttools.Tools
 	temp string        // a directory of this machine for what is on its way
-	dir  string        // the playpen state there (Playpen.Dir), where one that a playpen there was prepared for leaves its file; "" for the bare host, whose reviewers work on the main machine
 	wait time.Duration // for a test: what bounds each wait for the machine, 0 for its own
 }
 
@@ -545,22 +544,16 @@ func (f fetched) File(ctx context.Context, file environment.File, limit int) (b 
 }
 
 func (f fetched) file(ctx context.Context, file environment.File, limit int) ([]byte, error) {
+	if file == environment.Recommendations { // every reviewer works on the main machine (ADR 0033)
+		return nil, environment.ErrNoReviewer
+	}
 	at, err := f.a.place(f.c)
 	if err != nil {
 		return nil, err
 	}
-	// The agent may write in the file's directory, and a worker in the one above, but one in a playpen
-	// never in private. One on the bare host may, as it may anything there.
-	root, private, name := f.c.Path, at.run, publish.ReportFile
-	if file == environment.Recommendations {
-		if f.a.dir == "" {
-			return nil, environment.ErrNoReviewer
-		}
-		review := ReviewDir(f.a.dir, f.c.Repo, f.c.Name)
-		root = path.Dir(review)
-		private, name = root, path.Join(path.Base(review), publish.RecommendationsFile)
-	}
-	b, err := machine.Take(ctx, f.a.m, root, path.Dir(name), path.Base(name), private, limit)
+	// The agent may write in the checkout, but one in a playpen never in the run's own directory. One on the
+	// bare host may, as it may anything there.
+	b, err := machine.Take(ctx, f.a.m, f.c.Path, path.Dir(publish.ReportFile), path.Base(publish.ReportFile), at.run, limit)
 	switch {
 	case errors.Is(err, machine.ErrLink):
 		return nil, environment.Symlink

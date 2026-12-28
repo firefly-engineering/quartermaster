@@ -152,7 +152,7 @@ func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name str
 	for _, n := range needs {
 		programs = append(programs, n.programs[0])
 	}
-	_, missing, err := sandbox.Locate(ctx, m, programs...)
+	_, missing, err := machine.Locate(ctx, m, programs...)
 	if err != nil {
 		return err
 	}

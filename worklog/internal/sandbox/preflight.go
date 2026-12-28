@@ -8,10 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -42,7 +40,7 @@ func programsHere(env []string) programs {
 // programsOn are those of m, another machine, called one of names, which are looked up now. Its script asks
 // m, once for each path, for as long as ctx lasts.
 func programsOn(ctx context.Context, m machine.Machine, names []string) (programs, error) {
-	paths, missing, err := Locate(ctx, m, names...)
+	paths, missing, err := machine.Locate(ctx, m, names...)
 	if err != nil {
 		return programs{}, err
 	}
@@ -68,45 +66,6 @@ func programsOn(ctx context.Context, m machine.Machine, names []string) (program
 			return a.script, a.err
 		},
 	}, nil
-}
-
-// Locate looks up programs on m, another machine, by name on its PATH or by absolute path: the path of each
-// that can be executed there, and why each other cannot, in words that complete "<what> ". As here
-// (resolve), a relative path is none. The error is of a machine that could not be looked at.
-func Locate(ctx context.Context, m machine.Machine, programs ...string) (paths, missing map[string]string, err error) {
-	paths, missing = map[string]string{}, map[string]string{}
-	programs = slices.Compact(slices.Sorted(slices.Values(programs)))
-	found, errs := make([]string, len(programs)), make([]error, len(programs))
-	var wg sync.WaitGroup
-	for i, p := range programs {
-		name, env, why := p, []string(nil), " not found on PATH there"
-		if strings.ContainsRune(p, '/') {
-			if !filepath.IsAbs(p) {
-				missing[p] = p + " is not an absolute path"
-				continue
-			}
-			// Looked up in its own directory, which finds only what can be executed.
-			name, env, why = filepath.Base(p), []string{"PATH=" + filepath.Dir(p)}, " is not an executable file there"
-		}
-		missing[p] = p + why // until it is found
-		wg.Go(func() {
-			found[i], errs[i] = machine.LookPath(ctx, m, name, env)
-			if errors.Is(errs[i], command.NotFound(name)) {
-				errs[i] = nil
-			}
-		})
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, nil, err
-	}
-	for i, p := range programs {
-		if found[i] != "" {
-			paths[p] = found[i]
-			delete(missing, p)
-		}
-	}
-	return paths, missing, nil
 }
 
 // lacks is Preflight with the launch's programs looked for in launch, and the minters', which run on this

@@ -3,7 +3,7 @@
 // its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
 // (under a root an agent can write, no link followed), [Remove], [Rename], [Undo] (of something half made,
 // once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
-// [RealPath], [LookPath] and [Take] (CopyOut of a file an agent may be swapping for a link). [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
+// [RealPath], [LookPath], [Locate] (many programs, and why each that is missing is) and [Take] (CopyOut of a file an agent may be swapping for a link). [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
 // server of every machine by its name, each asked within a bound and one found silent asked no more.
 //
 // [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
@@ -343,6 +344,45 @@ func LookPath(ctx context.Context, m Machine, program string, env []string) (str
 		return "", command.NotFound(program)
 	}
 	return filepath.Clean(string(out)), nil
+}
+
+// Locate looks up programs on m by name on its PATH or by absolute path: the path of each
+// that can be executed there, and why each other cannot, in words that complete "<what> ". A
+// relative path is none. The error is of a machine that could not be looked at.
+func Locate(ctx context.Context, m Machine, programs ...string) (paths, missing map[string]string, err error) {
+	paths, missing = map[string]string{}, map[string]string{}
+	programs = slices.Compact(slices.Sorted(slices.Values(programs)))
+	found, errs := make([]string, len(programs)), make([]error, len(programs))
+	var wg sync.WaitGroup
+	for i, p := range programs {
+		name, env, why := p, []string(nil), " not found on PATH there"
+		if strings.ContainsRune(p, '/') {
+			if !filepath.IsAbs(p) {
+				missing[p] = p + " is not an absolute path"
+				continue
+			}
+			// Looked up in its own directory, which finds only what can be executed.
+			name, env, why = filepath.Base(p), []string{"PATH=" + filepath.Dir(p)}, " is not an executable file there"
+		}
+		missing[p] = p + why // until it is found
+		wg.Go(func() {
+			found[i], errs[i] = LookPath(ctx, m, name, env)
+			if errors.Is(errs[i], command.NotFound(name)) {
+				errs[i] = nil
+			}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, nil, err
+	}
+	for i, p := range programs {
+		if found[i] != "" {
+			paths[p] = found[i]
+			delete(missing, p)
+		}
+	}
+	return paths, missing, nil
 }
 
 // lookUpScript writes the path of the program %[2]s on the PATH %[1]s, then in the directories
