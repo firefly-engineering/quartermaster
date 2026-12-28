@@ -114,8 +114,15 @@ func TestProjects(t *testing.T) {
 			repos:    fakeRepos{"o": {"o/web"}},
 			worklog:  fakeWorklog{inactive: []string{"o/web", "p/web", "x/undeclared"}},
 			want:     map[string]int{"p/api": 1},
-			off:      []string{"o/web"},
+			off:      []string{"o/web", "p/web"},
 			out:      []string{"bosun: o/web is inactive in Projects.md: skipped", "bosun: p/web is inactive in Projects.md: skipped"},
+		},
+		{
+			name:     "the only project, inactive and with no dispatch table",
+			explicit: map[string]config.Project{"p/web": merge},
+			worklog:  fakeWorklog{inactive: []string{"p/web"}},
+			off:      []string{"p/web"},
+			out:      []string{"bosun: p/web is inactive in Projects.md: skipped"},
 		},
 		{
 			name:       "a private remote the checkout lacks turns the private tracker off",
@@ -184,8 +191,8 @@ func TestProjects(t *testing.T) {
 			if !maps.Equal(got, tt.want) {
 				t.Errorf("projects = %v, want %v", got, tt.want)
 			}
-			if !slices.Equal(set.Off, tt.off) {
-				t.Errorf("off = %v, want %v", set.Off, tt.off)
+			if off := slices.Sorted(maps.Keys(set.Off)); !slices.Equal(off, tt.off) {
+				t.Errorf("off = %v, want %v", off, tt.off)
 			}
 			if len(tt.privateOff) > 0 && beadwork(set.Config, nil) != nil {
 				t.Error("a beadwork tracker for a project whose private tracker is off")

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -78,6 +79,8 @@ type settled struct {
 	applied  []Applied
 	skipped  []Skipped
 	held     []Skipped
+	waits    []environment.NotReadyError
+	started  []string // the runs whose next agent was started
 	warnings []string
 	changed  bool // something was written
 }
@@ -91,6 +94,12 @@ func (s *settled) add(res Result, id string) {
 	}
 	if res.Held != "" {
 		s.held = append(s.held, Skipped{id, res.Held})
+	}
+	if res.Waits != nil {
+		s.waits = append(s.waits, *res.Waits)
+	}
+	if res.Started {
+		s.started = append(s.started, id)
 	}
 	s.warnings = append(s.warnings, res.Warnings...)
 	s.changed = s.changed || res.Files.Changed

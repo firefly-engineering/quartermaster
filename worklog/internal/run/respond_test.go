@@ -527,11 +527,13 @@ func TestRespondHistoryOfUnchangedCommits(t *testing.T) {
 }
 
 // A response, or a rework, whose environment is not prepared for the project waits: the run is not
-// failed, the developer is warned with the command, and the refresh after it is prepared goes on.
+// failed, the developer is warned with the command, the result has the project and the environment, and
+// the refresh after it is prepared goes on.
 func TestStageWaitsForItsEnvironment(t *testing.T) {
 	t.Parallel()
 	const command = "run `worklog environment prepare box o/r`"
-	refusal := fmt.Errorf("r-7: not dispatched: %w: %s", environment.ErrNotReady, command)
+	want := environment.NotReadyError{Environment: "box", Repo: "o/r", Lacks: "no template ready"}
+	refusal := fmt.Errorf("r-7: not dispatched: %w", &want)
 	waits := func(t *testing.T, v *vault, d Deps) {
 		t.Helper()
 		s, err := v.settleRead(t.Context(), d, []*record.Record{v.get("r-7")})
@@ -541,6 +543,9 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 		if len(s.skipped) != 1 || !strings.Contains(s.skipped[0].Reason, command) ||
 			len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "r-7: waits: ") || !strings.Contains(s.warnings[0], command) {
 			t.Errorf("skipped %+v, warnings %q", s.skipped, s.warnings)
+		}
+		if len(s.waits) != 1 || s.waits[0] != want || len(s.started) != 0 {
+			t.Errorf("waits %+v, want %+v; started %q", s.waits, want, s.started)
 		}
 		if r := v.get("r-7"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Gate != "" || r.AgentRunning() {
 			t.Errorf("record %+v", r)
@@ -558,8 +563,11 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 		waits(t, e.v, e.rec)
 		waits(t, e.v, e.rec)
 		e.rec.Respond = respond
-		a, s := e.v.run(e.rec)
-		applied1(t, a, s, PublishRespond)
+		s := e.v.settle(e.rec)
+		applied1(t, s.applied, s.skipped, PublishRespond)
+		if len(s.waits) != 0 || !slices.Equal(s.started, []string{"r-7"}) {
+			t.Errorf("once prepared, waits %+v, started %q", s.waits, s.started)
+		}
 	})
 	t.Run("rework", func(t *testing.T) {
 		t.Parallel()
@@ -569,6 +577,10 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 		waits(t, e.v, e.rec)
 		waits(t, e.v, e.rec)
 		e.fail = nil
-		e.refreshed(PublishRework)
+		s := e.v.settle(e.rec)
+		applied1(t, s.applied, s.skipped, PublishRework)
+		if !slices.Equal(s.started, []string{"r-7"}) {
+			t.Errorf("started %q", s.started)
+		}
 	})
 }

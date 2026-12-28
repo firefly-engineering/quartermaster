@@ -35,9 +35,9 @@ type Sources struct {
 type Set struct {
 	// Config is the loaded config with its projects made effective.
 	Config config.Config
-	// Off is the sorted projects with a dispatch table that the developer switched off, which
-	// Config no longer holds.
-	Off []string
+	// Off is every project that the developer switched off, whatever its tables, which Config no
+	// longer holds.
+	Off map[string]config.Project
 	// Unlisted is the owners whose listing failed, whose repos Config lacks: the passes still run,
 	// and the tick fails with it.
 	Unlisted error
@@ -65,17 +65,17 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 	// stop raises err as the failure of every pass of every project of c, and returns it.
 	stop := func(c config.Config, err error) (Set, error) {
 		err = fmt.Errorf("projects: %w", err)
-		failAll(ev, "auto-merge", projectsWith(c, func(p config.Project) bool { return p.AutoMerge != nil }), err)
-		failAll(ev, "dispatch", projectsWith(c, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		failAll(ev, "auto-merge", projectsWith(c.Projects, func(p config.Project) bool { return p.AutoMerge != nil }), err)
+		failAll(ev, "dispatch", projectsWith(c.Projects, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return Set{}, errors.Join(unlisted, err)
 	}
-	all := cfg
+	all := cfg // withoutInactive leaves its map as it is
 	cfg, err := withoutInactive(ctx, cfg, src, out)
 	if err != nil {
 		return stop(all, err)
 	}
-	off := slices.DeleteFunc(projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }),
-		func(repo string) bool { _, on := cfg.Projects[repo]; return on })
+	off := maps.Clone(all.Projects)
+	maps.DeleteFunc(off, func(repo string, _ config.Project) bool { _, on := cfg.Projects[repo]; return on })
 	if err := resolve(ctx, &cfg, src); err != nil {
 		return stop(cfg, err)
 	}

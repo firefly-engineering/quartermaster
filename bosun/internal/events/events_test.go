@@ -275,6 +275,39 @@ func TestRaiseWinsAndUnreportedStays(t *testing.T) {
 	}
 }
 
+// Settle closes the open events of its kind whose project it says is gone, and no other: a raise wins,
+// and a tick that settles nothing else still reads the records, once.
+func TestSettle(t *testing.T) {
+	t.Parallel()
+	n := &note{}
+	raise := func(repos ...string) func(events.Sink) {
+		return func(s events.Sink) {
+			for _, repo := range repos {
+				s.Raise(events.TemplateMissing("box", repo))
+			}
+		}
+	}
+	if _, err := tick(t, n, raise("o/gone", "o/kept", "o/raised")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tick(t, n, func(s events.Sink) { s.Raise(events.PassFailed("dispatch", "o/gone", errors.New("x"))) }); err != nil {
+		t.Fatal(err)
+	}
+	n.log = nil
+	rec := events.New(nil)
+	rec.Settle(events.Template, func(open []worklog.Item, repo string) bool { return len(open) == 4 && repo != "o/kept" })
+	if rec.Empty() {
+		t.Error("empty")
+	}
+	raise("o/raised")(rec)
+	if err := rec.Flush(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], "transition bosun-template-o-gone DONE ") {
+		t.Errorf("log %q", n.log)
+	}
+}
+
 // A write that fails goes to the output and fails no other event; a day with no note takes none.
 func TestWriteFailsAndNoNote(t *testing.T) {
 	t.Parallel()

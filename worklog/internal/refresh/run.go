@@ -3,6 +3,7 @@ package refresh
 import (
 	"context"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -36,6 +37,9 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 	if res.Held != "" {
 		p.held = append(p.held, Held{Item: rec.ID, Ref: ref, Reason: res.Held})
 	}
+	if w := res.Waits; w != nil {
+		p.waits = append(p.waits, Wait{Item: rec.ID, Ref: ref, Repo: w.Repo, Environment: w.Environment})
+	}
 	if res.Settled && res.Why != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: res.Why})
 	}
@@ -59,11 +63,14 @@ func (g *gatherer) retryFollowups(ctx context.Context, p *Plan, recs []*record.R
 	return recs
 }
 
-// wrote adds to p what settling a run wrote and warned of.
+// wrote adds to p what settling a run wrote and warned of, and where it started an agent.
 func (p *Plan) wrote(res run.Result) {
 	p.warnings = append(p.warnings, res.Warnings...)
 	if res.Applied != nil {
 		p.runs = append(p.runs, res.Files)
+	}
+	if rec := res.Record; res.Started && rec.Environment != "" {
+		p.started = append(p.started, Started{Item: rec.ID, Ref: refOf(rec), Repo: dispatch.CheckoutAt(rec.WS).Repo, Environment: rec.Environment})
 	}
 }
 

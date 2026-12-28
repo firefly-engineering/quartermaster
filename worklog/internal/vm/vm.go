@@ -280,7 +280,7 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 }
 
 // templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
-// environment.ErrNotReady saying how to make it when it is not there.
+// environment.NotReadyError saying how to make it when it is not there.
 func (v VM) templateReady(ctx context.Context, repo string) (template, []machine, error) {
 	_, _, t, err := v.trunk(ctx, repo)
 	if err != nil {
@@ -288,8 +288,8 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 	}
 	all, err := v.list(ctx)
 	if err == nil && !has(all, t.name()) {
-		err = fmt.Errorf("%w: environment %q has no template ready for the flake.lock of %s's trunk: run `worklog environment prepare %s %s`, which takes minutes",
-			environment.ErrNotReady, v.name, repo, v.name, repo)
+		err = &environment.NotReadyError{Environment: v.name, Repo: repo,
+			Lacks: fmt.Sprintf("no template ready for the flake.lock of %s's trunk", repo)}
 	}
 	return t, all, err
 }

@@ -27,6 +27,8 @@ type RefreshOutput struct {
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in record-id order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
 	Held         []refresh.Held    `json:"held,omitempty" jsonschema:"the sandboxed runs whose publish was held for the signing agent, and why"`
+	Waits        []refresh.Wait    `json:"waits,omitempty" jsonschema:"the sandboxed runs whose rework, response or rebase waits for its environment to be prepared for the project, which only the developer does"`
+	Started      []refresh.Started `json:"started,omitempty" jsonschema:"the sandboxed runs whose agent for a rework, response or rebase this refresh started in a named environment, which is so prepared for the project"`
 	KeptTabs     []refresh.KeptTab `json:"kept_tabs,omitempty" jsonschema:"the DONE or DROPPED records whose tabs refresh could not close because their agents are working or blocked, once that has lasted longer than the configured time"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a run claimed in an environment the config no longer has, or a deprecated config key, or a dashboard file with the developer's edits of what is now generated differently, or lacking a view or formula; none when all is well"`
@@ -135,7 +137,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	w := recordWritten(filepath.Join(vault, record.Dir), plan.Written(res))
 	return RefreshOutput{Written: Written(w),
-		Applied: applied, SkippedItems: skipped, Held: plan.Held(), KeptTabs: plan.KeptTabs(), Rituals: rituals, Warnings: warnings}, nil
+		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Waits: plan.Waits(), Started: plan.Started(), KeptTabs: plan.KeptTabs(), Rituals: rituals, Warnings: warnings}, nil
 }
 
 // reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved, its writes dated

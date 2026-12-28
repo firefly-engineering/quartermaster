@@ -650,17 +650,45 @@ waits for the next tick. This is an expected skip too: no event, no failed tick.
 An environment may also have to be prepared for a project first, as a `vm` whose template for the
 project's `flake.lock` is not made ([spec §3](spec.md#3-configuration)). The worklog refuses the
 dispatch before anything is made, before it counts the places, and bosun tells it by its text too. The
-wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and the
-refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches nothing more
-of that project into its environment this tick, gives the slot back, and goes on with the others, those of the same
-environment included. It is an expected skip, for a pick and an unblock alike: no failed tick, no stale-skip
-clock, no backoff. A triage works in the project's session, so it never waits for this. No tick ends this wait, though, only you: it raises one `template` [event](#events) per
-project. The event closes once a dispatch of the project gets past that check, or a tick finds none of the
-project's work waiting for one. A tick that cannot tell (a full cap, no machine free, a hold, a due ritual, a failure, a run
-between two stages) leaves the event open, so it may outlast the preparation until the next try. A
-rework or response that waits is `refresh`'s to start: it raises no event, and the tick prints `refresh`'s
-warning, one for each run. No dispatch meets this wait yet, as every one into a `vm` is held or refused
-for want of runs in a guest ([Preflight](#preflight)).
+wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and
+the refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches
+nothing more of that project into its environment this tick, gives the slot back, and goes on with
+the others, those of the same environment included. It is an expected skip, for a pick and an unblock
+alike: no failed tick, no stale-skip clock, no backoff. A triage works in the project's session, so
+it never waits for this. No tick ends this wait, though, only you: it raises one `template`
+[event](#events) per project.
+
+A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
+`refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
+dispatch pass. The event names the environment the run was claimed in, which may not be the one the
+project names now, and it is the one shown when a dispatch waits too. Two runs of one project may wait
+for different environments: the event names only one of them, and the other shows once that one is
+prepared. `refresh`'s warnings name both meanwhile.
+
+The event of a project that the dispatch pass visits closes when `refresh` names no run of it as waiting,
+none of its runs is between two stages (`phase: awaiting`), and one of these holds:
+
+- a dispatch of the project gets past the check;
+- `refresh` started a rework, response or rebase, listed in the `started` of its result, in the
+  environment the project names now. The template is there, though the run may fill the cap; or
+- the pass looked at all of the project's work and found none waiting for a new agent.
+
+That of any other project, a switched-off one included, has only its runs to wait for. It closes when
+`refresh` succeeded and named no run of it, and none is between two stages. With every project
+switched off nothing is refreshed, and the second alone decides.
+
+The event stays open, so it may outlast the preparation, while:
+
+- a run is between two stages, though `refresh` did not name it: it may have failed before it came to
+  the check, and it may be claimed in another environment, of which a dispatch into the project's
+  present one proves nothing;
+- the dispatch pass cannot tell (a full cap, no machine free, a hold, a due ritual, a failure), and
+  `refresh` started no run in the project's present environment;
+- for a project that pass does not visit, `refresh` failed or was held, or an owner's repos could not
+  be listed, whoever the project's owner is.
+
+No dispatch meets this wait yet, as every one into a `vm` is held or refused for want of runs in a
+guest ([Preflight](#preflight)).
 
 A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
 them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is
@@ -1488,7 +1516,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
-| `template` | `bosun-template-<project>` | the project's work waits for its environment to be [prepared for it](#caps) | ``bosun waits to dispatch in o/r, environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
+| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

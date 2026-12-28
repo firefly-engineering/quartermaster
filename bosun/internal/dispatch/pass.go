@@ -85,8 +85,8 @@ type Pass struct {
 	// nil stops none.
 	Breaker *breaker.Store
 	// Off is the projects with a dispatch table that the developer switched off, which cfg no
-	// longer holds: their issues are skipped as expected, so what is kept of them and their events
-	// go.
+	// longer holds: their issues are skipped as expected, so what is kept of them and their stale
+	// events go. Their template events are the tick's to close, through events.Recorder.Settle.
 	Off     []string
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
@@ -364,27 +364,22 @@ func (r *run) waitsOnTemplate(repo string, err error) {
 	}
 }
 
-// settleTemplates raises the template event of each project whose dispatch was refused for want of its
-// template, and clears that of one whose dispatch was not, or that has nothing waiting: all its issues
-// were listed, no work seen was held back untried, no run is between two stages, whose next agent only
-// the worklog's refresh starts, and nothing failed. Of any other the pass cannot tell, and the event
-// stays. An unblock in backoff had nothing to do at its last check. One switched off has nothing waiting.
+// settleTemplates raises the template event of each project whose dispatch was refused for want of
+// its template. It clears that of one whose dispatch was not, or that has nothing waiting: all its
+// issues were listed, no work seen was held back untried and nothing failed. Of any other the pass
+// cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
+// alone knows what for: the run may have been claimed in another environment, of which a dispatch
+// into the project's present one proves nothing. An unblock in backoff had nothing to do at its last
+// check. The events of the projects the pass does not visit are the tick's to clear.
 func (r *run) settleTemplates(repos []string) {
-	for _, it := range r.day.Items {
-		if it.State == vocab.InProgress && it.Phase == vocab.PhaseAwaiting {
-			r.reach(it.Repo, freshWanted)
-		}
-	}
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
 			r.Events.Raise(events.TemplateMissing(r.cfg.Projects[repo].Environment, repo))
+		case events.AwaitsRefresh(r.day.Items, repo):
 		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil:
 			r.Events.Clear(events.Template, repo)
 		}
-	}
-	for _, repo := range r.Off {
-		r.Events.Clear(events.Template, repo)
 	}
 }
 

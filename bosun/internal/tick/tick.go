@@ -1,7 +1,8 @@
 // Package tick is what one full `bosun tick` runs below main (docs/bosun.md): [Projects] makes the
 // effective project set (wildcards, private checks, `Projects.md`, the worklog's resolution, in
 // that order), one state type opens and saves the state directory's stores (nil is off), and the
-// passes are run with them and one worklog client, in the order of ADR 0015. [Tick.Due] decides whether
+// passes are run with them and one worklog client, in the order of ADR 0015. The refresh's runs that
+// wait for their environment raise their project's template event there (passes.go). [Tick.Due] decides whether
 // a firing runs a full tick.
 //
 // The package reads neither the environment nor the cwd, and finds no program: main resolves them
@@ -86,11 +87,13 @@ func (t *Tick) sources() Sources {
 // run is one tick under the pass lock: what the passes are handed.
 type run struct {
 	*Tick
-	cfg     config.Config // the effective one, once Projects has made it
-	out     io.Writer
-	ev      events.Sink
-	state   *state
-	changed func() // told of what keeps bosun active
+	cfg   config.Config // the effective one, once Projects has made it
+	out   io.Writer
+	ev    *events.Recorder
+	state *state
+	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
+	unlisted bool
+	changed  func() // told of what keeps bosun active
 }
 
 // Run runs the passes, under the pass lock, saying what they did on out. A tick that finds
@@ -134,7 +137,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	if err != nil {
 		return errors.Join(err, t.flushEvents(ctx, rec))
 	}
-	r.cfg = set.Config
+	r.cfg, r.unlisted = set.Config, set.Unlisted != nil
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
 	// it picks.
@@ -156,7 +159,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx) })
+	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, len(set.Off) > 0) })
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
 		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))
@@ -167,10 +170,10 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	return errors.Join(err, qm.write(out))
 }
 
-// projectsWith is the repos of the projects of cfg for which keep holds, sorted.
-func projectsWith(cfg config.Config, keep func(config.Project) bool) []string {
+// projectsWith is the repos of projects for which keep holds, sorted.
+func projectsWith(projects map[string]config.Project, keep func(config.Project) bool) []string {
 	var repos []string
-	for repo, p := range cfg.Projects {
+	for repo, p := range projects {
 		if keep(p) {
 			repos = append(repos, repo)
 		}

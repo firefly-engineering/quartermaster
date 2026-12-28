@@ -86,7 +86,7 @@ func (u *unprompted) Error() string {
 func (u *unprompted) Unwrap() error { return u.err }
 
 // launch starts l's agent. In order: the channel, whether its environment can take it (Unfit), its
-// preflight, whether it is ready for the project (environment.ErrNotReady) and l.check, which refuse
+// preflight, whether it is ready for the project (environment.NotReadyError) and l.check, which refuse
 // before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
 // is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken.

@@ -1512,3 +1512,19 @@ func TestTodoDeadSendPane(t *testing.T) {
 		}
 	})
 }
+
+// A run whose next agent was started in a named environment is in the plan's Started, with the project of
+// its checkout; one in no named environment proves nothing of any, and is not.
+func TestStarted(t *testing.T) {
+	t.Parallel()
+	started := func(id, environment string) run.Result {
+		return run.Result{Started: true, Record: &record.Record{ID: id, AgentRun: record.AgentRun{WS: "/w/o/r/" + id, Environment: environment}}}
+	}
+	var p Plan
+	p.wrote(started("r-7", "box"))
+	p.wrote(started("r-8", ""))
+	p.wrote(run.Result{Record: started("r-9", "box").Record})
+	if want := []Started{{Item: "r-7", Repo: "o/r", Environment: "box"}}; !slices.Equal(p.Started(), want) {
+		t.Errorf("started %+v, want %+v", p.Started(), want)
+	}
+}

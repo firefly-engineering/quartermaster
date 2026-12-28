@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -294,6 +293,12 @@ func TestAdmitRefusesAChangedRecord(t *testing.T) {
 
 const prepareBox = "run `worklog environment prepare box o/r`"
 
+// isNotReady reports whether err is an environment not prepared for the project.
+func isNotReady(err error) bool {
+	_, ok := errors.AsType[*environment.NotReadyError](err)
+	return ok
+}
+
 // A new agent whose environment is not prepared for its project is refused before anything is closed,
 // made or claimed, at each stage that starts one there: a fresh dispatch, one again, a response, a
 // rework and a run sent back. Its review, in another environment, goes on, and so does all of it once the
@@ -312,11 +317,11 @@ func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
 	refused := func(what string, start func() error) {
 		t.Helper()
-		own.NotReady("o/r", prepareBox)
+		own.NotReady("o/r", "box")
 		defer own.NotReady("o/r", "")
 		records, writes, prepared := f.records(t), f.rex.Writes(), len(own.Prepared())
 		err := start()
-		if !errors.Is(err, environment.ErrNotReady) || !strings.Contains(err.Error(), vocab.EnvironmentNotReady) || !strings.Contains(err.Error(), prepareBox) ||
+		if !isNotReady(err) || !strings.Contains(err.Error(), vocab.EnvironmentNotReady) || !strings.Contains(err.Error(), prepareBox) ||
 			strings.Contains(err.Error(), vocab.Refused) || strings.Contains(err.Error(), vocab.EnvironmentFull) {
 			t.Errorf("%s: err %v, want it not ready", what, err)
 		}
@@ -329,7 +334,7 @@ func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
 	if !missing(ws) {
 		t.Error("a checkout was made")
 	}
-	own.NotReady("x/y", "another project's")
+	own.NotReady("x/y", "box")
 	if err := fresh(); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +355,7 @@ func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
 	})
 	refused("sent back", func() error { _, err := f.d.SendBack(ctx, date, "r-11"); return err })
 
-	own.NotReady("o/r", prepareBox)
+	own.NotReady("o/r", "box")
 	if _, err := f.d.Review(ctx, ReviewRun{ID: "r-11", Repo: "o/r", WS: ws, Pane: pane, Prompt: "Judge it."}); err != nil {
 		t.Errorf("its review: %v", err)
 	}
@@ -366,16 +371,16 @@ func TestNotReadyBeforeFullAndAtPrepare(t *testing.T) {
 	f.d.Config.Account = minted
 	f.members(t)
 	f.running(t, "r-1")
-	env.NotReady("o/r", prepareBox)
-	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, environment.ErrNotReady) || errors.Is(err, ErrFull) {
+	env.NotReady("o/r", "box")
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !isNotReady(err) || errors.Is(err, ErrFull) {
 		t.Errorf("full too: %v", err)
 	}
 
 	f.names(config.Environment{Kind: config.KindPlaypen})
 	env.NotReady("o/r", "")
-	env.Fail(fmt.Errorf("%w: %s", environment.ErrNotReady, prepareBox))
+	env.Fail(&environment.NotReadyError{Environment: "box", Repo: "o/r", Lacks: "no template ready"})
 	before := f.records(t)
-	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, environment.ErrNotReady) || f.records(t) != before {
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !isNotReady(err) || f.records(t) != before {
 		t.Errorf("at Prepare: %v", err)
 	}
 }
