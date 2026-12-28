@@ -31,7 +31,7 @@ import (
 //     reply puts a needs-info issue back;
 //   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
-//     closed, or labelled into a state past triage. A needs-info one stays while its triage
+//     closed, labelled into a state past triage, or an epic parent with no state label. A needs-info one stays while its triage
 //     runs or waits on an answer (see left);
 //   - a triage record's labels are replaced by its issue's whenever the issue is listed or read;
 //   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
@@ -290,6 +290,9 @@ func left(is tracker.Issue, rec *record.Record) string {
 			return ""
 		}
 		return record.LeftTriagePrefix + "waiting on the reporter (needs-info)"
+	}
+	if is.SubIssues > 0 {
+		return record.LeftTriagePrefix + "an epic parent"
 	}
 	return record.LeftTriagePrefix + "no longer awaits triage"
 }

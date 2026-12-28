@@ -38,7 +38,14 @@ func repos(more ...string) config.Projects {
 // was applied and skipped, and the warnings.
 func triageRun(t *testing.T, v *vault, router tracker.Router, projects config.Projects) (applied []Applied, skipped []Skipped, warns []string) {
 	t.Helper()
-	plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rextest.New(t).Client(), Projects: projects})
+	return triageRunWatched(t, v, router, projects, nil)
+}
+
+// triageRunWatched is triageRun with the issues of open records read through watch, as the
+// worklog's own refresh reads them.
+func triageRunWatched(t *testing.T, v *vault, router tracker.Router, projects config.Projects, watch *Watch) (applied []Applied, skipped []Skipped, warns []string) {
+	t.Helper()
+	plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rextest.New(t).Client(), Projects: projects, Watch: watch})
 	applied, skipped, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -546,6 +553,107 @@ func TestTriageOwnerSearchFallsBack(t *testing.T) {
 		if got := gh.Triages(); !slices.Equal(got, []string{"o/r", "o/web"}) {
 			t.Errorf("%v: per-project calls %q", cause, got)
 		}
+	}
+}
+
+// An epic parent with no state label is no candidate, whether its project is listed by the owner's
+// search or on its own; one labelled needs-triage is. An open record of the former is closed as
+// its issue is read, alone or in Watch's batch, and reopened once the issue has no sub-issues; one the user closed is not.
+func TestTriageEpicParents(t *testing.T) {
+	t.Parallel()
+	const count = `,"sub_issues_summary":{"total":2}}`
+	epic := func(item string) string { return strings.TrimSuffix(item, "}") + count }
+	issue := func(n int) string {
+		return fmt.Sprintf(`{"title":"t%d","state":"open","html_url":"https://github.com/o/r/issues/%d","labels":[]}`, n, n)
+	}
+	listItem := func(n, subIssues int, labels string) string {
+		return fmt.Sprintf(`{"number":%d,"title":"t%d","url":"https://github.com/o/r/issues/%d","labels":[%s],"subIssuesSummary":{"total":%d}}`,
+			n, n, n, labels, subIssues)
+	}
+	for _, c := range []struct {
+		name string
+		// gh answers args when the unlabelled issues 1, 3 and 4 have sub-issues, or no longer do.
+		gh func(epics bool, args string) (string, bool)
+	}{
+		{"owner listing", func(epics bool, args string) (string, bool) {
+			if !strings.Contains(args, "search/issues") {
+				return "", false
+			}
+			items := []string{epic(searchItem("o/r", 2, "t2", "needs-triage"))}
+			for _, n := range []int{1, 3, 4} {
+				it := searchItem("o/r", n, fmt.Sprintf("t%d", n))
+				if epics {
+					it = epic(it)
+				}
+				items = append(items, it)
+			}
+			return searchPage(items...), true
+		}},
+		{"per-project listing", func(epics bool, args string) (string, bool) {
+			total := 0
+			if epics {
+				total = 2
+			}
+			switch {
+			case strings.Contains(args, "search/issues"):
+				return `{"total_count":0,"incomplete_results":true,"items":[]}`, true
+			case args == "api repos/o/r":
+				return `{"has_issues":true}`, true
+			case strings.HasPrefix(args, "issue list") && strings.HasSuffix(args, "--label needs-info"):
+				return "[]", true
+			case strings.HasPrefix(args, "issue list"):
+				return "[" + strings.Join([]string{listItem(1, total, ""), listItem(2, 2, `{"name":"needs-triage"}`),
+					listItem(3, total, ""), listItem(4, total, "")}, ",") + "]", true
+			}
+			return "", false
+		}},
+	} {
+		check := func(t *testing.T, watched bool) {
+			t.Parallel()
+			epics := true
+			gh := tracker.NewGitHub(func(_ context.Context, args ...string) ([]byte, error) {
+				line := strings.Join(args, " ")
+				if out, ok := c.gh(epics, line); ok {
+					return []byte(out), nil
+				}
+				if !watched && line == "api repos/o/r/issues/1" {
+					return []byte(epic(issue(1))), nil
+				}
+				if watched && strings.HasPrefix(line, "api graphql") {
+					summary := ""
+					if strings.Contains(line, "subIssuesSummary { total }") {
+						summary = `,"subIssuesSummary":{"total":2}`
+					}
+					node := `{"__typename":"Issue","title":"t","issueState":"OPEN"` + summary + `}`
+					return []byte(`{"data":{"repository":{"i1":` + node + `,"i2":` + node + `}}}`), nil
+				}
+				return nil, fmt.Errorf("unexpected gh %s", line)
+			})
+			var watch *Watch
+			if watched {
+				watch = &Watch{GitHub: gh}
+			}
+			v := newVault(t)
+			v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: t1\n")
+			v.add("r-4", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: t4\nsummary: done by the user\nclosed: 2026-10-01\n")
+			applied, skipped, warns := triageRunWatched(t, v, tracker.Router{GitHub: gh}, repos(), watch)
+			if want := []string{"r-2 >TODO", "r-1 TODO>DONE"}; !slices.Equal(ids(applied), want) || len(skipped) != 0 || len(warns) != 0 {
+				t.Fatalf("applied %q, skipped %+v, warnings %q, want %q", ids(applied), skipped, warns, want)
+			}
+			if r := v.get("r-1"); !r.LeftTriage || r.Summary != "left triage: an epic parent" {
+				t.Errorf("r-1 is %+v", r)
+			}
+			epics = false
+			applied, _, warns = triageRunWatched(t, v, tracker.Router{GitHub: gh}, repos(), watch)
+			if want := []string{"r-1 DONE>TODO", "r-3 >TODO"}; !slices.Equal(ids(applied), want) || len(warns) != 0 {
+				t.Errorf("without sub-issues: applied %q, warnings %q, want %q", ids(applied), warns, want)
+			}
+			if r := v.get("r-4"); r.State != note.Done || r.Summary != "done by the user" {
+				t.Errorf("r-4 is %+v", r)
+			}
+		}
+		t.Run(c.name, func(t *testing.T) { check(t, false) })
+		t.Run(c.name+", watched", func(t *testing.T) { check(t, true) })
 	}
 }
 
