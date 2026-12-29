@@ -38,10 +38,14 @@ type guests struct {
 
 const foreignVM = "ash-devbox"
 
-func (f *fixture) inGuests(t *testing.T) *guests {
+// inGuests is o/r in guests; before, when given, is guests.before from the template's making on.
+func (f *fixture) inGuests(t *testing.T, before ...func(line string)) *guests {
 	t.Helper()
 	write(t, filepath.Join(f.jjRepo, "flake.lock"), "{}\n")
 	g := &guests{fixture: f, reviewer: f.inEnvironment(t), tart: vmtest.New(t, foreignVM), home: t.TempDir()}
+	if len(before) > 0 {
+		g.before = before[0]
+	}
 	g.tart.Real(t, []string{"PATH=" + os.Getenv("PATH")})
 	write(t, filepath.Join(g.home, ".claude", "CLAUDE.md"), "the developer's rules\n")
 	write(t, filepath.Join(g.home, ".claude", "skills", "implement", "SKILL.md"), "the skill\n")
@@ -223,6 +227,44 @@ func TestFreshInAGuest(t *testing.T) {
 		t.Errorf("%d guests started; rex writes:\n%s", runs, g.rex.Writes())
 	}
 	g.noToken(t)
+}
+
+// A guest evaluates the flake of a project with `devenv = true` impurely, in its template and at the run's
+// commit, and any other project's purely. The saved devshell is entered the same way for both.
+func TestDevenvInAGuest(t *testing.T) {
+	t.Parallel()
+	for _, devenv := range []bool{false, true} {
+		t.Run(strconv.FormatBool(devenv), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			p := f.d.Config.Projects.Repos["o/r"]
+			p.Devenv = &devenv
+			f.d.Config.Projects.Repos["o/r"] = p
+			var evaluations, impure []string
+			g := f.inGuests(t, func(line string) {
+				if strings.Contains(line, "--profile \"$HOME/devshell\" -c true") {
+					evaluations = append(evaluations, line)
+				}
+				if strings.Contains(line, "--no-pure-eval") {
+					impure = append(impure, line)
+				}
+			})
+			if len(evaluations) != 1 {
+				t.Fatalf("the template evaluated the flake in %q, want once", evaluations)
+			}
+			g.fresh(t)
+			if len(evaluations) != 2 {
+				t.Fatalf("the flake was evaluated in %q, want in the template and at the run's commit", evaluations)
+			}
+			var want []string
+			if devenv {
+				want = evaluations
+			}
+			if !slices.Equal(impure, want) {
+				t.Errorf("impure: %q, want %q", impure, want)
+			}
+		})
+	}
 }
 
 // A session that cannot be resumed starts again with its tokens, which the first start used up.

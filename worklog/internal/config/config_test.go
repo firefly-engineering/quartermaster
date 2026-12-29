@@ -1424,6 +1424,21 @@ func TestReviewTierIsASkillTier(t *testing.T) {
 	}
 }
 
+// A project's devenv is false by default, set owner-wide and overridden per repo, back to false too.
+func TestDevenv(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, "[projects.\"o/*\"]\ndevenv = true\n"+
+		"[projects.\"o/plain\"]\ndevenv = false\n[projects.\"o/r\"]\nworkspace = \"r\"\n[projects.\"x/r\"]\ndevenv = true\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]bool{"o/other": true, "o/r": true, "o/plain": false, "x/r": true, "x/y": false} {
+		if got := cfg.Projects.Project(repo).IsDevenv(); got != want {
+			t.Errorf("%s: %t, want %t", repo, got, want)
+		}
+	}
+}
+
 // [sandbox_devshell] is the developer's library; a project's sandbox_devshell, set owner-wide and
 // overridden per repo, gives names and flake references, a name resolved to its entry's flake.
 // An entry with no flake or an empty marker, and a name with no entry, are refused.

@@ -210,6 +210,17 @@ export PAGER=cat GIT_PAGER=cat JJ_PAGER=cat GH_PAGER=cat GH_PROMPT_DISABLED=1
 	return []byte(b.String())
 }
 
+// evaluateLine is the line that evaluates the flake of repo in the clone it runs in, and enters its devshell
+// once, saved as the profile that inDevshell enters. devenv can find its directory only
+// under impure evaluation, which here sees nothing but the guest.
+func (v VM) evaluateLine(repo string) string {
+	impure := ""
+	if v.cfg.Projects.Project(repo).IsDevenv() {
+		impure = "--no-pure-eval "
+	}
+	return "nix develop " + impure + `--profile "$HOME/` + devshell + `" -c true`
+}
+
 // inDevshell starts a line that runs a command in the devshell the guest entered last.
 const inDevshell = `nix develop "$HOME/` + devshell + `" -c `
 
@@ -348,7 +359,7 @@ func (v VM) populate(ctx context.Context, g Guest, r environment.Run) error {
 	} else {
 		steps = append(steps, "git checkout --quiet --detach "+head)
 	}
-	steps = append(steps, `nix develop --profile "$HOME/`+devshell+`" -c true`)
+	steps = append(steps, v.evaluateLine(r.Repo))
 	if checkout.IsJJ(r.Path) {
 		steps = append(steps, `JJ_CONFIG="$HOME/`+jjFile+`" `+inDevshell+"jj git init --quiet --colocate .")
 	}
