@@ -19,6 +19,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -633,6 +634,65 @@ func TestKilledDispatchIntoAGuest(t *testing.T) {
 	g.fresh(t)
 	if now := g.guest(t); now.Home == left.Home || !missing(filepath.Join(ws, "half")) || !missing(makingFile(ws)) {
 		t.Errorf("what was left is still there: %+v", now)
+	}
+}
+
+// A sweep leaves alone the guest of a dispatch whose agent has started and whose claim is not written yet,
+// though no record accounts for it, and once it is claimed, whatever becomes of the record. One that was to be
+// removed, and could not be, it deletes.
+func TestNoSweepBeforeTheClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	none := func() ([]environment.Checkout, error) { return nil, nil }
+	release, err := filelock.Lock(t.Context(), filepath.Join(f.d.Engine.Repo, f.d.Engine.Dir, ".quartermaster", "worklog", "locks", "vault.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatched := make(chan error, 1)
+	go func() {
+		_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+		dispatched <- err
+	}()
+	var started time.Time // when the agent was first seen: the claim waits for the vault from then on
+	for end := time.Now().Add(30 * time.Second); started.IsZero() || time.Since(started) < 500*time.Millisecond; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Error("no agent started")
+			break
+		}
+		if deleted, err := g.vm.Sweep(t.Context(), none); err != nil || len(deleted) != 0 {
+			t.Errorf("deleted %q, err %v", deleted, err)
+			break
+		}
+		agents, err := f.d.Host.Rex.AgentList(t.Context())
+		if err != nil {
+			t.Error(err)
+			break
+		}
+		if started.IsZero() && slices.ContainsFunc(agents, func(a rex.Agent) bool { return a.Name == "r-11" }) {
+			started = time.Now()
+		}
+	}
+	if r := f.rec(t, "r-11"); r.WS != "" {
+		t.Errorf("claimed already: %+v", r)
+	}
+	release()
+	if err := <-dispatched; err != nil {
+		t.Fatal(err)
+	}
+	g.guest(t)
+	at := CheckoutAt(f.rec(t, "r-11").WS)
+	if deleted, err := g.vm.Sweep(t.Context(), none); err != nil || len(deleted) != 0 { // reopened, or another vault's
+		t.Errorf("deleted %q once claimed, err %v", deleted, err)
+	}
+	g.tart.Edit(func(s *vmtest.State) { s.Fail = map[string]string{"tart delete": "busy"} })
+	if left := g.vm.Remove(at); len(left) != 1 {
+		t.Errorf("left %q", left)
+	}
+	g.guest(t)
+	g.tart.Edit(func(s *vmtest.State) { s.Fail = nil })
+	if deleted, err := g.vm.Sweep(t.Context(), none); err != nil || len(deleted) != 1 || len(g.all()) != 0 {
+		t.Errorf("deleted %q once it was to be removed, err %v", deleted, err)
 	}
 }
 

@@ -33,6 +33,7 @@ type inGuest struct {
 	*vault
 	t    *testing.T
 	tart *vmtest.Fake
+	vm   vm.VM
 	rex  *rextest.Fake
 	rec  Reconciler
 	name string
@@ -62,7 +63,7 @@ func newInGuest(t *testing.T) *inGuest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.name = guest.Name
+	g.name, g.vm = guest.Name, v
 	g.rec = Reconciler{Rex: g.rex.Client(), Git: noGit, Projects: projects,
 		Run: run.Settings{Published: func(r *record.Record) bool { return dispatch.Published(cfg, r) }},
 		Environment: environment.Set{Default: v, ByName: map[string]environment.Environment{"box": v},
@@ -305,4 +306,60 @@ func TestNoRestWithNoReadAfterTheTab(t *testing.T) {
 		g.run(g.rec)
 		g.is("its tab is gone there, whatever is here", "stopped")
 	})
+}
+
+// The guest of a run that no record accounts for is stopped and deleted, once, and told of. That of a run at
+// work is left alone, as is a rework's that its record does not name yet, and as is any while a record cannot
+// be read.
+func TestGuestNoRecordAccountsFor(t *testing.T) {
+	t.Parallel()
+	const first = "state: IN_PROGRESS\n" + guestRecord
+	for name, c := range map[string]struct {
+		run    string // the guest's
+		record string
+		gone   bool
+	}{
+		"never claimed": {"issue-1", "state: TODO\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#1\n", true},
+		"finished":      {"issue-1", "state: DONE\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#1\nenvironment: box\n", true},
+		"another run's": {"issue-10", first, true},
+		"at work":       {"issue-1", first, false},
+		"a rework's":    {"issue-1+rework", first, false},
+		"a spare one's": {"issue-1", "state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\nenvironment: box\nws: " + guestWS + "+rework\nspare_ws: " + guestWS + "\nspare_environment: box\n", false},
+		"unreadable":    {"issue-1", "state: [\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newInGuest(t)
+			g.says("")
+			g.opens(true)
+			if c.run != "issue-1" {
+				if _, err := g.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
+					t.Fatal(err)
+				}
+				guest, err := g.vm.StartGuest(t.Context(), "o/r", c.run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g.name = guest.Name
+			}
+			g.add("r", c.record)
+			g.rec.Run.Store, g.rec.Run.Date = g.store, date
+			recs, _ := g.store.List(nil)
+			for i := range 2 {
+				plan := g.rec.Gather(t.Context(), recs)
+				told := 0
+				for _, w := range plan.Warnings() {
+					if strings.Contains(w, g.name+": deleted") {
+						told++
+					}
+				}
+				if want := c.gone && i == 0; (told == 1) != want {
+					t.Errorf("refresh %d told of it %d times", i, told)
+				}
+			}
+			if m := g.tart.Machine(g.name); (m.Name == "") != c.gone || !c.gone && m.State != "running" {
+				t.Errorf("the guest is %+v", m)
+			}
+		})
+	}
 }

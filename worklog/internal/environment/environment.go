@@ -8,7 +8,7 @@
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [TokenRenewer]
 // is one whose live runs hold tokens that this machine renews, and [Preparer] one that is prepared for a
-// project by its machine.
+// project by its machine, and [Sweeper] one that may keep something of a run no record accounts for.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
@@ -70,6 +70,17 @@ type TokenRenewer interface {
 	// RenewTokens renews what is near its end of those of the run in c, whose agent on harness is at work, and
 	// reports whether any was. One it could not renew is as it was, and is tried again by the next call.
 	RenewTokens(ctx context.Context, c Checkout, harness string) (renewed bool, err error)
+}
+
+// Sweeper is an Environment that may keep something of a run that no record accounts for: one whose dispatch was
+// killed before it claimed the run, or one that a Remove could not delete.
+type Sweeper interface {
+	// Sweep deletes what is kept of every run whose checkout is not among those runs returns and that was never
+	// claimed (Launch.Started), or was to be removed, and says each thing it deleted. It leaves what any other
+	// run left, as nobody may have collected its work, and a run between its Prepare and its Launch.Started, for which it does not wait, and
+	// calls runs again once it holds a run against a new Prepare: what runs returns must be read anew by each
+	// call. When runs fails, nothing it might have named is deleted.
+	Sweep(ctx context.Context, runs func() ([]Checkout, error)) (deleted []string, err error)
 }
 
 // Preparer is an Environment that the developer prepares for a project by its machine, not by its name.
@@ -163,8 +174,9 @@ type Launch struct {
 	// Whole is true when Argv takes no more arguments, the harness's being in what it runs, and starts
 	// one agent: another try needs a launch of its own.
 	Whole bool
-	// Started is to be called once the agent has reported its first status, or its launch is given
-	// up: until then the environment may hold back another launch, and Rest does nothing. Calling it
+	// Started is to be called once the agent has reported its first status and its run is claimed, or its
+	// launch is given up: until then the environment may hold back another launch, and Rest and Sweep leave
+	// the run alone. A rework's is called before its record names its checkout. Calling it
 	// again does nothing. Nil when it holds none.
 	Started func()
 	// Renew readies another start of Argv, once the agent of one start did not come up. Nil when there

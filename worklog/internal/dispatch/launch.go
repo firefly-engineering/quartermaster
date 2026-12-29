@@ -294,7 +294,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	}
 
 	// A sandboxed run's agent starts through its environment, its program and arguments last on the
-	// launch line. The environment is told once the agent has reported its first status.
+	// launch line. The environment is told once the agent has reported its first status and is claimed.
 	args := on.Argv()
 	started := func() {}
 	defer func() { started() }()
@@ -377,7 +377,6 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	if err != nil {
 		return none, err // what was made is undone first, then started is called
 	}
-	started()
 
 	out.Started = Started{Pane: pane, Model: on.Model, Harness: on.HarnessName, Session: s.id, Account: s.account}
 	if at.away {
@@ -394,6 +393,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 			return none, err
 		}
 	}
+	started() // not before the claim: a run that nobody claimed and nobody holds is swept (environment.Sweeper)
 	// It is a new agent nobody types into.
 	prompt := harness.UnattendedPrompt(l.prompt)
 	if l.closing != "" {

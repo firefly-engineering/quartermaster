@@ -50,6 +50,22 @@ func PlacedOf(r *record.Record, ws string) environment.Placed {
 	return environment.Placed{Checkout: CheckoutAt(ws), Claimed: r.EnvironmentOf(ws), Machine: r.Machine}
 }
 
+// CheckoutsOf are the checkouts that r accounts for: its run's, its spare one, and the one that a rework
+// of its run makes, which r names only once the rework's agent has started.
+func CheckoutsOf(r *record.Record) []environment.Checkout {
+	var out []environment.Checkout
+	for _, ws := range []string{r.WS, r.SpareWS} {
+		if ws == "" {
+			continue
+		}
+		out = append(out, CheckoutAt(ws))
+		if !strings.HasSuffix(ws, reworkSuffix) {
+			out = append(out, CheckoutAt(ws+reworkSuffix))
+		}
+	}
+	return out
+}
+
 // CheckoutAt is ws, a fresh dispatch's checkout, as its environment knows it.
 func CheckoutAt(ws string) environment.Checkout {
 	owner, repo, name := SplitCheckout(ws)

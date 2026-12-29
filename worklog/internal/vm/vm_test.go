@@ -798,3 +798,109 @@ func TestRestedGuest(t *testing.T) {
 		t.Errorf("its mark is left: %v", err)
 	}
 }
+
+// A sweep stops and deletes the guest that no run accounts for, and no other machine: not one that a run
+// accounts for, one whose agent is being started, or one that was claimed, whatever became of its record.
+func TestSweep(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	guest := func(run string) string {
+		g, err := f.vm.StartGuest(t.Context(), "o/r", run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.Name
+	}
+	left, stopped, claimed, starting, read, elsewhere := guest("issue-1"), guest("issue-2"), guest("issue-3"), guest("issue-4"), guest("issue-5"), guest("issue-6")
+	if err := f.vm.stop(t.Context(), stopped); err != nil {
+		t.Fatal(err)
+	}
+	var held []func()
+	for _, name := range []string{startLock(environment.Checkout{Repo: "o/r", Name: "issue-4"}), guestRun("o/r", "issue-5")} {
+		release, err := f.vm.lock(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, release)
+	}
+	if err := os.Remove(f.vm.disposableMark(elsewhere)); err != nil {
+		t.Fatal(err)
+	}
+	runs := func() ([]environment.Checkout, error) {
+		return []environment.Checkout{{Repo: "o/r", Name: "issue-3"}, {Repo: "o/other", Name: "issue-1"}}, nil
+	}
+	sweep := func(deleted int, want ...string) {
+		t.Helper()
+		got, err := f.vm.Sweep(t.Context(), runs)
+		if err != nil || len(got) != deleted {
+			t.Errorf("deleted %q, err %v, want %d", got, err, deleted)
+		}
+		slices.Sort(want)
+		if now := f.ours(guestPrefix); !slices.Equal(slices.Sorted(slices.Values(now)), want) {
+			t.Errorf("guests %q, want %q", now, want)
+		}
+	}
+	templates := f.ours(templatePrefix)
+	sweep(2, claimed, starting, read, elsewhere)
+	if !slices.Contains(f.Calls(), "tart stop "+left) {
+		t.Errorf("%s was not stopped", left)
+	}
+	if m := f.Machine(claimed); m.State != "running" {
+		t.Errorf("the guest of a run is %s", m.State)
+	}
+	for _, release := range held {
+		release()
+	}
+	sweep(2, claimed, elsewhere)
+	sweep(0, claimed, elsewhere)
+	if now := f.ours(templatePrefix); !slices.Equal(now, templates) || len(f.ours(basePrefix)) != 1 {
+		t.Errorf("machines %q", f.Machines())
+	}
+	f.untouched(t)
+}
+
+// A run claimed after the sweep first looked keeps its guest, and so does every guest while the runs cannot
+// be told. One that cannot be deleted is named, and the next sweep tries again.
+func TestSweepLooksAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	g, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	if got, err := f.vm.Sweep(t.Context(), func() ([]environment.Checkout, error) {
+		if asked++; asked == 1 {
+			return nil, nil
+		}
+		return []environment.Checkout{{Repo: "o/r", Name: "issue-1"}}, nil
+	}); err != nil || len(got) != 0 || asked != 2 {
+		t.Errorf("claimed meanwhile: deleted %q, err %v, asked %d", got, err, asked)
+	}
+	unread := errors.New("unread")
+	for fails := 1; fails <= 2; fails++ {
+		asked = 0
+		if got, err := f.vm.Sweep(t.Context(), func() ([]environment.Checkout, error) {
+			if asked++; asked == fails {
+				return nil, unread
+			}
+			return nil, nil
+		}); !errors.Is(err, unread) || len(got) != 0 {
+			t.Errorf("read %d fails: deleted %q, err %v", fails, got, err)
+		}
+	}
+	if m := f.Machine(g.Name); m.State != "running" {
+		t.Fatalf("the guest is %+v", m)
+	}
+	none := func() ([]environment.Checkout, error) { return nil, nil }
+	f.Edit(func(s *vmtest.State) { s.Fail = map[string]string{"tart delete": "busy"} })
+	if got, err := f.vm.Sweep(t.Context(), none); err == nil || !strings.Contains(err.Error(), g.Name) || len(got) != 0 {
+		t.Errorf("deleted %q, err %v", got, err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Fail = nil })
+	if got, err := f.vm.Sweep(t.Context(), none); err != nil || len(got) != 1 || len(f.ours(guestPrefix)) != 0 {
+		t.Errorf("deleted %q, err %v", got, err)
+	}
+}

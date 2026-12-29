@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -52,11 +53,12 @@ func TestKeptTabs(t *testing.T) {
 
 	gitOK := func(context.Context, ...string) ([]byte, error) { return nil, nil }
 	rec := Reconciler{
-		Rex:      rx.Client(),
-		Git:      gitOK,
-		Projects: config.Projects{Root: "/src"},
-		Run:      run.Settings{Store: newVault(t).store, Date: date},
-		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
+		Rex:         rx.Client(),
+		Git:         gitOK,
+		Projects:    config.Projects{Root: "/src"},
+		Run:         run.Settings{Store: newVault(t).store, Date: date},
+		KeptTabs:    &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
+		Environment: environment.Set{},
 	}
 	recs := []*record.Record{
 		{ID: "web-1", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 1}, AgentRun: record.AgentRun{Pane: "w1/p1", WS: wsDone}},
