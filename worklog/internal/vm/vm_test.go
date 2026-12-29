@@ -824,7 +824,7 @@ func TestSweep(t *testing.T) {
 		}
 		held = append(held, release)
 	}
-	if err := os.Remove(f.vm.disposableMark(elsewhere)); err != nil {
+	if err := os.Remove(f.vm.disposableMark(guestRun("o/r", "issue-6"))); err != nil {
 		t.Fatal(err)
 	}
 	runs := func() ([]environment.Checkout, error) {
@@ -896,11 +896,66 @@ func TestSweepLooksAgain(t *testing.T) {
 	}
 	none := func() ([]environment.Checkout, error) { return nil, nil }
 	f.Edit(func(s *vmtest.State) { s.Fail = map[string]string{"tart delete": "busy"} })
-	if got, err := f.vm.Sweep(t.Context(), none); err == nil || !strings.Contains(err.Error(), g.Name) || len(got) != 0 {
+	if got, err := f.vm.Sweep(t.Context(), none); err == nil || !strings.Contains(err.Error(), guestRun("o/r", "issue-1")) || len(got) != 0 {
 		t.Errorf("deleted %q, err %v", got, err)
 	}
 	f.Edit(func(s *vmtest.State) { s.Fail = nil })
 	if got, err := f.vm.Sweep(t.Context(), none); err != nil || len(got) != 1 || len(f.ours(guestPrefix)) != 0 {
 		t.Errorf("deleted %q, err %v", got, err)
 	}
+}
+
+// A guest that Remove could not even look for is still the next sweep's to delete, and the developer is told so
+// only when it is. With nothing to delete, a sweep does not ask Tart, nor does it once the mark is of no guest.
+func TestSweepAfterRemove(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	c := environment.Checkout{Repo: "o/r", Name: "issue-1"}
+	mark := f.vm.disposableMark(guestRun(c.Repo, c.Name))
+	if _, err := f.vm.StartGuest(t.Context(), c.Repo, c.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(mark); err != nil { // claimed
+		t.Fatal(err)
+	}
+	none := func() ([]environment.Checkout, error) { return nil, nil }
+	sweep := func(deleted int, asks bool) {
+		t.Helper()
+		f.Forget()
+		got, err := f.vm.Sweep(t.Context(), none)
+		if err != nil || len(got) != deleted || (len(f.Calls()) > 0) != asks {
+			t.Errorf("deleted %q, err %v, calls %q", got, err, f.Calls())
+		}
+	}
+	remove := func(want string) {
+		t.Helper()
+		f.Edit(func(s *vmtest.State) { s.Fail = map[string]string{"tart list": "no answer"} })
+		if left := f.vm.Remove(c); len(left) != 1 || !strings.Contains(left[0], want) {
+			t.Errorf("left %q, want %q", left, want)
+		}
+		f.Edit(func(s *vmtest.State) { s.Fail = nil })
+	}
+	sweep(0, false)
+
+	// A file where the marks' directory goes: none can be written.
+	if err := errors.Join(os.Remove(filepath.Dir(mark)), os.WriteFile(filepath.Dir(mark), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	remove("as no refresh will")
+	if err := os.Remove(filepath.Dir(mark)); err != nil {
+		t.Fatal(err)
+	}
+	sweep(0, false)
+
+	remove("a later refresh tries again")
+	sweep(1, true)
+	if left := f.ours(guestPrefix); len(left) != 0 {
+		t.Errorf("guests %q", left)
+	}
+	sweep(0, false)
+
+	remove("a later refresh tries again") // a run whose guest is gone
+	sweep(0, true)
+	sweep(0, false)
 }

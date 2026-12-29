@@ -194,10 +194,11 @@ func (f *Fake) Prepare(_ context.Context, r environment.Run) (environment.Launch
 		dir = f.ReviewDir(r.Checkout)
 	}
 	return environment.Launch{Argv: append([]string{Program, r.Harness}, r.Args...), Dir: dir, Refused: refused,
-		Started: sync.OnceFunc(func() {
+		Started: sync.OnceValue(func() []string {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.starting--
+			return nil
 		})}, nil
 }
 

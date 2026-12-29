@@ -81,6 +81,8 @@ type Sweeper interface {
 	// calls runs again once it holds a run against a new Prepare: what runs returns must be read anew by each
 	// call. When runs fails, nothing it might have named is deleted.
 	Sweep(ctx context.Context, runs func() ([]Checkout, error)) (deleted []string, err error)
+	// Sweeps names what Sweep looks through. Environments that give the same sweep the same, so one of them is asked.
+	Sweeps() string
 }
 
 // Preparer is an Environment that the developer prepares for a project by its machine, not by its name.
@@ -177,8 +179,9 @@ type Launch struct {
 	// Started is to be called once the agent has reported its first status and its run is claimed, or its
 	// launch is given up: until then the environment may hold back another launch, and Rest and Sweep leave
 	// the run alone. A rework's is called before its record names its checkout. Calling it
-	// again does nothing. Nil when it holds none.
-	Started func()
+	// again does nothing. Nil when it holds none. Each of the warnings is one line for the developer, of a run
+	// that goes on but is not as safe as it should be.
+	Started func() (warnings []string)
 	// Renew readies another start of Argv, once the agent of one start did not come up. Nil when there
 	// is nothing to ready.
 	Renew func(ctx context.Context) error

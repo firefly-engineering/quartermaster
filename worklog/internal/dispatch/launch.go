@@ -296,7 +296,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	// A sandboxed run's agent starts through its environment, its program and arguments last on the
 	// launch line. The environment is told once the agent has reported its first status and is claimed.
 	args := on.Argv()
-	started := func() {}
+	started := func() []string { return nil }
 	defer func() { started() }()
 	// An environment's refusal is a line on a screen rex sees as an agent not started yet: it ends
 	// the wait.
@@ -393,7 +393,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 			return none, err
 		}
 	}
-	started() // not before the claim: a run that nobody claimed and nobody holds is swept (environment.Sweeper)
+	out.Warnings = append(out.Warnings, started()...) // not before the claim: a run that nobody claimed and nobody holds is swept (environment.Sweeper)
 	// It is a new agent nobody types into.
 	prompt := harness.UnattendedPrompt(l.prompt)
 	if l.closing != "" {

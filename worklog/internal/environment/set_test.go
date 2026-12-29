@@ -2,6 +2,7 @@ package environment_test
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -229,5 +230,32 @@ func TestSetClaimedElsewhere(t *testing.T) {
 		if err != nil || e != environment.Environment(there[want]) {
 			t.Errorf("claimed in %q: %v, not the %s", claimed, err, want)
 		}
+	}
+}
+
+// sweeper is an environment that looks through what through names, and fails.
+type sweeper struct {
+	*environmenttest.Fake
+	through string
+	swept   *[]string
+}
+
+func (s sweeper) Sweeps() string { return s.through }
+
+func (s sweeper) Sweep(context.Context, func() ([]environment.Checkout, error)) ([]string, error) {
+	*s.swept = append(*s.swept, s.through)
+	return []string{"one of " + s.through}, errors.New("busy")
+}
+
+// Environments that share what they sweep are swept once, even when that fails, and any other by itself.
+func TestSetSweepsWhatIsSharedOnce(t *testing.T) {
+	t.Parallel()
+	var swept []string
+	of := func(through string) environment.Environment { return sweeper{environmenttest.New(t), through, &swept} }
+	set := environment.Set{Default: environmenttest.New(t), ByName: map[string]environment.Environment{
+		"a": of("/state"), "b": of("/state"), "c": of("/other"), "playpen": environmenttest.New(t)}}
+	said := set.Sweep(t.Context(), nil)
+	if !slices.Equal(swept, []string{"/state", "/other"}) || len(said) != 4 {
+		t.Errorf("swept %q, said %q", swept, said)
 	}
 }

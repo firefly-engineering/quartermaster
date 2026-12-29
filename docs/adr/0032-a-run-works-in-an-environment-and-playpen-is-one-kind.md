@@ -238,11 +238,13 @@ decided ([#770](https://github.com/firefly-engineering/quartermaster/issues/770)
 A worklog killed between making a guest and claiming its run left a guest that nothing removed
 ([#780](https://github.com/firefly-engineering/quartermaster/issues/780)). So an environment that may keep
 something of such a run is asked one thing more, at each `refresh`: to delete it (`Sweeper`). Only the `vm`
-kind is one.
+kind is one. The first point below is narrower than the issue asked, which was to delete every guest that no record
+accounts for. It was made with the implementation, and is the developer's to confirm on its pull request:
 
 - **Two things must agree before a guest is deleted**: no record accounts for it, and the environment marked
   it as holding nothing wanted, from its making until its run is claimed, or once it was to be removed. A missing
   record alone proves nothing: reopening one drops its checkout, and another vault's are not seen.
 - **A dispatch holds the guest until its claim is written**, and the records are read again under that hold.
+- **A mark that cannot be removed at the claim is a warning of the dispatch**, as only the record then keeps that guest.
 - **A guest that is not marked is never deleted for want of a record.** One may be leaked, and the developer
   deletes it: that costs a disk, and the other mistake costs a run's work.

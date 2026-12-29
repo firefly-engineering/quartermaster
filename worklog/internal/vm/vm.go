@@ -790,15 +790,16 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	}
 	name := t.guest(repo, run)
 	// Before it is there, as this process may be killed at any time.
-	if err := v.markDisposable(name); err != nil {
+	if err := v.markDisposable(guestRun(repo, run)); err != nil {
 		return Guest{}, err
 	}
 	if err := v.clone(ctx, t.name(), name); err != nil {
-		return Guest{}, errors.Join(err, removeFile(v.disposableMark(name))) // Tart clones whole or not at all
+		return Guest{}, errors.Join(err, removeFile(v.disposableMark(guestRun(repo, run)))) // Tart clones whole or not at all
 	}
 	address, _, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
-		return Guest{}, errors.Join(err, v.discard(ctx, name))
+		_, derr := v.discardRun(ctx, []machine{{Name: name}}, guestRun(repo, run))
+		return Guest{}, errors.Join(err, derr)
 	}
 	return v.guest(name, address), nil
 }
@@ -824,12 +825,8 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range all {
-		if strings.HasPrefix(m.Name, guestRun(repo, run)) {
-			if err := v.discard(ctx, m.Name); err != nil {
-				return nil, err
-			}
-		}
+	if _, err := v.discardRun(ctx, all, guestRun(repo, run)); err != nil {
+		return nil, err
 	}
 	_, _, t, err := v.trunk(ctx, repo)
 	if err == nil {
@@ -931,7 +928,22 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.restedMark(name)), removeFile(v.disposableMark(name)))
+	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.restedMark(name)))
+}
+
+// discardRun discards the guest that all has of run, as guestRun names it, then its disposableMark, which
+// stays when the guest does. gone is what it deleted. The guest's lock is the caller's.
+func (v VM) discardRun(ctx context.Context, all []machine, run string) (gone []string, err error) {
+	for _, m := range all {
+		if !strings.HasPrefix(m.Name, run) {
+			continue
+		}
+		if err := v.discard(ctx, m.Name); err != nil {
+			return gone, err
+		}
+		gone = append(gone, m.Name)
+	}
+	return gone, removeFile(v.disposableMark(run))
 }
 
 // halt stops the machine called name and waits for the end of its `tart run`, when this process started

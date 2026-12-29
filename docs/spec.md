@@ -2945,7 +2945,7 @@ by anything else, as a restart of the host, has none, so it is started and its r
 *Remove*, once the run is settled and its commits are in the project, stops and deletes the guest, then the
 templates that only it kept. One that no longer answers keeps its run from being settled, and is named at each `refresh`: stop and
 `tart delete` it, and the run is cleaned up without it. A guest that cannot be deleted is reported with the command to use, and *Sweep*
-tries again. A run whose project has moved from a `vm` to another environment is dispatched there with its commits: they are
+tries again, unless it could not be marked for that, which the report says. A run whose project has moved from a `vm` to another environment is dispatched there with its commits: they are
 brought to the host checkout first, and the guest is deleted after the claim, with a warning that what was not
 committed there is gone. The other way round, a
 run whose checkout is there from another environment is refused, as its work would stay behind: settle it, or
@@ -2954,12 +2954,13 @@ move the checkout away.
 *Sweep*, at each `refresh`, stops and deletes each `qm-vm-run-…` that no record accounts for and that is marked disposable, under the
 environment's state directory. A guest is marked as it is made, until its record is claimed, so one left by a worklog killed before the claim
 is; so is one whose launch was given up on, or that *Remove* could not delete. Any other guest is kept, and is yours to `tart delete`: its record may have been reopened, which
-drops its `ws`, or be another vault's, and the guest may hold the only copy of the run's work. A record, whatever its state, accounts for the guests of its `ws` and its `spare_ws`, and
-of the checkout that a rework of either makes, which it does not name until the rework's agent has started. A guest's name holds
+drops its `ws`, or be another vault's, and the guest may hold the only copy of the run's work. A mark that cannot be removed at the claim is a warning of the dispatch. A record, whatever its state, accounts for the guests of its `ws` and its `spare_ws`, and
+of the checkout that a rework of either makes, which it does not name until the rework's agent has started. That guest's mark is gone by then: when the worklog is killed
+before the record names the checkout, the run's next rework replaces the guest, and with no other rework it stays, perhaps running, for you to delete. A guest's name holds
 only a hash of its project and checkout, so the names that the records' guests have are compared, and none is read. A guest whose launch,
 or collection, holds its lock is left to the next `refresh`; under those locks the records and the mark are read again, so one claimed meanwhile
 keeps its guest. While a record cannot be read, no guest is deleted. Each guest deleted is a `warnings` line, as is a
-failure, which the next `refresh` tries again. The templates that only such a guest kept go with the next preparation of
+failure, which the next `refresh` tries again. With no guest marked, Tart is not asked; the `vm` environments share one state directory, which is swept once. The templates that only such a guest kept go with the next preparation of
 their project, or the end of its next guest. The checkout that the killed dispatch left on the host stays for the next one to replace.
 
 ### 9.3 `claim`

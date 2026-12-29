@@ -696,6 +696,39 @@ func TestNoSweepBeforeTheClaim(t *testing.T) {
 	}
 }
 
+// A guest that stays marked disposable once its run is claimed is told of by the dispatch, which goes on.
+func TestClaimedGuestStillMarked(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var g *guests
+	g = f.inGuests(t, func(string) {
+		if g == nil {
+			return
+		}
+		// A directory that is not empty, in the mark's place, cannot be removed as the mark is.
+		marks, _ := filepath.Glob(filepath.Join(g.vm.Sweeps(), "disposable", "*"))
+		for _, m := range marks {
+			if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
+				if err := errors.Join(os.Remove(m), os.MkdirAll(filepath.Join(m, "kept"), 0o755)); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	res, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, g.guest(t).Name+" is still marked disposable")
+	}) {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if r := f.rec(t, "r-11"); r.WS == "" {
+		t.Errorf("not claimed: %+v", r)
+	}
+}
+
 // A checkout that could not be made leaves nothing locked: the next dispatch of the item, by the same
 // process, makes it.
 func TestFreshInAGuestAfterAFailedClone(t *testing.T) {
