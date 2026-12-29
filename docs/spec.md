@@ -370,9 +370,12 @@ Its `kind` is one of three:
 
   **The harness is the guest's own**: the worklog installs none. A harness's program (the last part of its
   `sandbox_command`, else of its `command`, or its kind's) must be on the `PATH` of the project's devshell in
-  a guest, from the devshell itself or from the guest's system: the example adds one through `modules`. What a
-  template can run is listed once, as it is made, and a new agent whose harness is not in the list is refused as
-  one whose template is not ready (below).
+  a guest, from the devshell itself or from the guest's system: the example adds one through `modules`, from a
+  `nixpkgs-unstable` of its own. **It must report its status by OSC 7501** ([ADR 0012]): rex sees an agent behind
+  `ssh` by that alone. One that reports none is given up on after the start patience, though it may sit at its
+  prompt, and the dispatch fails with `did not start` and a hint that this may be why. Nothing checks it before:
+  Claude Code 2.1.220 reports none, and 2.1.358 does. What a template can run is listed once, as it is made, and
+  a new agent whose harness is not in the list is refused as one whose template is not ready (below).
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run

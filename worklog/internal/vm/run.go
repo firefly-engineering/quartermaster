@@ -133,7 +133,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
 		}
 	}
-	line := environment.Launch{Dir: r.Path, Warnings: warnings, Started: release}
+	line := environment.Launch{Dir: r.Path, Warnings: warnings, Started: release, UnseenHint: unseenHint}
 	for i, dir := range r.ReadOnly {
 		to := fmt.Sprintf("%s/%d-%s", readOnly, i, label(filepath.Base(dir)))
 		if err := v.copyOf(ctx, g, dir, to); err != nil {
@@ -164,6 +164,9 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	line.Argv = slices.Concat(g.SSH[:last], []string{"-t", g.SSH[last], wrapper})
 	return line, nil
 }
+
+// unseenHint is environment.Launch.UnseenHint: rex sees an agent behind an ssh by its status alone.
+const unseenHint = "the guest's harness may report no status (OSC 7501), without which rex does not see it: if so, give the guest a newer one"
 
 // setAside renames the report in g's checkout, if there is one, to a name nothing reads. restore, which is
 // never nil, puts it back where none is, as after an ssh that broke once it had renamed it.

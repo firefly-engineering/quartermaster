@@ -237,14 +237,19 @@ let
     else
       config.systemd.user.timers.bosun.Timer.OnUnitActiveSec == "300s"
       && config.systemd.user.services.bosun.Service.ExecStart == [ "${pkgs.lib.getExe qm.bosun} tick" ];
-  # The example of docs/spec.md §3, against this flake.
+  # The example of docs/spec.md §3, against this flake. Its nixpkgs-unstable is this flake's nixpkgs, which
+  # follows the same branch at the commit locked here: this shows that the example evaluates, and nothing of
+  # the version of claude-code a guest gets, which may be newer than this one.
   guest =
-    ((import ../docs/examples/guest/flake.nix).outputs { quartermaster = self; })
-    .nixosConfigurations.agent.config;
+    ((import ../docs/examples/guest/flake.nix).outputs {
+      quartermaster = self;
+      nixpkgs-unstable = nixpkgs;
+    }).nixosConfigurations.agent.config;
   # The same guest as the worklog evaluates it, with the variable of its public key set.
   guestKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA check";
   keyedGuest =
     ((import ../docs/examples/guest/flake.nix).outputs {
+      nixpkgs-unstable = nixpkgs;
       quartermaster.lib.mkGuest = import ./guest.nix {
         inherit devbox;
         getEnv =

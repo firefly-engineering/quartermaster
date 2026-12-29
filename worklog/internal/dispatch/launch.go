@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -368,6 +369,10 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		if err == nil {
 			pane, err = start()
 		}
+	}
+	var notStarted *rex.NotStartedError
+	if line.UnseenHint != "" && errors.As(err, &notStarted) {
+		err = fmt.Errorf("%w; %s", err, line.UnseenHint)
 	}
 	if err != nil {
 		return none, err // what was made is undone first, then started is called
