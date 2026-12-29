@@ -97,3 +97,49 @@ module plus git and jujutsu.
 `qm-agent-base`, `qm-run-1` to `qm-run-5`, `qm-run-nix`, `qm-run-nix2`, `qm-run-warm`: all deleted.
 The installer image is a store path with no root left, for the garbage collector. The developer's
 own `ash-devbox` was not started or changed.
+
+## 2026-12-29: the first real runs, on toolbox
+
+The hand run of [#749](https://github.com/firefly-engineering/quartermaster/issues/749), on the same
+Mac, with the `vm` kind as built: `max = 1`, then 2, 8 GB guests with 80 GB sparse disks, and a
+remote aarch64-linux builder (a NixOS VM on the Mac).
+
+### Results
+
+| Step | Result |
+|---|---|
+| `worklog environment prepare`, base and toolbox template, dependencies mostly in the builder's store | 11 min 40 s |
+| Base and template on disk | 5 GB and 29 to 31 GB |
+| Dispatch to published PR, a one-file version bump | about 2 min |
+| Three runs | published as [toolbox#13](https://github.com/firefly-engineering/toolbox/pull/13), [toolbox#17](https://github.com/firefly-engineering/toolbox/pull/17) and [toolbox#18](https://github.com/firefly-engineering/toolbox/pull/18); CI passed on each |
+| Token in the pane's scrollback or the guest's process arguments; token file while the agent ran | none; gone (one run checked) |
+| Two guests of one template at once | different IPs and `/etc/machine-id`, SSH reached each ([#723](https://github.com/firefly-engineering/quartermaster/issues/723)) |
+| `tart stop` of a guest a few seconds into its agent's work | `refresh` started the guest again and, on its second pass, reported the run `WAITING`, worker exited; a `fresh` dispatch reused the run and published it |
+| Guest after publish | stopped, kept until the run is settled |
+
+### What failed first
+
+- **A devenv devshell** could not be entered in a guest, so no template was made
+  ([#773](https://github.com/firefly-engineering/quartermaster/issues/773), fixed: `devenv = true`).
+- **Claude's folder-trust dialog** stopped the agent
+  ([#775](https://github.com/firefly-engineering/quartermaster/issues/775), fixed).
+- **A guest claude that reports no status** (OSC 7501) is not seen by rex, and the dispatch fails as
+  `ssh did not start`. 2.1.220 sends none, 2.1.358 does
+  ([#777](https://github.com/firefly-engineering/quartermaster/issues/777), open).
+- **Determinate's native Linux builder** took the build whenever the remote builder could not be
+  reached, and the initrd failed there on `ncurses`'s `share/terminfo/l/linux`, which the Mac's
+  case-insensitive store holds under another name. `preflight` had accepted the builder. One build
+  with `NIX_CONFIG='max-jobs = 0'` put the dependencies on the remote builder.
+
+### Seen, not investigated
+
+- `/implement` did not run as a skill in the guest ("It runs only when you type it at the prompt");
+  the agent carried on from the prompt.
+- `jj` over a plain SSH in the restarted guest failed with `Found an invalid config ID`.
+
+### Not measured
+
+- Memory per guest: the guests' Virtualization processes were not told apart from the builder's.
+- Whether work in progress survives a stopped guest: the stopped agent had barely started.
+- A reviewer of a guest's run: toolbox has no review stage.
+- turnkey.
