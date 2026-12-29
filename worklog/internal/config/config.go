@@ -790,10 +790,13 @@ type Project struct {
 	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
 	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed run.
 	SandboxCheckout string `toml:"sandbox_checkout"`
-	// SandboxDevshell is the devshells a sandboxed run gets, in order, ahead of the project's own
+	// SandboxDevshell is the devshells a run in a playpen gets, in order, ahead of the project's own
 	// flake (spec §3): each the name of a [sandbox_devshell] entry, or a flake reference. Nil has
 	// none.
 	SandboxDevshell []string `toml:"sandbox_devshell"`
+	// Devenv says the project's own flake makes its devshell with devenv, which must be evaluated
+	// impurely: a vm's guest then does. Nil inherits the owner's, else is false (IsDevenv).
+	Devenv *bool `toml:"devenv"`
 	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
 	// the owner's `<owner>/*` table's, else leaves it to each harness's sandbox.
 	Environment string `toml:"environment"`
@@ -808,6 +811,9 @@ type Project struct {
 	// (Config.Isolations).
 	Isolation []string `toml:"isolation"`
 }
+
+// IsDevenv is p's devenv, false when unset.
+func (p Project) IsDevenv() bool { return p.Devenv != nil && *p.Devenv }
 
 // The values of a project's sandbox_checkout (ADR 0025).
 const (
@@ -911,6 +917,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.SandboxDevshell != nil {
 			pr.SandboxDevshell = r.SandboxDevshell
+		}
+		if r.Devenv != nil {
+			pr.Devenv = r.Devenv
 		}
 		if r.Environment != "" {
 			pr.Environment = r.Environment

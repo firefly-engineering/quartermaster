@@ -224,7 +224,8 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
 # sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj and macOS only (ADR 0025)
 # stages = { review = {} }      # a reviewer agent reads a sandboxed run before it is published (§9.2); off by default
-# sandbox_devshell = ["go"]     # a sandboxed run's devshells: [sandbox_devshell] names or flake references, over its own flake
+# sandbox_devshell = ["go"]     # a playpen run's devshells: [sandbox_devshell] names or flake references, over its own flake
+# devenv = true                 # its flake's devshell is made with devenv: a `vm` guest evaluates it impurely; false by default
 
 [projects."firefly-engineering/*"]
 environment = "box"             # where its runs work; without one, each harness's `sandbox` says
@@ -716,7 +717,7 @@ workspace is found in rex's live state when it is needed (§9.2), and its **peri
 configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
 and every other key is either an `<owner>/*` table applying to every repo of that owner or an
 `owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`,
-`sandbox_checkout`, `sandbox_devshell`, `environment`, `needs`, `pool`, `isolation`);
+`sandbox_checkout`, `sandbox_devshell`, `devenv`, `environment`, `needs`, `pool`, `isolation`);
 `root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
 account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
@@ -725,7 +726,7 @@ account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout (
 only: elsewhere its dispatch is refused, and config check still accepts it. It has no
 effect on an unsandboxed run. `root`, like every path here, expands a leading `~`.
 
-A sandboxed run's devshells ([§9.2]), first match:
+The devshells of a sandboxed run in a playpen ([§9.2]), first match:
 
 1. the project's `sandbox_devshell`, when set, even if the project has a flake: each item the name
    of a `[sandbox_devshell.<name>]` entry (lowercase letters, digits and `-`), or else a flake
@@ -749,6 +750,14 @@ union: every closure is the toolchain, and `PATH` is their `bin` directories in 
 win, and an `always` entry only fills what is missing. The source is the developer's config, never
 the repository: markers only choose among its entries. quartermaster ships no entry and marks none
 `always`.
+
+A run in a `vm` guest reads none of that: the guest enters the project's own flake, whatever
+`sandbox_devshell` says. `devenv = true` says that this flake makes its devshell with
+[devenv](https://devenv.sh), which fails under nix's pure evaluation: each evaluation the worklog makes of it in a
+guest, for the template and at a new guest's commit ([§9.2]), then passes `--no-pure-eval`. It sees the
+guest's environment, never the host's. The key is `false` by default, never guessed from the flake, and
+affects the `vm` kind only. Such a project must ignore `.devenv*`, or the files devenv writes in the
+checkout show up in the worker's changes.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
 
@@ -2851,7 +2860,7 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
 - A **template**, `qm-vm-template-…`, one for each project, base and hash of the `flake.lock` at the trunk of
   its main checkout (the hash playpen's devshell cache uses): a clone of the base, sent that trunk by a `git
-  push` over ssh, in which `nix develop` ran once, then stopped, its machine id emptied last so that each guest makes its own as it boots. The devshell is entered as a nix profile, `~/devshell`, outside
+  push` over ssh, in which `nix develop` ran once (with `--no-pure-eval` for a project with `devenv = true`, [§3]), then stopped, its machine id emptied last so that each guest makes its own as it boots. The devshell is entered as a nix profile, `~/devshell`, outside
   the clone, so a garbage collection in the template or a guest keeps it. The programs on its `PATH` are listed there and then, and
   kept in `vm/programs/` ([§3]); a template made before they were is made again. It holds no agent and no credential, and
   shares no directory with the host. Once trunk has another `flake.lock`, a preparation, or the end
@@ -2884,7 +2893,7 @@ agent's own checkout is the guest's `~/project`:
    whose checkout on the host is gone: that is made again, and the agent goes to the guest.
 2. A new guest's checkout is brought to the host checkout's commit: what the template's clone lacks goes as a
    git bundle over ssh, with the branches, `origin`'s url without any user or password in it and, for a jj checkout, a colocated jj. The project's
-   devshell at that commit is then entered once. A rework's first implementation, which the second reads, goes
+   devshell at that commit is then entered once, evaluated as the template's was. A rework's first implementation, which the second reads, goes
    as files with no write permission, `~/read-only/0-<name>`, and the prompt names it there.
 3. The files the stage gives its agent, and what the worklog keeps of the developer's as playpen's runs have it
    (git and jj identity with signing off, the harness's settings, `~/.claude/CLAUDE.md` and

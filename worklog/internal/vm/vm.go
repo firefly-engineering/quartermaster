@@ -361,7 +361,7 @@ func (v VM) Template(ctx context.Context, repo string, say func(line string)) er
 	if err := v.unlisted(ctx, t, say); err != nil {
 		return err
 	}
-	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, t, as, dir, rev, say) }); err != nil {
+	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, t, as, repo, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
 	// Trunk may have moved in the minutes that took, and another preparation made its template.
@@ -669,10 +669,10 @@ func (v VM) powerOff(ctx context.Context, name string, exited <-chan error) erro
 	return nil
 }
 
-// warm makes the template t as the machine called name: a clone of its base given the project in dir at its
+// warm makes the template t as the machine called name: a clone of its base given repo, whose checkout is dir, at its
 // trunk rev, whose devshell is entered once, and what can run in there listed (equipped), then stopped. Last, it forgets its machine id, so that each guest
 // makes its own as it boots: a DHCP client named after a shared one may be given another guest's address.
-func (v VM) warm(ctx context.Context, t template, name, dir, rev string, say func(string)) error {
+func (v VM) warm(ctx context.Context, t template, name, repo, dir, rev string, say func(string)) error {
 	if err := v.clone(ctx, basePrefix+t.base, name); err != nil {
 		return err
 	}
@@ -687,7 +687,7 @@ func (v VM) warm(ctx context.Context, t template, name, dir, rev string, say fun
 		return fmt.Errorf("sending the project's trunk: %w", err)
 	}
 	say(fmt.Sprintf("entering the devshell at trunk %.12s, which takes minutes", rev))
-	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop --profile \"$HOME/"+devshell+"\" -c true && sync"); err != nil {
+	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && "+v.evaluateLine(repo)+" && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
 	}
 	has, err := v.call(ctx, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(address), "cd "+project+" && "+inDevshell+listPrograms)...)
