@@ -2897,7 +2897,9 @@ agent's own checkout is the guest's `~/project`:
    as files with no write permission, `~/read-only/0-<name>`, and the prompt names it there.
 3. The files the stage gives its agent, and what the worklog keeps of the developer's as playpen's runs have it
    (git and jj identity with signing off, the harness's settings, `~/.claude/CLAUDE.md` and
-   `~/.claude/skills`), go over ssh's standard input.
+   `~/.claude/skills`), go over ssh's standard input. A new guest's `~/.claude.json` is seeded there too, with
+   onboarding done and the absolute path of its checkout trusted, so claude starts without stopping at its
+   folder-trust dialog (the machine is made for the run and holds one project); a guest that is reused keeps its own.
 4. Both tokens are minted by the account's minters, on the host, for the hosts that playpen's routes name, and written to
    `~/run/tokens`, which the guest's user alone can read. They are in no command line and in nothing typed.
    **Nothing renews one in a guest**: an agent that outlives its GitHub token works on without it.
