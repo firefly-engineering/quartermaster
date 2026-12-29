@@ -24,6 +24,7 @@
               unstable = import nixpkgs-unstable {
                 inherit (pkgs.stdenv.hostPlatform) system;
                 config.allowUnfreePredicate = pkg: lib.getName pkg == "claude-code";
+                overlays = [ ]; # left out, an impure build, as the worklog's is, applies the developer's own
               };
             in
             {
