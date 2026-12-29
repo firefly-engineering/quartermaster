@@ -303,8 +303,8 @@ func (v VM) home(ctx context.Context, g Guest) (string, error) {
 func claudeState(dir string) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{
 		checkout.ClaudeOnboarded: true,
-		"projects": map[string]any{
-			dir: map[string]bool{"hasTrustDialogAccepted": true},
+		checkout.ClaudeProjects: map[string]any{
+			dir: map[string]bool{checkout.ClaudeTrustAccepted: true},
 		},
 	}, "", "  ")
 }

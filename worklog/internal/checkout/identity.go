@@ -70,8 +70,15 @@ func GitConfig(name, email string) []byte {
 		gitEscaper.Replace(name), gitEscaper.Replace(email))
 }
 
-// ClaudeOnboarded is the key of claude's .claude.json that, when true, has it start with no onboarding.
-const ClaudeOnboarded = "hasCompletedOnboarding"
+// ClaudeOnboarded, ClaudeProjects and ClaudeTrustAccepted are keys of claude's .claude.json.
+// ClaudeOnboarded, when true, has claude start with no onboarding;
+// ClaudeProjects[<dir>][ClaudeTrustAccepted], when true, marks the folder at <dir> trusted so claude
+// starts without its folder-trust dialog (confirmed against claude 2.1.220).
+const (
+	ClaudeOnboarded     = "hasCompletedOnboarding"
+	ClaudeProjects      = "projects"
+	ClaudeTrustAccepted = "hasTrustDialogAccepted"
+)
 
 // bypassFlags are claude's arguments that start it with every permission bypassed, which asks
 // for a consent on first use.
