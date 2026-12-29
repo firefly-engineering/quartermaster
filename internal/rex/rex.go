@@ -409,6 +409,17 @@ func (c Client) TabOf(ctx context.Context, pane string) (tab string, panes []str
 	return join(s, w), panes, nil
 }
 
+// NotStartedError is an AgentStart that saw no agent in the pane's foreground. Behind an ssh or in a
+// sandbox, an agent that reports no status is not seen either.
+type NotStartedError struct {
+	Command, Pane string
+	Patience      time.Duration
+}
+
+func (e *NotStartedError) Error() string {
+	return fmt.Sprintf("rex: %s did not start in pane %s within %s", e.Command, e.Pane, e.Patience)
+}
+
 // AgentStart labels pane's block name, then types command and args into its shell and presses
 // Enter: rex has no agent kinds, so command is the program to run. It returns once the program is
 // in the foreground and has reported a status. Not by Patience is an error, and nothing more is
@@ -419,6 +430,8 @@ func (c Client) TabOf(ctx context.Context, pane string) (tab string, panes []str
 // foreground, each look also reads the pane's last StartLines lines and asks each of over
 // whether they mean the launch is over: the first error one returns ends the wait, as it is.
 // With no over, the pane is not read.
+//
+// A wait that ends with no agent in the foreground is a *NotStartedError.
 func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string, over ...func(screen []byte) error) error {
 	s, b, err := split(pane)
 	if err != nil {
@@ -467,7 +480,7 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 			if running {
 				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: if its screen asks a question, as a folder-trust one, start it there by hand to answer it, else check that it reports OSC 7501", command, pane, patience)
 			}
-			return fmt.Errorf("rex: %s did not start in pane %s within %s", command, pane, patience)
+			return &NotStartedError{Command: command, Pane: pane, Patience: patience}
 		}
 		select {
 		case <-ctx.Done():

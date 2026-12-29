@@ -157,6 +157,9 @@ type Launch struct {
 	// Refused is the environment's refusal of the launch on the tab's screen, an ErrRefused, or nil
 	// when the screen shows none. Nil when the environment never refuses that way.
 	Refused func(screen []byte) error
+	// UnseenHint is why rex may see no agent where one started (a rex.NotStartedError), for the developer:
+	// it ends that error. "" when the environment has no cause of its own to name.
+	UnseenHint string
 	// Whole is true when Argv takes no more arguments, the harness's being in what it runs, and starts
 	// one agent: another try needs a launch of its own.
 	Whole bool

@@ -404,8 +404,12 @@ func TestFreshInAGuestFails(t *testing.T) {
 		"no checkout": {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Exits["bundle unbundle"] = 1 }) }, "failed with status 1"},
 		"no token":    {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Fail["mint "] = "revoked" }) }, "the model_minter of account claude: it exited with status 0: revoked"},
 		"no agent":    {func(g *guests) { g.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"start": ""} }) }, "start failed"},
-		"no prompt":   {func(g *guests) { g.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} }) }, "prompt failed"},
-		"ssh breaks":  {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Exits["tar -xf"] = 255 }) }, "ssh did not reach qm-vm-run-"},
+		"no status": {func(g *guests) {
+			g.d.Host.Rex.Patience = 20 * time.Millisecond
+			g.rex.Edit(func(s *rextest.State) { s.Apps = nil })
+		}, "is closed; the guest's harness may report no status (OSC 7501)"},
+		"no prompt":  {func(g *guests) { g.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} }) }, "prompt failed"},
+		"ssh breaks": {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Exits["tar -xf"] = 255 }) }, "ssh did not reach qm-vm-run-"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -423,13 +427,27 @@ func TestFreshInAGuestFails(t *testing.T) {
 				t.Errorf("left guests %q, record %+v", left, f.rec(t, "r-11"))
 			}
 			g.tart.Edit(func(s *vmtest.State) { s.Silent, s.Exits, s.Fail = false, map[string]int{}, map[string]string{} })
-			f.rex.Edit(func(s *rextest.State) { s.Fail = nil })
+			f.d.Host.Rex.Patience = 0
+			f.rex.Edit(func(s *rextest.State) { s.Fail, s.Apps = nil, map[string]string{vmtest.SSH: "claude-code"} })
 			if _, err := g.vm.StartGuest(t.Context(), "o/r", "issue-11"); err != nil { // the killed worklog's
 				t.Fatal(err)
 			}
 			g.fresh(t)
 			g.guest(t)
 		})
+	}
+}
+
+// Outside a guest, an agent that rex does not see start fails with rex's words alone.
+func TestUnseenAgentOutsideAGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	f.d.Host.Rex.Patience = 20 * time.Millisecond
+	f.rex.Edit(func(s *rextest.State) { s.Execs = map[string]string{environmenttest.Program: "playpen"} })
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "did not start in pane") || !strings.Contains(err.Error(), "is closed; workspace ") || strings.Contains(err.Error(), "OSC 7501") {
+		t.Errorf("err %v, want rex's alone", err)
 	}
 }
 
