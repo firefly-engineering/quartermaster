@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -184,6 +185,20 @@ func TestFreshInAGuest(t *testing.T) {
 			t.Errorf("%s in the guest is %q, %v", file, b, err)
 		}
 	}
+	claudeFile := filepath.Join(m.Home, ".claude.json")
+	if fi, err := os.Stat(claudeFile); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf(".claude.json: %v, %v", fi, err)
+	}
+	var claudeState struct {
+		HasCompletedOnboarding bool `json:"hasCompletedOnboarding"`
+		Projects               map[string]struct {
+			HasTrustDialogAccepted bool `json:"hasTrustDialogAccepted"`
+		} `json:"projects"`
+	}
+	if b, err := os.ReadFile(claudeFile); err != nil || json.Unmarshal(b, &claudeState) != nil ||
+		!claudeState.HasCompletedOnboarding || !claudeState.Projects[at].HasTrustDialogAccepted {
+		t.Errorf(".claude.json = %q, %v (want onboarding and trust for %q)", b, err, at)
+	}
 	if got := strings.TrimSpace(f.run(t, f.gitBin, "-C", at, "config", "--get", "remote.origin.url")); got != "https://github.com/o/r.git" {
 		t.Errorf("origin is %q", got)
 	}
@@ -330,6 +345,8 @@ func TestLaterAgentsGoToTheSameGuest(t *testing.T) {
 			g.work(t, "done.txt")
 			m := g.guest(t)
 			write(t, filepath.Join(m.Home, "project", "unsaved"), "x")
+			const kept = `{"hasCompletedOnboarding":true,"kept":"by-claude"}`
+			write(t, filepath.Join(m.Home, ".claude.json"), kept)
 			if _, err := g.tart.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", m.Name}}); err != nil { // the host restarted
 				t.Fatal(err)
 			}
@@ -343,6 +360,9 @@ func TestLaterAgentsGoToTheSameGuest(t *testing.T) {
 			at := filepath.Join(now.Home, "project")
 			if missing(filepath.Join(at, "done.txt")) || missing(filepath.Join(at, "unsaved")) {
 				t.Error("the worker's checkout is not as it left it")
+			}
+			if b, err := os.ReadFile(filepath.Join(now.Home, ".claude.json")); string(b) != kept || err != nil {
+				t.Errorf(".claude.json = %q, %v, want %q kept", b, err, kept)
 			}
 			if gone := missing(filepath.Join(at, publish.ReportFile)); gone != (name != "response") {
 				t.Errorf("the report before is gone: %v", gone)

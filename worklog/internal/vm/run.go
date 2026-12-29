@@ -226,7 +226,7 @@ const inDevshell = `nix develop "$HOME/` + devshell + `" -c `
 
 // give writes what each launch gives the guest anew: the wrapper, the run's identity, claude's settings,
 // the developer's own rules and skills, and r's files, by a tar over ssh. made is a guest just made, in
-// which claude never ran.
+// which claude never ran, so its .claude.json is seeded with onboarding done and its checkout trusted.
 func (v VM) give(ctx context.Context, g Guest, r environment.Run, made bool) error {
 	isJJ := checkout.IsJJ(v.cfg.Projects.Project(r.Repo).Path)
 	name, email, err := checkout.Identity(ctx, v.at.Host, v.cfg.Projects.Project(r.Repo).Path, v.at.Dir, isJJ)
@@ -253,7 +253,15 @@ func (v VM) give(ctx context.Context, g Guest, r environment.Run, made bool) err
 	errs := []error{file(wrapper, 0o700, wrap(v.program(r.Harness), r.Args, !isJJ)), file(jjFile, 0o600, identity),
 		file(gitFile, 0o600, checkout.GitConfig(name, email)), file(".claude/settings.json", 0o644, settings)}
 	if made {
-		errs = append(errs, file(".claude.json", 0o600, []byte(`{"`+checkout.ClaudeOnboarded+`": true}`)))
+		home, err := v.home(ctx, g)
+		if err != nil {
+			return err
+		}
+		state, err := claudeState(path.Join(home, project))
+		if err != nil {
+			return err
+		}
+		errs = append(errs, file(".claude.json", 0o600, state))
 	}
 	if v.at.Home != "" {
 		for _, n := range []string{"CLAUDE.md", "skills"} {
@@ -275,6 +283,30 @@ func (v VM) give(ctx context.Context, g Guest, r environment.Run, made bool) err
 	}
 	_, err = v.in(ctx, g, v.at.Bounds.Send, b.Bytes(), 0, "umask 077 && mkdir -p "+runDir+" && "+clear+" && umask 022 && tar -xf -")
 	return err
+}
+
+// home is the absolute path of the guest user's home directory, read from the guest itself.
+func (v VM) home(ctx context.Context, g Guest) (string, error) {
+	out, err := v.in(ctx, g, v.at.Bounds.Ask, nil, maxNames, `printf '%s\n' "$HOME"`)
+	if err != nil {
+		return "", err
+	}
+	dir := strings.TrimRight(string(out), "\r\n")
+	if !path.IsAbs(dir) {
+		return "", fmt.Errorf("%s gave no home directory", g.Name)
+	}
+	return dir, nil
+}
+
+// claudeState is the .claude.json of a new guest: onboarding done and its checkout at dir trusted, so
+// claude starts without stopping at either dialog.
+func claudeState(dir string) ([]byte, error) {
+	return json.MarshalIndent(map[string]any{
+		checkout.ClaudeOnboarded: true,
+		"projects": map[string]any{
+			dir: map[string]bool{"hasTrustDialogAccepted": true},
+		},
+	}, "", "  ")
 }
 
 // tree gives file each file at or under src, through every symlink, by its path at or under name. Hidden
