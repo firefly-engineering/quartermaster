@@ -572,9 +572,14 @@ type Refreshed struct {
 // Refresh reconciles the records with GitHub, Linear and rex (`refresh`, ADR 0011): merged work
 // moves to DONE, a finished `fresh` dispatch's tab closes and its checkout goes. What the
 // worklog's guards leave for later (a tab whose agent still works) is skipped, not an error. It
-// needs no journal.
-func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
-	out, err := c.call(ctx, "refresh", map[string]any{})
+// needs no journal. The records of the projects of the GitHub
+// identities skip, by name, "" being the default one, are left as they are.
+func (c *Client) Refresh(ctx context.Context, skip []string) (Refreshed, error) {
+	in := map[string]any{}
+	if len(skip) > 0 {
+		in["skip_identities"] = skip
+	}
+	out, err := c.call(ctx, "refresh", in)
 	if err != nil {
 		return Refreshed{}, err
 	}
@@ -913,6 +918,16 @@ func (p ProjectConfigs) ElsewhereFor(repo string) bool { return p.infoFor(repo).
 // IdentityFor returns the identity repo's work is done under, from the entry EnvironmentFor reads. For
 // `<owner>/*` it is that of the owner's table.
 func (p ProjectConfigs) IdentityFor(repo string) identity.Identity { return p.infoFor(repo).Identity }
+
+// Declared is every project the config has, sorted, an owner's table as `<owner>/*`.
+func (p ProjectConfigs) Declared() []string {
+	repos := slices.Collect(maps.Keys(p.Repos))
+	for owner := range p.Wildcards {
+		repos = append(repos, owner+"/*")
+	}
+	slices.Sort(repos)
+	return repos
+}
 
 func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 	if r, ok := lookupFold(p.Repos, repo); ok {

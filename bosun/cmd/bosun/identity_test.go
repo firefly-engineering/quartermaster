@@ -16,7 +16,8 @@ import (
 
 // TestTickIdentities: each owner's repos and issues are listed with the gh configuration directory of its
 // identity, and with no token of the environment's; a project with none runs gh as it always did; and an
-// identity with no login fails its own project, in an event that names it, gh never run for it.
+// identity with no login fails its own project, in an event that names it, gh never run for it. The rate-limit
+// budget of each is read once, as itself.
 func TestTickIdentities(t *testing.T) {
 	t.Parallel()
 	bin, home, root := t.TempDir(), t.TempDir(), t.TempDir()
@@ -90,15 +91,24 @@ esac`)
 		"gh dir=" + work.GHConfigDir + " token= repo list acme ",
 		"gh dir=" + other.GHConfigDir + " token= repo list beta ",
 		"gh dir= token=tok_SECRET issue list -R mine/app ",
+		"gh dir=" + work.GHConfigDir + " token= api rate_limit\n",
+		"gh dir=" + other.GHConfigDir + " token= api rate_limit\n",
+		"gh dir= token=tok_SECRET api rate_limit\n",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}
 	}
+	if n := strings.Count(calls, "api rate_limit\n"); n != 3 {
+		t.Errorf("%d budget reads, want one for each identity with a login:\n%s", n, calls)
+	}
 	event := false
 	for line := range strings.Lines(calls) {
 		if !strings.HasPrefix(line, "gh ") {
 			event = event || strings.Contains(line, `"repo":"lost/app"`) && strings.Contains(line, "identity lost")
+			continue
+		}
+		if strings.HasSuffix(line, " api rate_limit\n") {
 			continue
 		}
 		dir := ""

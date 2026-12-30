@@ -65,7 +65,7 @@ func TestWorklogClient(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			done, err := wl.Refresh(t.Context())
+			done, err := wl.Refresh(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

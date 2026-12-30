@@ -358,7 +358,7 @@ func TestRefresh(t *testing.T) {
 	c := New(func(context.Context, ...string) ([]byte, error) {
 		return []byte(`{"applied":[{"item":"a"}],"held":[{"item":"quartermaster-486","ref":"o/r#486","reason":"signing failed: agent refused operation"}],"waits":[{"item":"r-7","ref":"o/r#7","repo":"o/r","environment":"far"}],"started":[{"item":"r-8","ref":"o/r#8","repo":"o/r","environment":"near"}],"kept_tabs":[{"item":"quartermaster-638","ref":"o/r#638","reason":"its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done","since":"2026-12-26T12:00:00Z"}],"warnings":["w"]}`), nil
 	}, "")
-	r, err := c.Refresh(t.Context())
+	r, err := c.Refresh(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,21 +21,22 @@ import (
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
 // reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event. A
-// run that waits for its environment to be prepared raises its project's template event. anyOff says
-// that a project was switched off: with no other, nothing is refreshed, and the template events of
-// those still close.
-func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
+// run that waits for its environment to be prepared raises its project's template event. With every project
+// switched off, nothing is refreshed, and their template events still close. Every project of the
+// identities of those held is left alone.
+func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
+	skip := r.identitiesOf(held)
 	if !hasPass(cfg) {
-		if anyOff {
-			r.settleTemplates(nil)
+		if len(r.off) > 0 {
+			r.settleTemplates(nil, skip)
 		}
 		return nil
 	}
 	wl, err := r.worklog()
 	var done worklog.Refreshed
 	if err == nil {
-		done, err = wl.Refresh(ctx)
+		done, err = wl.Refresh(ctx, skip)
 	}
 	if err != nil {
 		ev.Raise(events.RefreshFailed(err))
@@ -64,7 +65,7 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	for _, w := range done.Waits {
 		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}))
 	}
-	r.settleTemplates(done.Started)
+	r.settleTemplates(done.Started, skip)
 	return nil
 }
 
@@ -78,10 +79,11 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 //     maybe, does not say what it waits for stays. That pass closes the others, and its raise wins.
 //
 // It is called when the refresh succeeded, which raised the event of each run that waits, or when
-// there was none to make.
-func (r *run) settleTemplates(started []worklog.Started) {
+// there was none to make. Of the projects of the identities skipped, which the refresh left alone, nothing was
+// learned.
+func (r *run) settleTemplates(started []worklog.Started, skipped []string) {
 	r.ev.Settle(events.Template, func(open []worklog.Item, repo string) bool {
-		if events.AwaitsRefresh(open, repo) {
+		if slices.Contains(skipped, r.identityName(repo)) || events.AwaitsRefresh(open, repo) {
 			return false
 		}
 		p := r.cfg.Projects[repo]
@@ -104,13 +106,13 @@ func (r *run) settleTemplates(started []worklog.Started) {
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
 // calls neither gh nor the worklog. A Linear workspace in the config gives it Linear access, to
 // read the issue of a Linear-dispatched PR, as a Jira site gives it Jira's; a project with a private tracker gives it beadwork's, to
-// read the task of a PR dispatched from one.
-func (r *run) mergePass(ctx context.Context) error {
+// read the task of a PR dispatched from one. The projects held are left alone.
+func (r *run) mergePass(ctx context.Context, held map[string]bool) error {
 	cfg, c, stdout, ev := r.cfg, r.clients, r.out, r.ev
-	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
+	repos := r.unheld(passMerge, held)
+	if len(repos) == 0 {
 		return nil
 	}
-	repos := projectsWith(cfg.Projects, func(p config.Project) bool { return p.AutoMerge != nil })
 	if err := c.GitHubErr; err != nil {
 		failAll(ev, "auto-merge", repos, err)
 		return fmt.Errorf("auto-merge: %w", err)
@@ -127,6 +129,7 @@ func (r *run) mergePass(ctx context.Context) error {
 		Notes:     wl,
 		Out:       stdout,
 		Events:    ev,
+		Held:      held,
 		Backoff:   r.state.backoff,
 		Changed:   r.changed,
 	}
@@ -145,21 +148,21 @@ func (r *run) reviews() automerge.ByProject {
 	}
 }
 
-// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; switchedOff is
-// the switched-off projects, of which it takes those that have one too. With neither, it calls neither gh, the worklog,
+// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table, but for those held,
+// and takes the switched-off ones that have one too. With neither, it calls neither gh, the worklog,
 // Linear nor Jira. A GitHub project's issues need gh; with it missing the pass reports each such project and still serves the others.
-func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, switchedOff map[string]config.Project, q dispatch.Quota) error {
+func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, held map[string]bool, q dispatch.Quota) error {
 	cfg, c, ev := r.cfg, r.clients, r.ev
-	off := projectsWith(switchedOff, func(p config.Project) bool { return p.Dispatch != nil })
+	off := projectsWith(r.off, func(p config.Project) bool { return p.Dispatch != nil })
 	if len(off) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
 	wl, err := r.worklog()
 	if err != nil {
-		failAll(ev, "dispatch", projectsWith(cfg.Projects, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		failAll(ev, "dispatch", r.unheld(passDispatch, held), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Jira: c.Jira, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Profile: r.profile, Changed: r.changed}
+	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Jira: c.Jira, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Held: held, Profile: r.profile, Changed: r.changed}
 	if err := r.state.openDispatch(cfg); err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}

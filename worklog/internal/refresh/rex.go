@@ -67,7 +67,7 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Ref != (tracker.Ref{}) {
 			ref = rec.Ref.String()
 		}
-		if g.silent(rec) {
+		if g.leaves(rec) {
 			for _, pane := range append([]string{paneKey(rec)}, rec.OldPanes...) {
 				g.noteKeptTab(rec, pane, nil, true, "")
 			}

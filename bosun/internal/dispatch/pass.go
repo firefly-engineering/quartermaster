@@ -88,7 +88,12 @@ type Pass struct {
 	// Off is the projects with a dispatch table that the developer switched off, which cfg no
 	// longer holds: their issues are skipped as expected, so what is kept of them and their stale
 	// events go. Their template events are the tick's to close, through events.Recorder.Settle.
-	Off     []string
+	Off []string
+	// Held is the projects the pass leaves alone, as their GitHub identity's rate-limit budget is low:
+	// nothing of them is listed, triaged, unblocked or picked, and their events stay as they are. Their
+	// running agents and their reviews count against the global caps all the same. An issue that may
+	// belong to one of them, the first of its candidates, waits with it.
+	Held    map[string]bool
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
 	Out     io.Writer // what the pass did, a line each
@@ -164,7 +169,9 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	if p.Events == nil {
 		p.Events = events.Discard
 	}
-	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
+	opted := repos
+	repos = slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return p.Held[repo] })
+	r := &run{Pass: p, cfg: cfg, day: day, opted: opted, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
@@ -251,7 +258,7 @@ func (r *run) holdPicks(repos []string) bool {
 		r.clearHold(repos)
 		return false
 	}
-	limit, n := *r.cfg.Dispatch.MaxInReview, r.humanGated(repos)
+	limit, n := *r.cfg.Dispatch.MaxInReview, r.humanGated(r.opted)
 	if n < limit {
 		r.clearHold(repos)
 		return false
@@ -565,6 +572,7 @@ type run struct {
 	Pass
 	cfg     config.Config
 	day     worklog.Day
+	opted   []string                  // the projects with a dispatch table, those Held included
 	byRef   map[string][]worklog.Item // the open records by ref
 	byID    map[string]worklog.Item
 	live    map[string][]string   // ids of running agents (IN_PROGRESS) by project

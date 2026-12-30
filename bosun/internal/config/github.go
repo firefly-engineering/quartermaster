@@ -9,8 +9,8 @@ import (
 // GitHub is the [github] table: how bosun treats GitHub's rate limit.
 type GitHub struct {
 	// BudgetFloor is the percentage of a resource's rate limit below which bosun skips the passes
-	// that use it, until the resource resets. Nil is tracker.DefaultBudgetFloor (10); 0 turns the
-	// check off.
+	// that use it, for the projects of the GitHub identity whose resource it is, until it resets.
+	// Nil is tracker.DefaultBudgetFloor (10); 0 turns the check off.
 	BudgetFloor *int `toml:"budget_floor"`
 }
 

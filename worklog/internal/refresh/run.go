@@ -72,11 +72,11 @@ func (g *gatherer) waitsAlone(ctx context.Context, rec *record.Record) bool {
 // retryFollowups has the follow-ups recs still owe filed, before any record is checked, and
 // returns recs with those records as written.
 func (g *gatherer) retryFollowups(ctx context.Context, p *Plan, recs []*record.Record) []*record.Record {
-	// Those of a silent machine's are left whole, in their places.
+	// Those to leave as they are stay whole, in their places.
 	var due []*record.Record
 	var at []int
 	for i, rec := range recs {
-		if !g.silent(rec) {
+		if !g.leaves(rec) {
 			due, at = append(due, rec), append(at, i)
 		}
 	}

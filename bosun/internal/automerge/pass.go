@@ -53,6 +53,9 @@ type Pass struct {
 	Out      io.Writer // one line per decision
 	// Events is where the pass reports a project's failure (package events); nil keeps none.
 	Events events.Sink
+	// Held is the projects this pass leaves alone, as their GitHub identity's rate-limit budget is low:
+	// nothing of them is read or merged, their stacks stay watched and their events stay as they are.
+	Held map[string]bool
 	// Backoff spaces out re-reading a stack that stayed unchanged (package backoff); nil reads
 	// every stack every pass.
 	Backoff *backoff.Store
@@ -85,7 +88,7 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 	var errs []error
 	for _, repo := range slices.Sorted(maps.Keys(projects)) {
 		pol := projects[repo].AutoMerge
-		if pol == nil {
+		if pol == nil || p.Held[repo] {
 			continue
 		}
 		err := p.project(ctx, repo, *pol, projects[repo])

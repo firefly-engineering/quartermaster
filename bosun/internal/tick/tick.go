@@ -115,10 +115,12 @@ type run struct {
 	state *state
 	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
 	unlisted bool
-	profile  worklog.Profile // what the developer chose to have worked on
-	identity identityOf      // whom a project is read as
-	changed  func()          // told of what keeps bosun active
-	renewed  func() error    // ends the renewals that startRenewing started, for finish
+	profile  worklog.Profile           // what the developer chose to have worked on
+	identity identityOf                // whom a project is read as
+	off      map[string]config.Project // the projects switched off (Set.Off)
+	declared []string                  // the projects of the worklog's config (Set.Declared)
+	changed  func()                    // told of what keeps bosun active
+	renewed  func() error              // ends the renewals that startRenewing started, for finish
 }
 
 // Run runs the passes, under the pass lock, saying what they did on out. A tick that finds
@@ -166,6 +168,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 		return errors.Join(err, r.finish(ctx))
 	}
 	r.cfg, r.unlisted, r.profile, r.identity = set.Config, set.Unlisted != nil, set.Profile, set.Identity
+	r.off, r.declared = set.Off, set.Declared
 	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
@@ -179,19 +182,19 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// The note is refreshed before the passes (step 0, ADR 0015): merged work is DONE, finished
 	// tabs are closed and their slots free when the dispatch pass counts them. A failure is an event
 	// and the passes run on the note as it is.
-	// A pass whose GitHub rate-limit budget is low is held, the refresh too, since it reads
-	// GitHub; the others still run.
-	held := r.holdForBudget(ctx)
-	low = len(held) > 0
+	// A pass is held for the projects of a GitHub identity whose rate-limit budget is low, the refresh
+	// too, since it reads GitHub; those of the others go on.
+	h, allLow := r.holdForBudget(ctx)
+	low = allLow
 	st.backoff.Active = active && !low
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, len(set.Off) > 0) })
+	refreshErr := r.refreshNote(ctx, h[passRefresh]) // it covers every record, so no hold is all it has
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
-		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
-		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))
+		r.unlessHeld(h, passMerge, func(held map[string]bool) error { return r.mergePass(ctx, held) }),
+		r.unlessHeld(h, passDispatch, func(held map[string]bool) error { return r.dispatchPass(ctx, failing, held, qm) }))
 	changed = changed || st.backoff.Changed()
 	err = errors.Join(err, st.save(out), r.finish(ctx))
 	// The pulse comes last, so it counts what this tick wrote.

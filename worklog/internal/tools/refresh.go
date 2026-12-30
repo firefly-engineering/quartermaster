@@ -19,6 +19,8 @@ import (
 // RefreshInput is refresh's input.
 type RefreshInput struct {
 	Date string `json:"date,omitempty" jsonschema:"the date that names the commit and a close date, YYYY-MM-DD; today (UTC) when absent; records are not dated, so it picks none"`
+	// SkipIdentities is how bosun holds the projects of a GitHub identity with little rate-limit budget left.
+	SkipIdentities []string `json:"skip_identities,omitempty" jsonschema:"GitHub identities, by name, the empty string being the default one, whose projects to leave alone: nothing is asked about their records, which stay as they are, and their triage candidates are not listed; none when absent"`
 }
 
 // RefreshOutput is refresh's result.
@@ -48,9 +50,18 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err != nil {
 		return RefreshOutput{}, err
 	}
+	for _, name := range in.SkipIdentities {
+		if _, ok := d.Config.Identity[name]; name != "" && !ok {
+			return RefreshOutput{}, fmt.Errorf("skip_identities %q: no [identity.%s]", name, name)
+		}
+	}
 	rec, s := d.reconciler(date), d.records()
+	rec.Skip = func(repo string) bool { return slices.Contains(in.SkipIdentities, d.Config.IdentityOf(repo).Name) }
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
-	budget := rec.BudgetWarnings(ctx)
+	var budget []string
+	if !slices.Contains(in.SkipIdentities, "") { // the budget read is the default identity's
+		budget = rec.BudgetWarnings(ctx)
+	}
 	plan := rec.Gather(ctx, recs)
 	if err := plan.Err(); err != nil {
 		return RefreshOutput{}, plan.Interrupted(err)
@@ -79,12 +90,12 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 		head := headline(applied)
 		// Records written before every open record had an action get its link now, after the
 		// plan: a record it just reopened has one too.
-		if n, err := d.backfillRun(tx, cmdID, date); err != nil {
+		if n, err := d.backfillRun(tx, cmdID, date, rec.Skips); err != nil {
 			return "", err
 		} else if n > 0 {
 			head += fmt.Sprintf("; %d run links", n)
 		}
-		if n, err := backfillPhase(tx); err != nil {
+		if n, err := backfillPhase(tx, rec.Skips); err != nil {
 			return "", err
 		} else if n > 0 {
 			head += fmt.Sprintf("; %d phases", n)
@@ -109,7 +120,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	silent := plan.Unanswered()
 	closed, kept, err := rec.CloseRead(ctx, s, date, "refresh", func(r *record.Record) bool {
-		return !slices.ContainsFunc(silent, func(u refresh.Unanswered) bool { return slices.Contains(u.Items, r.ID) })
+		return !rec.Skips(r) && !slices.ContainsFunc(silent, func(u refresh.Unanswered) bool { return slices.Contains(u.Items, r.ID) })
 	})
 	applied = append(applied, closed...)
 	for _, k := range kept {

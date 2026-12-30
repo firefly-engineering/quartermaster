@@ -18,7 +18,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 
 With a [`[pace]`](#pace) table, `tick` first probes whether a pass is due, and exits when not.
 
-`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, has the worklog [renew the tokens](#tokens-on-other-machines) of the runs on other machines, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, has the worklog [renew the tokens](#tokens-on-other-machines) of the runs on other machines, [checks the rate-limit budget](#the-rate-limit-budget) of each GitHub identity in use, runs the [preflight](#preflight), runs the worklog's `refresh`, but for the projects that a budget holds (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -27,10 +27,28 @@ Before any pass, `tick` reads GitHub's remaining rate-limit budget with
 (REST), `graphql` and `search`; the merge pass draws on `core` and `graphql`, the dispatch pass
 on those and `search`. bosun does not read the response headers of its own calls.
 
+Each GitHub identity ([spec §3](spec.md#3-configuration)) has a budget of its own. `tick` makes one read for
+each identity in use, as that identity: those of the projects with a pass, and, as `refresh` covers every record,
+those of the other projects that the worklog's config declares. The default one is read only if one of these projects
+uses it: the calls `refresh` makes for a project that the worklog's config does not declare, which are the default
+identity's, are otherwise not held.
+
 A pass that draws on a resource with less than the floor left is skipped for the tick, with one
 line: `bosun: GitHub rate-limit budget is low (core 100/5000 left, resets 15:00 UTC): skipping the
 auto-merge pass(es) until the reset`. The other pass still runs. The next tick reads again, so the
 passes resume on the first tick after the reset (or once anything else raised the budget).
+
+The hold is on the projects of the low identity alone; the line names it and them when the projects use
+several. The passes run for the others, and leave a held project as it is:
+
+- nothing of it is listed, triaged, unblocked, picked or merged, and its events are neither raised nor cleared;
+- its running agents still count against `[dispatch] max`, and its reviews against `max_in_review`;
+- the worklog's `refresh` is given the identity in `skip_identities`, and leaves alone every project that has it,
+  those switched off or in no config included;
+- a Linear issue [with no repo](#a-linear-issue-with-no-repo) whose first candidate is held waits with it.
+
+With every project of a pass held, the merge or dispatch pass does not run at all. `refresh` runs whatever is held,
+since it covers the records of every project: with every identity held, it still reconciles those that name none.
 
 ```toml
 [github]
@@ -38,14 +56,16 @@ budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the 
 ```
 
 A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
-answer that is not JSON) holds nothing: bosun prints `GitHub rate-limit budget unknown, running the
-passes` and goes on, since the passes report a missing `gh` themselves. The worklog's `refresh` is held like a pass, since it reads GitHub too. The hold is the [`budget`
-event](#events), one for the tick, which belongs to no project: its record is of kind `event` with no repo
-([spec §4.5](spec.md#45-records)), closed by a later tick that finds
-every resource above the floor.
+answer that is not JSON) holds nothing of its identity: bosun prints `GitHub rate-limit budget unknown, running the
+passes` and goes on, since the passes report a missing `gh` themselves. The hold is the [`budget`
+event](#events), one for each identity, which belongs to no project: its record is of kind `event` with no repo
+([spec §4.5](spec.md#45-records)), closed by a later tick that finds every resource of the identity above
+the floor, or no project that uses it. A budget that cannot be read leaves its event as it is, and so does an
+owner whose repos cannot be listed the event of an identity that no other project uses.
 
 The worklog's `refresh` shares the reader (`internal/tracker`), but warns instead of skipping, since
-the developer invoked it: a `warnings` line when a resource is below 10%, and it runs as usual.
+the developer invoked it: a `warnings` line when a resource of the default identity is below 10%, and it runs as usual. It gives none when
+`skip_identities` has that identity.
 
 ## The pass lock
 
@@ -140,8 +160,8 @@ A tick that sees nothing leaves the time alone.
 While active, a watched PR's [backoff](#backoff) is not consulted: every one is re-checked at
 each full tick. An unchanged one keeps its schedule, which resumes when bosun goes idle.
 
-A tick that finds GitHub's budget under [`budget_floor`](#the-rate-limit-budget) leaves the pace
-idle, whatever the activity, until a tick finds it above. A wake and a report are still served.
+A tick that finds the budget of every GitHub identity that the merge and dispatch passes use under [`budget_floor`](#the-rate-limit-budget)
+leaves the pace idle, whatever the activity, until a tick finds one above. A wake and a report are still served.
 
 ## The ETag cache
 
@@ -184,7 +204,7 @@ Load fails on a key that is not `owner/repo` or `<owner>/*`, or an unknown key.
 bosun lists, reads and merges each project with the `gh` configuration directory of its identity. One with no
 login there fails that project alone, in an event that names the identity; the others go on. The repos of an
 `<owner>/*` table are listed as the owner's identity, so when the worklog cannot say which that is, no owner is
-listed. The [rate-limit budget](#the-rate-limit-budget) is read for the default login only.
+listed. The [rate-limit budget](#the-rate-limit-budget) is read for each identity in use, and a low one holds its own projects alone.
 
 #### Every repo of an owner
 
@@ -1632,7 +1652,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 |---|---|---|---|
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
-| `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its record is of kind `event` with no repo, not a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
+| `budget`, `budget-as-<identity>` | `bosun-budget`, `bosun-budget-as-<identity>` | the [rate-limit budget](#the-rate-limit-budget) of a GitHub identity is below the floor and the passes that use it are skipped for its projects, which the title names when it is not the only identity in use. One per identity, the default one's being `bosun-budget`, which belongs to no project: its record is of kind `event` with no repo, not a project's. `<identity>` is sanitised as `<project>` is | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
@@ -1649,13 +1669,13 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
 into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
 differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
-The `budget`, `refresh` and `quota-<account>[-<pool>]` events have no `<project>` part: it names no project, so its id cannot move with the
+The `budget[-as-<identity>]`, `refresh` and `quota-<account>[-<pool>]` events have no `<project>` part: it names no project, so its id cannot move with the
 configured projects.
 
 Each is a record of kind `event` with the project as its `repo`, upserted with `item`
 (item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
-`budget`, `refresh` and `quota-…` events have no `repo`: they belong to no project, so
-their records, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>[-<pool>]`, are found by id and
+`budget…`, `refresh` and `quota-…` events have no `repo`: they belong to no project, so
+their records, `bosun-budget[-as-<identity>]`, `bosun-refresh` and `bosun-quota-<account>[-<pool>]`, are found by id and
 closed by id, and a change in the configured projects cannot orphan them. `attention` lists
 each as it lists the others, `why` `event`. A record an older bosun filed under a project
 (`bosun-budget-<project>`) is left as it is: close it by hand.

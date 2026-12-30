@@ -17,6 +17,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -1155,5 +1157,60 @@ func TestRefreshUnanswered(t *testing.T) {
 	}
 	if after := d.rec(t, "session-store"); after.State != before.State || after.Pane != before.Pane || after.Phase != before.Phase {
 		t.Errorf("moved: %+v", after)
+	}
+}
+
+// The warning is of the default identity's budget: there is none when its projects are skipped.
+func TestRefreshBudgetWarning(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, map[string]string{})
+	d.github(t, nil)
+	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		if !slices.Equal(args, []string{"api", "rate_limit"}) {
+			t.Errorf("gh %v", args)
+		}
+		return []byte(`{"resources":{"core":{"limit":5000,"remaining":100,"reset":1}}}`), nil
+	})
+	d.Config.Identity = map[string]identity.Identity{"work": identitytest.LoggedIn(t, "work")}
+	for _, tt := range []struct {
+		skip []string
+		want bool
+	}{{nil, true}, {[]string{"work"}, true}, {[]string{"", "work"}, false}} {
+		out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: tt.skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(out.Warnings, "\n"), "rate-limit budget is low"); got != tt.want {
+			t.Errorf("skipping %q: warned %v, want %v: %q", tt.skip, got, tt.want, out.Warnings)
+		}
+	}
+}
+
+// The records of a skipped identity's projects stay as they are, whatever GitHub would prove, those of a project
+// that only its owner's table covers too. A name that is no identity's is refused, rather than the projects it was
+// meant for reconciled.
+func TestRefreshSkips(t *testing.T) {
+	t.Parallel()
+	recs := refreshRecords(t)
+	// One with neither the run link nor the phase that a refresh gives.
+	recs["web-15"] = recordSrc(t, "web-15", "state: WAITING\nkind: issue\ntitle: old\nrepo: acme/web\nsummary: \"question: which?\"\n", "", "")
+	d := vaultDeps(t, recs)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+	d.Config.Identity = map[string]identity.Identity{"work": identitytest.LoggedIn(t, "work")}
+	skips := func(name string) {
+		t.Helper()
+		out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{name}})
+		if err != nil || out.Changed || len(out.Applied) != 0 || len(out.SkippedItems) != 0 {
+			t.Errorf("skipping %q: out %+v, %v", name, out, err)
+		}
+	}
+	skips("") // no table covers acme/web
+	d.Config.Projects.Wildcards = map[string]config.Project{"acme": {Identity: new("work")}}
+	skips("work")
+	if _, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{"wrok"}}); err == nil || !strings.Contains(err.Error(), "no [identity.wrok]") {
+		t.Errorf("an unknown identity: %v", err)
+	}
+	if out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{""}}); err != nil || !out.Changed {
+		t.Errorf("not skipped: out %+v, %v", out, err)
 	}
 }

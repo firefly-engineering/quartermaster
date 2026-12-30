@@ -19,9 +19,12 @@ import (
 // changed (spec §7.2). For each owner that open records name, one search asks what was updated
 // since the owner's watermark; those refs, and those it keeps nothing of, are read in batches,
 // and every other one is judged from what was last read of it. The search is made as the owner's GitHub
-// identity: the refs of a repo that has another are read every time, and an owner with none but those is not searched. What another identity read is never used: an
-// owner whose identity changed is read in full. So the evidence, and what is
-// decided from it, is that of a read of each.
+// identity: the refs of a repo that has another are read every time, and an owner with none but those is
+// not searched. What another identity read is never used: an owner whose identity changed is read in full.
+// So the evidence, and what is decided from it, is that of a read of each.
+//
+// A skipped record is not read. When an owner is not searched, its watermark stays, and so does what is kept
+// of its skipped records: a refresh that no longer skips them asks what changed since.
 
 const (
 	// watchFile is the state file's name, in Watch.Dir.
@@ -98,9 +101,9 @@ func load(path string) watchState {
 	return s
 }
 
-// read answers every GitHub ref of an open record of recs, and returns a warning when a search
-// failed.
-func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []string) {
+// read answers every GitHub ref of an open record of recs, but for those that skips has, and returns a
+// warning when a search failed.
+func (w *Watch) read(ctx context.Context, recs []*record.Record, skips func(*record.Record) bool) (watched, []string) {
 	now := time.Now
 	if w.Now != nil {
 		now = w.Now
@@ -113,7 +116,13 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 		old = load(out.path)
 	}
 
-	byOwner := openRefs(recs)
+	byOwner := openRefs(slices.DeleteFunc(slices.Clone(recs), skips))
+	skipped := openRefs(slices.DeleteFunc(slices.Clone(recs), func(rec *record.Record) bool { return !skips(rec) }))
+	for owner := range skipped {
+		if byOwner[owner] == nil {
+			byOwner[owner] = map[string]tracker.Ref{} // for its state to be kept
+		}
+	}
 	var ask []tracker.Ref
 	var failed []string
 	for _, owner := range slices.Sorted(maps.Keys(byOwner)) {
@@ -126,8 +135,15 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 		updated := map[string]bool{}
 		// The search is one identity's: the refs of a repo read as another are read every time.
 		seen := func(key string) bool { return tracker.AsOwner(w.GitHub, refs[key].Repo, owner) }
-		if !full && !slices.ContainsFunc(slices.Collect(maps.Keys(refs)), seen) {
-			next.Full = start
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(refs)), seen) {
+			// Nothing to search for. Once the watermark moves, what is kept of a skipped ref may be out of
+			// date, so it is kept here alone.
+			next = was
+			for key := range skipped[owner] {
+				if is, kept := old.Issues[key]; kept {
+					out.state.Issues[key] = is
+				}
+			}
 		} else if !full {
 			changed, err := w.GitHub.UpdatedInOwner(ctx, owner, was.Watermark.Add(-tracker.ChangesOverlap))
 			if err != nil {
