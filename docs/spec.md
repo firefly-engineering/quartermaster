@@ -356,7 +356,10 @@ An **environment** ([ADR 0032](adr/0032-a-run-works-in-an-environment-and-plaype
 `[environment.<name>]`, a place a run's agent works, which a project or an owner names with
 `environment = "<name>"`, the repo's replacing its owner's. `[projects] environment = "<name>"` is the
 **default environment**: that of every project that neither names one nor has an owner that does, a repo no
-table covers included, so none is left on the host by being left out. All that is said below of the
+table covers included, so none is left on the host by being left out. It holds on every harness, where a
+`sandbox` key speaks for its own alone: with a default of kind `playpen` or `vm`, a run of such a repo no longer starts on a
+harness that kind cannot run (one of kind `omp`, say), which ran it on the host before. A repo or an owner that
+needs such a harness names an environment of kind `host`. All that is said below of the
 environment a project names holds for one it takes by default, but for one thing: an owner's `isolation`
 is not dropped for it. None is configured or named by default.
 Its `kind` is one of three:
@@ -489,7 +492,8 @@ and any may start there. A reviewer, which always works on this machine, is not 
 harness, and no known system or architecture, so a need of one is refused until a `[machine.<name>]` declares it.
 Without an environment, a run that its harness sandboxes is held to playpen's allowances. A
 dispatch whose environment lacks a need is refused before anything is made.
-`worklog config check` reports each lack, for every configured project and owner. A run whose record has no
+`worklog config check` reports each lack, for every configured project and owner and, with a default environment,
+for a repo that no table covers, which it names `"*/*"`: that is no table to look for. A run whose record has no
 `environment`, left from before its project named a `vm` environment, is not taken for playpen's: `refresh` keeps its checkout, and says why. Every other command still
 loads such a config, so one project's mistake does not stop the others' work.
 

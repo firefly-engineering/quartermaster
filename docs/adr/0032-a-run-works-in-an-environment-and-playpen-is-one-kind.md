@@ -264,6 +264,14 @@ ran each repo no table covers on the host, with nothing saying so. Decided with 
   takes the default does not, and the `isolation` filters the default as any environment.
 - **The deprecation warning names it**, so that following the warning leaves no repo on the host.
 
+Following from these, in the implementation, and the developer's to confirm on its pull request:
+
+- **A `playpen` default is refused at load when the default perimeter cannot use it**: when the accounts that are not
+  reserved leave a tier with no channel playpen can run, as for a project that names one. A repo no table covers
+  has that perimeter, so this holds even when every project listed has `accounts` of its own.
+- **bosun is told of it.** `projects_read` gives it as `default_environment`, and its `default_accounts` leaves out the
+  accounts that cannot run in it. bosun would otherwise take a project the worklog does not list for one with no environment.
+
 Not taken: a `"*/*"` project table, which needs merge rules for every other key to solve this one; and a
 warning on a `fresh` dispatch that names no environment, which still runs it on the host, or a refusal, which
 breaks every config that names none today.
