@@ -8,7 +8,8 @@
 //
 // File roles: action.go defines the verbs, which need a text or a confirmation, and
 // [Action.Command], the one place an action becomes a `worklog` command line (Obsidian's links
-// take their part of it, Verb.Item); rules.go holds Rank, Deep, Waiting, Queued and AboveMinimum;
+// take their part of it, Verb.Item, or [ProfileItem]); rules.go holds Rank, Deep, Waiting, Queued and AboveMinimum;
+// profile.go holds what bosun works on, the developer's choice, as a surface shows and offers it;
 // question.go holds what a refused run asks, by its gate, whose words the `ask` formula takes;
 // pulse.go holds Count and Verdict.
 package viewmodel
@@ -51,14 +52,18 @@ type In struct {
 	// Rows keep their order.
 	Records  []*record.Record
 	Inactive []string // the projects switched off (Projects.md), whose records are in no section
-	Day      string   // YYYY-MM-DD, the day of Landed, Opened and Moving; "" leaves them empty
-	Pulse    Pulse    // all but its Counts, which are the records'
-	Config   config.Config
+	Profile  string   // the profile chosen (Projects.md), "" for none
+	// ProfileUnread is that Projects.md could not be read for Profile, which then says nothing.
+	ProfileUnread bool
+	Day           string // YYYY-MM-DD, the day of Landed, Opened and Moving; "" leaves them empty
+	Pulse         Pulse  // all but its Counts, which are the records', and its Off, which is Profile's
+	Config        config.Config
 }
 
 // Model is the dashboard.
 type Model struct {
 	Pulse    Pulse
+	Profile  Profile
 	Sections []Section // every one, an empty one too: PageSections, then the day's
 	// Waits is every row with a Why, whatever its section, once each: what a surface with no
 	// sections lists. It is more than *Waiting on you*, whose rows Pulse.OnYou counts: that section
@@ -143,8 +148,11 @@ const (
 
 // Of is the dashboard of in. It reads the records alone and changes none.
 func Of(in In) Model {
-	m := Model{Pulse: in.Pulse}
-	m.Pulse.Counts = Count(in.Records)
+	m := Model{Pulse: in.Pulse, Profile: ProfileOf(in.Config, in.Profile)}
+	if in.ProfileUnread {
+		m.Profile = unreadProfile(in.Config)
+	}
+	m.Pulse.Counts, m.Pulse.Off = Count(in.Records), m.Profile.Off()
 
 	type shown struct {
 		r   *record.Record

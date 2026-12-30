@@ -21,6 +21,8 @@ type ProjectReader interface {
 	Active(ctx context.Context, known []string) (inactive []string, err error)
 	// Projects is what the worklog's config declares of each project.
 	Projects(ctx context.Context) (worklog.ProjectConfigs, error)
+	// Profile is what the developer chose to have worked on.
+	Profile(ctx context.Context) (worklog.Profile, error)
 }
 
 // Sources is what [Projects] asks, besides the config. Each is asked only when a project needs it.
@@ -38,6 +40,8 @@ type Set struct {
 	// Off is every project that the developer switched off, whatever its tables, which Config no
 	// longer holds.
 	Off map[string]config.Project
+	// Profile is what the developer chose to have worked on, none when no project has a pass.
+	Profile worklog.Profile
 	// Unlisted is the owners whose listing failed, whose repos Config lacks: the passes still run,
 	// and the tick fails with it.
 	Unlisted error
@@ -53,6 +57,8 @@ type Set struct {
 //     refresh excepted (it reconciles records, whatever their project);
 //  4. each gets its Linear team and accounts perimeter from the worklog's config, so an expanded
 //     project does too.
+//
+// Beside them it reads the profile in force, which leaves no project out.
 //
 // What it leaves out is said on out. A project's failure is raised on ev. The error is one that
 // stops the tick before any pass, joined with the listing failures met before it.
@@ -79,7 +85,11 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 	if err := resolve(ctx, &cfg, src); err != nil {
 		return stop(cfg, err)
 	}
-	return Set{Config: cfg, Off: off, Unlisted: unlisted}, nil
+	profile, err := chosenProfile(ctx, cfg, src, out)
+	if err != nil {
+		return stop(cfg, err)
+	}
+	return Set{Config: cfg, Off: off, Profile: profile, Unlisted: unlisted}, nil
 }
 
 // hasPass reports whether a project of cfg has a dispatch or an auto_merge table: with none, no
@@ -166,6 +176,31 @@ func withoutInactive(ctx context.Context, cfg config.Config, src Sources, out io
 		}
 	}
 	return cfg, nil
+}
+
+// chosenProfile reads, through `worklog note profile`, what the developer chose to have worked on
+// (docs/bosun.md, Profiles), and says it on out, but for none. With no pass, it asks nothing.
+func chosenProfile(ctx context.Context, cfg config.Config, src Sources, out io.Writer) (worklog.Profile, error) {
+	if !hasPass(cfg) {
+		return worklog.Profile{}, nil
+	}
+	wl, err := src.Worklog()
+	if err != nil {
+		return worklog.Profile{}, err
+	}
+	p, err := wl.Profile(ctx)
+	if err != nil {
+		return worklog.Profile{}, err
+	}
+	switch {
+	case p.Unknown != "":
+		_, err = fmt.Fprintf(out, "bosun: warning: the profile chosen, %q, is not in the worklog's config: read as none\n", p.Unknown)
+	case p.Off():
+		_, err = fmt.Fprintln(out, "bosun: switched off: starting nothing new")
+	case p.InForce():
+		_, err = fmt.Fprintf(out, "bosun: profile %s is in force: its projects go first\n", p.Name)
+	}
+	return p, err
 }
 
 // resolve sets each project's Linear source, accounts perimeter and environment in cfg from the worklog's

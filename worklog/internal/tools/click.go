@@ -12,8 +12,12 @@ import (
 
 // Click is `worklog send`, what every ▶ and choice of the dashboard runs (spec §9.1): it does what
 // clickVerb says item, a record's id with the choice made of it, if any, asks for, and says what it
-// did. Any web page can open a ▶'s URI, so each way checks the vault, the date and the id.
+// did. An item may also choose bosun's profile (viewmodel.ProfileItem). Any web page can open a ▶'s
+// URI, so each way checks the vault, the date and the id.
 func (d Deps) Click(ctx context.Context, vault, date, item string) (string, error) {
+	if choice, ok := viewmodel.CutProfile(item); ok {
+		return d.clickProfile(ctx, vault, date, choice)
+	}
 	id, choice := record.CutChoice(item)
 	r, err := d.records().Get(id) // which reads nothing for what is no id
 	if err != nil {

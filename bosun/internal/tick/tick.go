@@ -94,8 +94,9 @@ type run struct {
 	state *state
 	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
 	unlisted bool
-	changed  func()       // told of what keeps bosun active
-	renewed  func() error // ends the renewals that startRenewing started, for finish
+	profile  worklog.Profile // what the developer chose to have worked on
+	changed  func()          // told of what keeps bosun active
+	renewed  func() error    // ends the renewals that startRenewing started, for finish
 }
 
 // Run runs the passes, under the pass lock, saying what they did on out. A tick that finds
@@ -142,7 +143,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	if err != nil {
 		return errors.Join(err, r.finish(ctx))
 	}
-	r.cfg, r.unlisted = set.Config, set.Unlisted != nil
+	r.cfg, r.unlisted, r.profile = set.Config, set.Unlisted != nil, set.Profile
 	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before

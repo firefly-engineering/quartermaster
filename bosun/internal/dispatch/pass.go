@@ -99,6 +99,9 @@ type Pass struct {
 	// it, which holds back everything.
 	Rituals    worklog.Rituals
 	RitualsErr error
+	// Profile is what the developer chose to have worked on: the projects of a profile rank before the
+	// others, and off starts nothing new. The zero value is none.
+	Profile worklog.Profile
 	// Quota paces each quota (ADR 0020, ADR 0024): a pick, batch or unblock is held back when no
 	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
@@ -162,7 +165,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
-		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
+		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
@@ -186,12 +189,31 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - len(r.live[repo])
 	}
 	r.announceHeld(repos)
-	left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
-	left = r.unblock(ctx, repos, left)
-	held := r.holdPicks(repos)
-	if !held {
-		r.pick(ctx, r.unheld(repos), left)
+	off := r.Profile.Off()
+	var outside []triageCandidate // the triages that wait for the picks inside the profile
+	if off {
+		r.stalledTriages(ctx, repos)
+	} else {
+		left, outside = r.triageTriageCandidates(ctx, repos, left)
 	}
+	left = r.unblock(ctx, repos, left)
+	held := off
+	if off {
+		r.clearHold(repos) // it is not the reviews that hold the picks
+	} else {
+		held = r.holdPicks(repos)
+	}
+	var cs []candidate
+	if !held {
+		cs = r.picks(ctx, r.unheld(repos), left)
+	}
+	n := slices.IndexFunc(cs, func(c candidate) bool { return !c.objective && !c.inProfile })
+	if n < 0 {
+		n = len(cs)
+	}
+	r.pick(ctx, cs[:n], &left)
+	r.startTriages(ctx, outside, &left)
+	r.pick(ctx, cs[n:], &left)
 	r.settle(repos, !held)
 	r.settleStale(repos)
 	r.settleTemplates(repos)
@@ -248,11 +270,8 @@ func (r *run) holdPicks(repos []string) bool {
 	return true
 }
 
-// pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
-// the slots left admit. One that finds a cap full is passed over, not the end of the walk: a later
-// one may belong to a project with room. So is one whose environment is full, or not prepared for
-// the project, or whose machines are all busy, whose slot goes to the next.
-func (r *run) pick(ctx context.Context, repos []string, left slots) {
+// picks lists the issues of the opted-in projects that step 3 may start, ranked.
+func (r *run) picks(ctx context.Context, repos []string, left slots) []candidate {
 	var cs []candidate
 	for _, repo := range repos {
 		pr := r.cfg.Projects[repo]
@@ -268,6 +287,14 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 			r.triaged[c.repo] = triagePending // until it runs: a cap may leave it to the next pass
 		}
 	}
+	return cs
+}
+
+// pick is step 3: it starts the first of cs that the slots left admit, and takes theirs. One that
+// finds a cap full is passed over, not the end of the walk: a later one may belong to a project with
+// room. So is one whose environment is full, or not prepared for the project, or whose machines are
+// all busy, whose slot goes to the next.
+func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 	for _, c := range cs {
 		if c.kind == implement && (r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)]) || !left.take(c) {
 			continue
@@ -563,6 +590,10 @@ type run struct {
 	// triageRan holds the projects the triage pass started a triage in, and triageOpen those it
 	// left one in: held, capped or failed.
 	triageRan, triageOpen map[string]bool
+	// triageStarts counts what startTriages started this pass, up to MaxTriageStarts, and triageLater
+	// holds the projects it starts nothing more in.
+	triageStarts int
+	triageLater  map[string]bool
 	// skips are the ready issues skipped for an unexpected reason, and looked the projects whose
 	// ready issues were all listed (settleStale).
 	skips  []stale.Skip
@@ -872,19 +903,22 @@ type member struct {
 	running  bool // an agent works it alone: it is not to start, but holds its group (ADR 0023)
 }
 
+// objective reports whether an unsettled objective of today's note names issue is.
+func (r *run) objective(is tracker.Issue) bool {
+	return slices.ContainsFunc(r.day.Objectives, func(o worklog.Objective) bool {
+		return !vocab.Terminal(o.State) && mentions(o.Text, is)
+	})
+}
+
 // member is the claim check (ADR 0021) of issue is, in project repo: the record of its ref,
 // whatever the day it was made. Only a TODO record, the backlog, or none at all is new work. Any
 // other leaves the issue alone, as does a batch that is not this pass's to remake.
 func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member, bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}}
+	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight,
+		objective: r.objective(is), inProfile: r.Profile.Has(repo)}}
 	m.tier, _, _, _ = tierOf(is, pr.Dispatch.Tier)
-	for _, o := range r.day.Objectives {
-		if !vocab.Terminal(o.State) && mentions(o.Text, is) {
-			m.objective = true
-		}
-	}
 	switch items := r.byRef[ref]; {
 	case len(items) == 0:
 		// day_read lists the open records only: a closed one for the ref, DONE or DROPPED, is
@@ -1223,7 +1257,9 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		r.triaged[repo] = triagePending // still due: its event, if any, stays
 		return candidate{}, false
 	}
-	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
+	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight,
+		objective: r.Profile.InForce() && r.objective(is), // with no profile, a triage ranks by the rest alone
+		inProfile: slices.ContainsFunc(enabled, r.Profile.Has)}
 	c.run = func(ctx context.Context) error {
 		if !have {
 			_, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
@@ -1331,4 +1367,6 @@ func title(t, fallback string) string {
 
 // whichRepoID is the id of the record, one with no ref, that asks which repo a Linear issue
 // belongs to: named after the issue's identifier, `which-repo-eng-412`.
-func whichRepoID(ref tracker.Ref) string { return "which-repo-" + vocab.Branch(ref) }
+func whichRepoID(ref tracker.Ref) string { return whichRepoPrefix + vocab.Branch(ref) }
+
+const whichRepoPrefix = "which-repo-"

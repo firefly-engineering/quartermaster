@@ -362,3 +362,31 @@ func TestRenderRoundsToSteps(t *testing.T) {
 		t.Error("61% to 66% elapsed did not rewrite the block")
 	}
 }
+
+func TestProfileLine(t *testing.T) {
+	t.Parallel()
+	p := viewmodel.Profile{InForce: "work", Choices: []string{"home", "work", "none", "off"}}
+	linked := ProfileLine(p, func(c string) string { return "x://" + c })
+	if want := "> **Profile** work, its projects go first · switch to [home](x://home) · [none](x://none) · [off](x://off)"; linked != want {
+		t.Errorf("got  %s\nwant %s", linked, want)
+	}
+	p.InForce, p.Unknown = "none", "old"
+	plain := ProfileLine(p, func(string) string { return "" })
+	if want := "> **Profile** none, every project alike: the config has no profile \"old\" · set `profile` in [[Projects]] to `home`, `work`, `none`, `off`"; plain != want {
+		t.Errorf("got  %s\nwant %s", plain, want)
+	}
+
+	// It goes above the pipeline, is replaced where it is, and a page with no pulse yet stays as it is.
+	page, changed := PageWithProfile(Page(), linked)
+	if changed {
+		t.Errorf("an empty pulse got the line:\n%s", page)
+	}
+	page, _ = WithPulse(page, WithProfile(Render(viewmodel.Pulse{At: at}), linked))
+	if !strings.Contains(string(page), "> [!success] AFK ok\n"+linked+"\n> **Pipeline** ") {
+		t.Errorf("page:\n%s", page)
+	}
+	again, changed := PageWithProfile(page, plain)
+	if !changed || string(again) != strings.Replace(string(page), linked, plain, 1) {
+		t.Errorf("replaced (%v):\n%s", changed, again)
+	}
+}

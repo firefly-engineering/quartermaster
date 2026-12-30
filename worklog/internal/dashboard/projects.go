@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -17,11 +19,17 @@ import (
 // editable there.
 const ProjectsFile = "Projects.md"
 
+// profileKey is the property of ProjectsFile that names the profile the developer chose, or
+// vocab.ProfileNone or vocab.ProfileOff. No project is named so: a project has a `/`.
+const profileKey = "profile"
+
 // projectsHint is the body of a Projects.md the worklog creates.
 const projectsHint = "# Projects\n\nSet a project's property above to `false` (in Obsidian, untick it) to switch it off:\n" +
 	"bosun skips it (no dispatch, no unblock, no merge) and the dashboard hides its records.\n" +
 	"`bosun.toml` stays the allow-list: switching on a project bosun does not declare changes nothing.\n" +
-	"A project new to the worklog is added as `true`.\n"
+	"A project new to the worklog is added as `true`.\n\n" +
+	"A `" + profileKey + "` property says what bosun works on first: a profile of `worklog.toml`, `" + vocab.ProfileNone +
+	"` (every project alike), or `" + vocab.ProfileOff + "` (it starts nothing new).\n"
 
 // inactiveFilter is the filter of the base: a record whose `repo` is an unticked project of
 // ProjectsFile is out of every view. A repo the file does not name, and a record with no repo,
@@ -80,12 +88,53 @@ func InactiveProjects(cur []byte) ([]string, error) {
 	var out []string
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
-		if v.Tag == "!!bool" && v.Value == "false" {
+		if v.Tag == "!!bool" && v.Value == "false" && k.Value != profileKey {
 			out = append(out, k.Value)
 		}
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// ChosenProfile is the profile cur names, "" for none: whatever the property holds, as text, so that
+// what is no profile can be told of.
+func ChosenProfile(cur []byte) (string, error) {
+	front, _, ok := splitFront(cur)
+	if !ok {
+		return "", nil
+	}
+	m, err := mapping(front)
+	if err != nil {
+		return "", err
+	}
+	switch v := lookup(m, profileKey); {
+	case empty(v):
+		return "", nil
+	case v.Kind != yaml.ScalarNode:
+		return "", fmt.Errorf("%s: %s is not a text", ProjectsFile, profileKey)
+	default:
+		return strings.TrimSpace(v.Value), nil
+	}
+}
+
+// SetProfile is cur with name as the profile chosen, and nothing else of it changed; an empty cur gets
+// the generated file.
+func SetProfile(cur []byte, name string) ([]byte, error) {
+	cur, _, err := MergeProjects(cur, nil) // which gives it a frontmatter
+	if err != nil {
+		return nil, err
+	}
+	front, rest, _ := splitFront(cur)
+	m, err := mapping(front)
+	if err != nil {
+		return nil, err
+	}
+	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}
+	if old := lookup(m, profileKey); old != nil {
+		value.HeadComment, value.LineComment, value.FootComment = old.HeadComment, old.LineComment, old.FootComment
+	}
+	set(m, profileKey, value)
+	return joinFront(m, rest)
 }
 
 // MergeProjects is cur with a ticked property added for each of repos it lacks, and what it
@@ -119,17 +168,23 @@ func MergeProjects(cur []byte, repos []string) (out []byte, added []string, err 
 	if len(added) == 0 && ok {
 		return cur, nil, nil
 	}
+	out, err = joinFront(m, rest)
+	return out, added, err
+}
+
+// joinFront is the file whose frontmatter is m, with rest after it.
+func joinFront(m *yaml.Node, rest []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteString("---\n")
 	if len(m.Content) > 0 {
 		enc := yaml.NewEncoder(&buf)
 		enc.SetIndent(2)
 		if err := enc.Encode(m); err != nil {
-			return nil, nil, fmt.Errorf("encode %s: %w", ProjectsFile, err)
+			return nil, fmt.Errorf("encode %s: %w", ProjectsFile, err)
 		}
 		_ = enc.Close()
 	}
 	buf.WriteString("---\n")
 	buf.Write(rest)
-	return buf.Bytes(), added, nil
+	return buf.Bytes(), nil
 }

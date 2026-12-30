@@ -94,3 +94,6 @@ during the day; the config file stays the bound of what bosun may ever touch.
   publishes.
 - Amended by [#717](https://github.com/firefly-engineering/quartermaster/issues/717): the ask of a
   refused run is a question made of what its record keeps of the refusal, no longer the publisher's reason.
+- Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): the dashboard also
+  says which profile bosun works on first, or that it is off, and lets the developer switch it
+  ([bosun.md](../bosun.md#profiles)).

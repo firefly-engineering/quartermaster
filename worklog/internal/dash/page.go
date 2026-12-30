@@ -127,8 +127,11 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 	add := func(st style, row int, s string) {
 		p.lines = append(p.lines, line{text: fit(s, width), style: st, row: row})
 	}
-	for _, l := range pulseLines(m.Pulse, now, width) {
+	for i, l := range pulseLines(m.Pulse, now, width) {
 		add(l.style, l.row, l.text)
+		if i == 0 { // below the verdict
+			add(profileStyle(m.Profile), -1, "Profile: "+clean(m.Profile.String()))
+		}
 	}
 	for _, s := range m.Sections {
 		add(plain, -1, "")
@@ -158,6 +161,14 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 		}
 	}
 	return p
+}
+
+// profileStyle warns of what keeps bosun from doing what the developer may expect.
+func profileStyle(p viewmodel.Profile) style {
+	if p.Off() || p.Unread || p.Unknown != "" {
+		return caution
+	}
+	return plain
 }
 
 // titleLine is a row's icon and title, then the actions it offers, which a long title makes room for.

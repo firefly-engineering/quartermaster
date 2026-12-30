@@ -17,8 +17,9 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
-// The triage pass (ADR 0027, docs/bosun.md): before it dispatches any work, bosun starts an agent
-// on each GitHub triage candidate of the projects that opted in. Who filed an issue and who
+// The triage pass (ADR 0027, docs/bosun.md): bosun starts an agent on each GitHub triage candidate
+// of the projects that opted in, before it dispatches any work, but for the candidates outside a
+// profile in force, which wait for the picks inside it. Who filed an issue and who
 // answered are decided here, from logins, never by the agent; no text of an issue, and no
 // comment but the developer's, goes into a prompt.
 
@@ -86,6 +87,21 @@ func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (_
 	return waiting, true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
 }
 
+// stalledTriages does stalledTriage for each triage of the projects repos that the pass would come by
+// in listing their candidates, for a pass that lists none. One that asks which repo an issue is of is left
+// for the next pass that reads the issue: its agent only labels it, so an idle one may well be done.
+func (r *run) stalledTriages(ctx context.Context, repos []string) {
+	for _, it := range r.day.Items {
+		if it.Kind != vocab.KindTriage || it.State != vocab.InProgress || !slices.Contains(repos, it.Repo) ||
+			!r.cfg.Projects[it.Repo].Triage || strings.HasPrefix(it.ID, whichRepoPrefix) {
+			continue
+		}
+		if _, _, err := r.stalledTriage(ctx, it, it.ID); err != nil {
+			r.fail(it.Repo, fmt.Errorf("triage: %w", err))
+		}
+	}
+}
+
 // triageCandidate is one issue the triage pass is to dispatch.
 type triageCandidate struct {
 	repo   string
@@ -115,18 +131,19 @@ func (u triageCandidate) maySettle() bool { return u.developers && !u.outsider |
 
 // triageTriageCandidates dispatches, a project at a time and each project's newest first, the
 // triage of the candidates of the projects of repos that opted in, while left's slots and the
-// tick's starts last, and returns the slots it did not take.
-func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left slots) slots {
+// tick's starts last, and returns the slots it did not take. It starts none of outside, the
+// candidates that wait for the picks inside the profile in force, in order (byProfile).
+func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left slots) (_ slots, outside []triageCandidate) {
 	opted := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !r.cfg.Projects[repo].Triage })
 	if len(opted) == 0 {
-		return left
+		return left, nil
 	}
-	failAll := func(err error) slots {
+	failAll := func(err error) (slots, []triageCandidate) {
 		for _, repo := range opted {
 			r.fail(repo, fmt.Errorf("triage: %s: %w", repo, err))
 			r.unlisted[repo] = true
 		}
-		return left
+		return left, nil
 	}
 	reader, ok := r.GitHub.(tracker.Triager)
 	if !ok {
@@ -171,8 +188,9 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 			}
 		}
 	}
-	r.startTriages(ctx, r.inTurn(us), &left)
-	return left
+	first, outside := r.byProfile(us)
+	r.startTriages(ctx, first, &left)
+	return left, outside
 }
 
 // triageListing lists repo's triage candidates, oldest first. A project from an owner's wildcard is
@@ -208,9 +226,35 @@ func (r *run) triageListing(ctx context.Context, reader tracker.Triager, repo st
 	return issues, err
 }
 
+// byProfile orders us in turn (inTurn) and splits them by the profile in force: first are the issues
+// an objective names, then those of its projects, and outside the others. Each side has a turn of its
+// own, so that none of its projects is always first, whatever the other side starts. With no profile
+// in force, all are first.
+func (r *run) byProfile(us []triageCandidate) (first, outside []triageCandidate) {
+	if !r.Profile.InForce() {
+		return r.inTurn("", us), nil
+	}
+	var in, out []triageCandidate
+	for _, u := range us {
+		if r.Profile.Has(u.repo) {
+			in = append(in, u)
+		} else {
+			out = append(out, u)
+		}
+	}
+	in, out = r.inTurn("profile", in), r.inTurn("", out)
+	named := func(u triageCandidate) bool { return r.objective(u.issue) }
+	for _, u := range slices.Concat(in, out) {
+		if named(u) {
+			first = append(first, u)
+		}
+	}
+	return append(first, slices.DeleteFunc(in, named)...), slices.DeleteFunc(out, named)
+}
+
 // inTurn orders us one project at a time, in turn, each project's newest issue first. The project
-// the round starts with moves on from pass to pass.
-func (r *run) inTurn(us []triageCandidate) []triageCandidate {
+// the round starts with moves on from pass to pass, in the turn kept under group.
+func (r *run) inTurn(group string, us []triageCandidate) []triageCandidate {
 	if len(us) == 0 {
 		return nil
 	}
@@ -225,7 +269,7 @@ func (r *run) inTurn(us []triageCandidate) []triageCandidate {
 		}
 		byRepo[u.repo] = append(byRepo[u.repo], u)
 	}
-	first := slices.Index(repos, r.Ready.Turn(repos))
+	first := slices.Index(repos, r.Ready.Turn(group, repos))
 	repos = slices.Concat(repos[first:], repos[:first])
 	ordered := make([]triageCandidate, 0, len(us))
 	for round := 0; len(ordered) < len(us); round++ {
@@ -245,8 +289,6 @@ func triageKey(id string) string { return "triage " + id }
 // none, and its record is backed off. A project with no workspace gets it opened, and no agent
 // until a later tick, when its shell has had time to load.
 func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slots) {
-	starts := 0
-	later := map[string]bool{} // the projects nothing more is started in this pass
 	for _, u := range us {
 		id := vocab.RecordID(u.issue.Ref)
 		// A record triaged before reuses its last channel, so that is the one preflighted. A DONE one
@@ -264,7 +306,7 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		}
 		key := triageKey(id)
 		if r.preflightHolds(u.repo, triageTier, model, harness) || left.global <= 0 || left.project[u.repo] <= 0 ||
-			starts >= MaxTriageStarts || later[u.repo] || r.Backoff.Waiting(key) {
+			r.triageStarts >= MaxTriageStarts || r.triageLater[u.repo] || r.Backoff.Waiting(key) {
 			r.triageOpen[u.repo] = true
 			continue
 		}
@@ -276,13 +318,13 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		}
 		opened, err := r.Notes.OpenWorkspace(ctx, u.repo)
 		if err != nil {
-			later[u.repo] = true
+			r.triageLater[u.repo] = true
 			failed(fmt.Errorf("triage: %s: %w", u.issue.Ref, err))
 			continue
 		}
 		if opened {
-			starts++
-			later[u.repo], r.triageOpen[u.repo] = true, true
+			r.triageStarts++
+			r.triageLater[u.repo], r.triageOpen[u.repo] = true, true
 			r.changed() // so the next tick is a full one, and starts the agent
 			if err := r.say(fmt.Sprintf("triage: %s: opened its workspace; its agent starts on a later tick", u.repo)); err != nil {
 				r.report(err)
@@ -292,14 +334,14 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		triagedID, started, err := r.startTriage(ctx, u)
 		switch {
 		case err != nil && started:
-			starts++
+			r.triageStarts++
 			failed(err)
 		case err != nil:
 			r.triageOpen[u.repo] = true
 			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))
 			r.report(err)
 		case started:
-			starts++
+			r.triageStarts++
 			r.takeSlot(left, u.repo, triagedID)
 			r.Backoff.Forget(key)
 			r.triageRan[u.repo] = true
@@ -476,8 +518,7 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (dispatchedID 
 	return it.ID, true, nil
 }
 
-// recordTriage adds to repo's Part the repeated triage of record id and the comments it answers,
-// and keeps the day's Parts in step, which the unblock step numbers its own after.
+// recordTriage adds to repo's Part the repeated triage of record id and the comments it answers.
 func (r *run) recordTriage(ctx context.Context, u triageCandidate, id string) error {
 	rec := recorderFor(r.day.Parts, u.repo, TriagePartTitle, triagePartHeader)
 	n := countLines(handledLines(r.day.Parts, u.repo, TriagePartTitle), id, "triage")
@@ -488,14 +529,19 @@ func (r *run) recordTriage(ctx context.Context, u triageCandidate, id string) er
 	if err := rec.add(ctx, r.Notes, u.repo, lines); err != nil {
 		return err
 	}
-	part := rec.part(u.repo)
-	i := slices.IndexFunc(r.day.Parts, func(p worklog.Part) bool { return p.Repo == u.repo && p.N == rec.n })
+	r.keepPart(rec.part(u.repo))
+	return nil
+}
+
+// keepPart keeps the day's Parts in step with part, just written: a Part made later in the pass, by
+// the triages or the unblock step, is numbered after it.
+func (r *run) keepPart(part worklog.Part) {
+	i := slices.IndexFunc(r.day.Parts, func(p worklog.Part) bool { return p.Repo == part.Repo && p.N == part.N })
 	if i < 0 {
 		r.day.Parts = append(r.day.Parts, part)
 	} else {
 		r.day.Parts[i] = part
 	}
-	return nil
 }
 
 // quoted is s with each line marked, so that nothing in it reads as the prompt's own text.

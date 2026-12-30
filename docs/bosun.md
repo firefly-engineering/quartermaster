@@ -118,7 +118,8 @@ that is stopped, so the report in one waits for that tick too.
 The wake is the file `wake` in the state directory. The worklog writes it
 (`[bosun] wake`, [spec §3](spec.md#3-configuration)) once a verb the developer ran by hand is
 done and has changed a record or published: `review`, `publish`, `claim`, `ritual`, a `send`
-from a ▶ button, and any `note` verb that changes a record. bosun's own calls pass `--no-wake`,
+from a ▶ button, and any `note` verb that changes a record or `Projects.md`, as
+switching the [profile](#profiles) does. bosun's own calls pass `--no-wake`,
 and the MCP server's tools, which are the agents', write none. A full tick clears the wake as it
 starts, under the pass lock, so one written while it runs is served by the next firing.
 
@@ -259,6 +260,35 @@ project: no dispatch, no unblock and no merge, said once on the output. The prop
 a project this config does not declare stays untouched whatever `Projects.md` says. The file is the
 vault's, not Obsidian's: the same verb makes it when there is none, whatever `[dashboard] surfaces` in
 the worklog's config says, and without Obsidian the property is edited as text.
+
+#### Profiles
+
+A profile is a named list of projects, `owner/repo` or `<owner>/*`, in the worklog's config
+(`[profile.<name>]`, [spec §3](spec.md#3-configuration)). The developer chooses from either
+[dashboard](spec.md#46-dashboard) what bosun works on, and one choice is in force at a time:
+
+- **a profile**: its projects go first, for picks ([order](#order)) and triage
+  ([order and starts](#order-and-starts)). It is a preference and not a fence: a slot nothing in the
+  profile wants goes to a project outside it, and no project is left out, which is what
+  [active projects](#active-projects) are for;
+- **`none`**, also when nothing was ever chosen: every project ranks alike;
+- **`off`**: bosun starts nothing new, no issue, no batch and no triage, and lists none. What was
+  started goes to its end: the refresh, with its reviews, reworks and publishing, the unblocks, the
+  merges, the rituals and the pulse all run. The answer of a triage that asked
+  [which repo](#a-linear-issue-with-no-repo) an issue is of is read once bosun is on again.
+
+The choice is the `profile` property of `Projects.md`. Each tick that has a project to merge or dispatch
+reads it through `worklog note profile`, and stops, as for the active projects, when the worklog cannot
+answer. A switch takes effect at the next tick, with no restart, and [wakes](#the-wake) bosun. The
+output says it once:
+
+```
+bosun: profile work is in force: its projects go first
+bosun: switched off: starting nothing new
+bosun: warning: the profile chosen, "work", is not in the worklog's config: read as none
+```
+
+Nothing switches it by the clock.
 
 ### Filter
 
@@ -635,11 +665,12 @@ Candidates are ranked, and the first take the free slots:
    (`acme/web#7`, `acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear its bare
    identifier (`ENG-12`) and for a private task its bare id (`bw-a1b2`), as a
    whole word: `acme/web#7` is not in `acme/web#70`, nor `bw-a1b2` in its child `bw-a1b2.1`;
-2. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
+2. an issue of a project in the [profile](#profiles) in force, when one is;
+3. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
    GitHub's issues always have, sort last). Beadwork's P0 is urgent, P1 high, P2 medium, and P3
    and P4 low; a task with no priority sorts with the none;
-3. the project's `weight`, higher first;
-4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
+4. the project's `weight`, higher first;
+5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
    number, lowest (oldest) first, then a private task's id.
 
 A batch ranks among the single issues as the best of its [group](#related-issues).
@@ -995,7 +1026,8 @@ left alone, so the agent is dispatched once per issue.
 starts an agent on each triage candidate of the projects that opted in. The agent settles what
 needs no decision and brings the rest to the developer as a `question:`, which the dashboard shows
 under *Waiting on you*. It runs inside the [dispatch pass](#dispatch), after the rituals and the
-quota are read and before the [unblock](#unblock) and the picks, so it takes its slots first.
+quota are read and before the [unblock](#unblock) and the picks, so it takes its slots first, but for what is outside a
+[profile](#profiles) in force ([order and starts](#order-and-starts)).
 The triage pass never starts an implementation: a settled issue is an ordinary pick of a later
 tick.
 
@@ -1059,7 +1091,12 @@ does not, since a triage opens no PR. A dispatch that fails raises the `triage`
 
 Candidates are taken one project at a time, in turn, each project's newest issue first, so a new
 issue is not behind another project's backlog. The project the round starts with moves on from
-tick to tick (`turn` in `ready.json`), so none is always first.
+tick to tick (`turns` in `ready.json`), so none is always first.
+
+With a [profile](#profiles) in force, an issue that an unsettled objective of today's note names comes
+first, then the issues of the profile's projects, then the others. The profile's projects and the others
+each keep a turn of their own. The others' triages wait for the picks inside the profile, so that none takes
+a slot a ready issue inside wants, and go before the picks outside it.
 
 A tick starts at most two triage agents (`MaxTriageStarts`), so that triage does not block it; the
 rest wait for a later tick. Opening a workspace and a start that fails each count as one.

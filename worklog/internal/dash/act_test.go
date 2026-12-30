@@ -691,3 +691,54 @@ func TestRunEditsAndQuits(t *testing.T) {
 	out.wait(t, "! answer api-4 failed: it failed at last")
 	out.wait(t, "not sent, for api-4: edited")
 }
+
+// The profile in force is shown, and p switches it, from the sections and from a record's detail.
+func TestProfileIsSwitched(t *testing.T) {
+	t.Parallel()
+	m, c, vault := acting(t)
+	m.o.Flags = config.Flags{Vault: "/repo"}
+	shows(t, m, "Profile: none, every project alike")
+
+	typed(m, "enter", "p")
+	shows(t, m, "In force: none, every project alike", "> 1 none", "2 off")
+	args := c.ran(t, m, typed(m, "down", "enter"), ended{out: `{"profile": "off"}`})
+	if want := []string{"note", "--vault", "/repo", "profile", `{"set":"off"}`}; !slices.Equal(args, want) {
+		t.Errorf("ran %q, want %q", args, want)
+	}
+	shows(t, m, "profile off: done")
+
+	projects := filepath.Join(vault, "Projects.md")
+	if err := os.WriteFile(projects, []byte("---\nprofile: off\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(m.look()())
+	typed(m, "esc", "home")
+	shows(t, m, "Profile: off, bosun starts nothing new")
+	typed(m, "p")
+	shows(t, m, "> 2 off")
+	typed(m, "esc")
+	c.none(t)
+
+	// x gives up the command of the row first, though the profile's hangs since before.
+	on(t, m, "api-4")
+	typed(m, "p", "up", "enter")
+	typed(m, "a", "2")
+	text(m, "a table")
+	typed(m, "enter")
+	n := len(m.runs)
+	profile, answer := m.runs[n-2], m.runs[n-1]
+	if typed(m, "x"); !answer.left || profile.left {
+		t.Errorf("x left the answer %v, the profile %v", answer.left, profile.left)
+	}
+	if typed(m, "x"); !profile.left {
+		t.Error("x did not leave the profile's next")
+	}
+
+	// With no row to be on, a command that hangs can still be given up.
+	m.view.Sections = nil
+	typed(m, "p", "up", "enter")
+	typed(m, "x")
+	if last := m.runs[len(m.runs)-1]; !last.left {
+		t.Errorf("x left %+v waited for", last)
+	}
+}

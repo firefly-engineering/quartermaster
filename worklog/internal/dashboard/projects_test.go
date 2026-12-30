@@ -131,3 +131,45 @@ func TestBaseFiltersEveryViewOnProjectsFile(t *testing.T) {
 		t.Errorf("no %s in the base's filters %v", want, b.Filters.And)
 	}
 }
+
+// The profile is a property beside the projects': choosing changes it alone, and no profile, `false`
+// included, is ever a project switched off.
+func TestProfileProperty(t *testing.T) {
+	t.Parallel()
+	cur := "---\n# mine\nacme/api: false\nacme/web: true\n---\nnotes\n"
+	if got, err := ChosenProfile([]byte(cur)); err != nil || got != "" {
+		t.Errorf("none chosen: %q, %v", got, err)
+	}
+	for _, name := range []string{"work", "off", "none"} {
+		out, err := SetProfile([]byte(cur), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ChosenProfile(out); err != nil || got != name {
+			t.Errorf("chose %q, %v; want %q", got, err, name)
+		}
+		if inactive, err := InactiveProjects(out); err != nil || !slices.Equal(inactive, []string{"acme/api"}) {
+			t.Errorf("inactive %v, %v", inactive, err)
+		}
+		cur = string(out)
+	}
+	if cur != "---\n# mine\nacme/api: false\nacme/web: true\nprofile: none\n---\nnotes\n" {
+		t.Errorf("file:\n%s", cur)
+	}
+	// As the developer types it, which YAML 1.1 has as a boolean.
+	for text, want := range map[string]string{"off": "off", "false": "false", " work ": "work", "": ""} {
+		src := []byte("---\nprofile: " + text + "\n---\n")
+		if got, err := ChosenProfile(src); err != nil || got != want {
+			t.Errorf("%q reads as %q, %v", text, got, err)
+		}
+		if inactive, err := InactiveProjects(src); err != nil || len(inactive) != 0 {
+			t.Errorf("%q: inactive %v, %v", text, inactive, err)
+		}
+	}
+	if _, err := ChosenProfile([]byte("---\nprofile: [a]\n---\n")); err == nil {
+		t.Error("read a list")
+	}
+	if out, err := SetProfile(nil, "off"); err != nil || !strings.Contains(string(out), "# Projects") {
+		t.Errorf("no file: %q, %v", out, err)
+	}
+}

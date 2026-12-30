@@ -79,20 +79,21 @@ func (m *program) current() (row viewmodel.Row, ok bool) {
 	return row, false
 }
 
-// abandon stops waiting for the command of the record the developer is on, one that hangs say. It
-// is not killed, which could leave half of what it does: how it ends is still shown.
+// abandon stops waiting for the command of the record the developer is on, one that hangs say, or for
+// the profile's when that record has none. It is not killed, which could leave half of what it does: how it ends is still shown.
 func (m *program) abandon() {
 	row, ok := m.current()
-	if !ok {
-		return
-	}
-	for _, r := range m.runs {
-		if r.action.ID == row.ID && !r.ended && !r.left {
-			r.left = true
-			return
+	for _, id := range []string{row.ID, viewmodel.ProfileID} {
+		for _, r := range m.runs {
+			if r.action.ID == id && !r.ended && !r.left {
+				r.left = true
+				return
+			}
 		}
 	}
-	m.said = "nothing of " + row.ID + " is waited for"
+	if ok {
+		m.said = "nothing of " + row.ID + " is waited for"
+	}
 }
 
 // act opens the actions of the row the developer is on; one alone is invoked.
@@ -113,6 +114,16 @@ func (m *program) act() tea.Cmd {
 	}
 	m.dialog = &dialog{kind: menu, row: row}
 	return nil
+}
+
+// chooseProfile asks what bosun is to work on, from the choice in force.
+func (m *program) chooseProfile() {
+	row := m.rowOf(viewmodel.ProfileID)
+	if m.said = m.busy(row.ID); m.said != "" {
+		return
+	}
+	at := slices.Index(m.view.Profile.Choices, m.view.Profile.InForce)
+	m.dialog = &dialog{kind: menu, row: row, chosen: max(at, 0)}
 }
 
 // invoke starts a of row, once it is confirmed or has its text when it needs that.
@@ -232,7 +243,12 @@ func (m *program) finished(r *run) {
 	m.drafts[r.action.ID] = draft{r.summary, r.text} // to send again: the developer wrote it
 }
 
-func (r *run) name() string { return clean(r.action.Label) + " " + r.action.ID }
+func (r *run) name() string {
+	if r.action.Verb == viewmodel.VerbProfile {
+		return "profile " + clean(r.action.Label)
+	}
+	return clean(r.action.Label) + " " + r.action.ID
+}
 
 // notice is what r did, on one line.
 func (r *run) notice() line {
@@ -243,7 +259,7 @@ func (r *run) notice() line {
 		return line{text: r.name() + ": running since " + r.at.Format(time.TimeOnly), row: -1}
 	case r.err != nil:
 		return line{text: "! " + r.name() + " failed: " + lastLine(r.err.Error()), style: alert, row: -1}
-	case r.action.NeedsText(): // what its command prints is for a program
+	case r.action.NeedsText(), r.action.Verb == viewmodel.VerbProfile: // what its command prints is for a program
 		return line{text: r.name() + ": done", row: -1}
 	}
 	return line{text: r.name() + ": " + cmp.Or(clean(r.out), "done"), row: -1}

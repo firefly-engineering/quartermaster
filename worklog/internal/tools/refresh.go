@@ -174,7 +174,7 @@ func (d Deps) router() tracker.Router {
 	return trk
 }
 
-// ritualRunURL is the function that gives a ritual record's ▶ URL (note.RunURL): the vault's
+// ritualRunURL is the function that gives the ▶ URL of a ritual's record, or of a choice of profile (note.RunURL): the vault's
 // Shell commands command run with the record's id. It gives "" when there is no command
 // (shellCommandID) or the config no vault name, so a ritual then has no ▶. It is nil when
 // Obsidian's surface is off: a ritual then keeps the ▶ it has, as every record does.
