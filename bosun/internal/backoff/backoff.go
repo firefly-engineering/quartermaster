@@ -37,6 +37,7 @@ type entry struct {
 	Interval    time.Duration `json:"interval"` // nanoseconds
 	Next        time.Time     `json:"next"`
 	Error       string        `json:"error,omitempty"`
+	Failures    int           `json:"failures,omitempty"`
 }
 
 type file struct {
@@ -119,15 +120,49 @@ func (s *Store) FailWith(key, reason string) {
 		return
 	}
 	iv := 2 * s.base
+	failures := 1
 	if e, ok := s.entries[key]; ok {
 		iv = e.Interval * 2
+		if iv <= 0 {
+			iv = 2 * s.base
+		}
+		failures = max(e.Failures, 1) + 1
 	}
 	iv = min(iv, s.max)
-	s.entries[key] = entry{Interval: iv, Next: s.Now().Add(iv), Error: reason}
+	s.entries[key] = entry{Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: failures}
 }
 
 // Fail is [Store.FailWith] with no recorded error.
 func (s *Store) Fail(key string) { s.FailWith(key, "") }
+
+// FailDistinct records a failure of subject under key, entering backoff once two distinct subjects
+// have failed in a row without Forget. Once in backoff, any further failure (a failed probe)
+// doubles the wait up to the cap, regardless of subject. Active does not shorten the wait.
+func (s *Store) FailDistinct(key, subject, reason string) {
+	if s == nil {
+		return
+	}
+	e, ok := s.entries[key]
+	switch {
+	case !ok:
+		s.entries[key] = entry{Fingerprint: subject, Error: reason, Failures: 1}
+	case e.Next.IsZero():
+		if e.Fingerprint == subject {
+			e.Error = reason
+			s.entries[key] = e
+			return
+		}
+		iv := min(2*s.base, s.max)
+		s.entries[key] = entry{Fingerprint: subject, Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: 2}
+	default:
+		iv := e.Interval * 2
+		if iv <= 0 {
+			iv = 2 * s.base
+		}
+		iv = min(iv, s.max)
+		s.entries[key] = entry{Fingerprint: subject, Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: max(e.Failures, 2) + 1}
+	}
+}
 
 // WaitUntil reports whether key, which failed, is still to be left alone, Active or not, and when
 // it is next due.
@@ -136,7 +171,7 @@ func (s *Store) WaitUntil(key string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	e, ok := s.entries[key]
-	if !ok || !s.Now().Add(s.slack()).Before(e.Next) {
+	if !ok || e.Next.IsZero() || !s.Now().Add(s.slack()).Before(e.Next) {
 		return time.Time{}, false
 	}
 	return e.Next, true
@@ -155,6 +190,24 @@ func (s *Store) Has(key string) bool {
 	}
 	_, ok := s.entries[key]
 	return ok
+}
+
+// Failures reports how many consecutive failures key has recorded, 0 when it has none.
+func (s *Store) Failures(key string) int {
+	if s == nil {
+		return 0
+	}
+	e, ok := s.entries[key]
+	if !ok {
+		return 0
+	}
+	if e.Failures > 0 {
+		return e.Failures
+	}
+	if e.Fingerprint == "" {
+		return 1 // failure entry saved before Failures was recorded
+	}
+	return 0
 }
 
 // Failure reports whether any unresolved entry starting with prefix is kept (waiting or due),

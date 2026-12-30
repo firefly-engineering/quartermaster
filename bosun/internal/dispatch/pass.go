@@ -160,12 +160,14 @@ func (p Pass) raisePickFailures(repos []string) {
 func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	// A project that no longer dispatches drops its pick backoff entries.
 	p.Backoff.Prune(func(k string) bool {
-		repo, ok := strings.CutPrefix(k, pickPrefix)
-		if !ok {
-			return true
+		if rest, ok := strings.CutPrefix(k, pickPrefix); ok {
+			repo, _, _ := strings.Cut(rest, " ")
+			return cfg.Projects[repo].Dispatch != nil
 		}
-		repo, _, _ = strings.Cut(repo, " ")
-		return cfg.Projects[repo].Dispatch != nil
+		if repo, ok := strings.CutPrefix(k, pickProjectPrefix); ok {
+			return cfg.Projects[repo].Dispatch != nil
+		}
+		return true
 	})
 	var repos []string
 	for repo, pr := range cfg.Projects {
@@ -237,7 +239,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	if !held {
 		cs = r.picks(ctx, r.unheld(repos), left)
 	}
-	n := slices.IndexFunc(cs, func(c candidate) bool { return c.retried || !c.objective && !c.inProfile })
+	n := slices.IndexFunc(cs, func(c candidate) bool { return !c.objective && (c.demoted || !c.inProfile) })
 	if n < 0 {
 		n = len(cs)
 	}
@@ -324,11 +326,22 @@ func (r *run) picks(ctx context.Context, repos []string, left slots) []candidate
 // project and ref.
 const pickPrefix = "pick "
 
+// pickProjectPrefix starts the key of a project's pick backoff state, entered after consecutive
+// failures on distinct issues of that project.
+const pickProjectPrefix = "pick-project "
+
+// pickDemoteFailures is how many consecutive implement pick failures demote a due retry below
+// untried and first-retry work.
+const pickDemoteFailures = 2
+
 // pickRepoPrefix is the backoff key prefix shared by every implement pick of project repo.
 func pickRepoPrefix(repo string) string { return pickPrefix + repo + " " }
 
 // pickKey names issue ref of project repo in the backoff state.
 func pickKey(repo string, ref tracker.Ref) string { return pickRepoPrefix(repo) + ref.String() }
+
+// pickProjectKey names project repo's project-level pick backoff entry.
+func pickProjectKey(repo string) string { return pickProjectPrefix + repo }
 
 const skipDispatchFailed = "its dispatch failed"
 
@@ -348,14 +361,55 @@ func (r *run) skipBackedOff(repo string, ref tracker.Ref) bool {
 	return true
 }
 
+// waitsOnProjectBackoff says once a pass that project repo's picks are backed off until next.
+func (r *run) waitsOnProjectBackoff(repo string, next time.Time) {
+	r.reach(repo, freshWanted)
+	if r.saidProjectBackoff[repo] {
+		return
+	}
+	if r.saidProjectBackoff == nil {
+		r.saidProjectBackoff = map[string]bool{}
+	}
+	r.saidProjectBackoff[repo] = true
+	if err := r.say(fmt.Sprintf("dispatch: %s: picks backed off until %s", repo, next.UTC().Format(time.RFC3339))); err != nil {
+		r.report(err)
+	}
+}
+
+// keepFailedSkips keeps the stale-skip clock running for each issue of c that already has an
+// unresolved pick failure in backoff, when pick leaves c untried this pass.
+func (r *run) keepFailedSkips(c candidate) {
+	if c.kind != implement {
+		return
+	}
+	for _, is := range c.starts() {
+		if r.Backoff.Has(pickKey(c.repo, is.Ref)) {
+			r.skipped(is.Ref, c.repo, skipDispatchFailed)
+		}
+	}
+}
+
 // pick is step 3: it starts the first of cs that the slots left admit, and takes theirs. One that
 // finds a cap full is passed over, not the end of the walk: a later one may belong to a project with
 // room. So is one whose environment is full, or not prepared for the project, or whose machines are
 // all busy, whose slot goes to the next. A pick that fails here keeps its slot for the pass and
-// backs off for later ticks.
+// backs off for later ticks; two consecutive failures on distinct issues of a project back off the
+// project's picks as well, probing one per wait.
 func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 	for _, c := range cs {
-		if c.kind == implement && (r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)]) || !left.take(c) {
+		if c.kind == implement {
+			if next, ok := r.Backoff.WaitUntil(pickProjectKey(c.repo)); ok {
+				r.waitsOnProjectBackoff(c.repo, next)
+				r.keepFailedSkips(c)
+				continue
+			}
+			if r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)] {
+				r.keepFailedSkips(c)
+				continue
+			}
+		}
+		if !left.take(c) {
+			r.keepFailedSkips(c)
 			continue
 		}
 		err := c.run(ctx)
@@ -388,6 +442,7 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 				r.Backoff.FailWith(pickKey(c.repo, is.Ref), err.Error())
 				r.skipped(is.Ref, c.repo, skipDispatchFailed)
 			}
+			r.Backoff.FailDistinct(pickProjectKey(c.repo), c.issue.Ref.String(), err.Error())
 		}
 	}
 }
@@ -647,9 +702,11 @@ type run struct {
 	busy, saidBusy map[string]bool
 	// saidPreflight holds the failing harnesses whose hold the report has said, by worklog.PreflightKey.
 	saidPreflight map[string]bool
-	failed        map[string]error       // the first non-pick failure of each project, which the error event names
-	pickFailed    map[string]string      // the first pick failure of each project this pass, for when Backoff is nil
-	triaged       map[string]triageState // what the pass found of each project's triage dispatch
+	// saidProjectBackoff holds the projects whose project-level pick backoff line was printed this pass.
+	saidProjectBackoff map[string]bool
+	failed             map[string]error       // the first non-pick failure of each project, which the error event names
+	pickFailed         map[string]string      // the first pick failure of each project this pass, for when Backoff is nil
+	triaged            map[string]triageState // what the pass found of each project's triage dispatch
 	// unlisted holds the projects whose issues the pass could not list: it cannot tell their
 	// triage is clear.
 	unlisted map[string]bool
@@ -911,6 +968,9 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		r.Backoff.Prune(func(k string) bool {
 			return !strings.HasPrefix(k, prefix) || keepPick[k]
 		})
+		if _, ok := r.Backoff.Failure(prefix); !ok {
+			r.Backoff.Forget(pickProjectKey(repo))
+		}
 	}
 	return cs
 }
@@ -1179,7 +1239,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	}
 	c := m.candidate
 	c.tier = own
-	c.retried = r.Backoff.Has(pickKey(m.repo, m.issue.Ref))
+	c.demoted = r.Backoff.Failures(pickKey(m.repo, m.issue.Ref)) >= pickDemoteFailures
 	c.run = func(ctx context.Context) error {
 		id, err := r.ensureRecord(ctx, m)
 		if err != nil {
@@ -1203,6 +1263,7 @@ func (r *run) implement(m member) (candidate, bool) {
 		r.changed()
 		r.reach(m.repo, freshStarts)
 		r.Backoff.Forget(pickKey(m.repo, m.issue.Ref))
+		r.Backoff.Forget(pickProjectKey(m.repo))
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, m.repo))
 	}
 	return c, true

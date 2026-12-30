@@ -333,7 +333,8 @@ func TestPickWaitsDoNotBackOff(t *testing.T) {
 
 // TestFailedBatchBacksOffItsIssues: a failed batch backs off every issue it would have started,
 // frees the slot on the following tick, keeps the project's error event open, still backs off a
-// remaining member if the other leaves, and forgets every member once the batch succeeds.
+// remaining member if the other leaves, and retries members solo once due (dropping the unstarted
+// batch record and isolating a bad member without needing no-batch).
 func TestFailedBatchBacksOffItsIssues(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
@@ -390,16 +391,106 @@ func TestFailedBatchBacksOffItsIssues(t *testing.T) {
 		t.Fatalf("t=5m solo #2 dispatched %q, want backed off", got)
 	}
 
-	// Tick at 10m: backoff over, batch succeeds -> both #1 and #2 are forgotten and error closes.
+	// Tick at 10m with max=2: backoff over, #1 and #2 retry solo -> both succeed and error closes.
 	en.failDisp = nil
-	if got, err := tick(10); err != nil || !slices.Equal(got, []string{"dispatch bosun-batch-a-1 fresh"}) {
-		t.Fatalf("t=10m: dispatched %q, err %v; want batch dispatched", got, err)
+	cfg.Dispatch.Max = 2
+	cfg.Projects["o/a"].Dispatch.Max = 2
+	if got, err := tick(10); err != nil || !slices.Equal(got, []string{"dispatch a-1 fresh", "dispatch a-2 fresh"}) {
+		t.Fatalf("t=10m: dispatched %q, err %v; want a-1 and a-2 retried solo", got, err)
 	}
 	if store.Has(pickKey("o/a", ready("o/a", 1).Ref)) || store.Has(pickKey("o/a", ready("o/a", 2).Ref)) {
-		t.Error("batch members still in backoff after successful dispatch")
+		t.Error("batch members still in backoff after successful solo dispatch")
 	}
 	if slices.ContainsFunc(en.day.Items, func(it worklog.Item) bool { return it.ID == "bosun-error-o-a" }) {
 		t.Errorf("t=10m: bosun-error-o-a stayed open: %+v", en.day.Items)
+	}
+}
+
+// TestFailedBatchRetriesSoloIsolatesBadMember: when one member of a failed batch has a bad label
+// (e.g. needs:gpu), retrying solo isolates it so healthy siblings succeed, newly-arrived untried
+// siblings are not pulled into the failed batch, and a dependent member drops its pick entry once
+// waiting on its blocker.
+func TestFailedBatchRetriesSoloIsolatesBadMember(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
+	store := openBackoff(t, time.Hour, &now)
+
+	gh := trackertest.New(t)
+	gh.Add(under(ready("o/a", 1), "o/a", 90)) // bad member
+	gh.Add(under(ready("o/a", 2), "o/a", 90)) // healthy sibling
+	en := &eventNotes{notes: &notes{
+		failDisp: map[string]error{
+			"bosun-batch-a-1": errors.New("no machine has gpu"),
+			"a-1":             errors.New("no machine has gpu"),
+		},
+		closed: map[string]worklog.Item{},
+	}}
+	cfg := ghCfg(4, "o/a")
+
+	// Tick 0: batch of #1 and #2 fails.
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: store}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("t=0m: want batch failure")
+	}
+
+	// Tick at 10m: untried siblings #3 and #4 arrive under the same epic #90.
+	// #1 and #2 retry solo (#1 fails alone, #2 succeeds); #3 and #4 batch cleanly together without #1.
+	now = start.Add(10 * time.Minute)
+	gh.Add(under(ready("o/a", 3), "o/a", 90))
+	gh.Add(under(ready("o/a", 4), "o/a", 90))
+	en.log = nil
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: store}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("t=10m: want solo #1 failure")
+	}
+	got := dispatched(en.notes)
+	if !slices.Equal(got, []string{"dispatch a-2 fresh", "dispatch bosun-batch-a-3 fresh"}) {
+		t.Fatalf("t=10m: dispatched %q, want a-2 solo and batch of #3+#4", got)
+	}
+	if !store.Waiting(pickKey("o/a", ready("o/a", 1).Ref)) {
+		t.Fatal("bad member #1 must remain backed off")
+	}
+	if store.Has(pickKey("o/a", ready("o/a", 2).Ref)) || store.Has(pickKey("o/a", ready("o/a", 3).Ref)) || store.Has(pickKey("o/a", ready("o/a", 4).Ref)) {
+		t.Fatal("healthy and untried siblings must not stay in backoff")
+	}
+
+	// Dependent member case: batch of #5 -> #6 fails transiently, then #5 succeeds solo while #6
+	// waits on #5; #6 drops its pick entry so the project's error event closes cleanly.
+	now = start
+	bo2 := openBackoff(t, time.Hour, &now)
+	ghDep := trackertest.New(t)
+	ghDep.Add(ready("o/d", 5))
+	ghDep.Add(blockedBy(ready("o/d", 6), blocker("o/d", 5, tracker.Open)))
+	enDep := &eventNotes{notes: &notes{
+		failDisp: map[string]error{"bosun-batch-d-5": errors.New("rex down")},
+		closed:   map[string]worklog.Item{},
+	}}
+	cfgDep := ghCfg(2, "o/d")
+	rec := events.New(nil)
+	if err := (Pass{Notes: enDep, GitHub: ghDep, Out: &strings.Builder{}, Events: rec, Backoff: bo2}).Run(t.Context(), cfgDep); err == nil {
+		t.Fatal("dep t=0m: want batch failure")
+	}
+	if err := rec.Flush(t.Context(), enDep); err != nil {
+		t.Fatal(err)
+	}
+	// At 10m rex is back: #5 succeeds solo, #6 waits on #5 and forgets its pick entry -> error closes.
+	now = start.Add(10 * time.Minute)
+	enDep.failDisp = nil
+	enDep.log = nil
+	rec = events.New(nil)
+	if err := (Pass{Notes: enDep, GitHub: ghDep, Out: &strings.Builder{}, Events: rec, Backoff: bo2}).Run(t.Context(), cfgDep); err != nil {
+		t.Fatalf("dep t=10m: unexpected error: %v", err)
+	}
+	if err := rec.Flush(t.Context(), enDep); err != nil {
+		t.Fatal(err)
+	}
+	if got := dispatched(enDep.notes); !slices.Equal(got, []string{"dispatch d-5 fresh"}) {
+		t.Fatalf("dep t=10m: dispatched %q, want d-5 solo", got)
+	}
+	if _, ok := bo2.Failure(pickRepoPrefix("o/d")); ok {
+		t.Fatal("dep t=10m: #6 pick entry stayed in backoff while waiting on #5")
+	}
+	if slices.ContainsFunc(enDep.day.Items, func(it worklog.Item) bool { return strings.HasPrefix(it.ID, "bosun-error-") }) {
+		t.Fatalf("dep t=10m: error event stayed open after #5 succeeded: %+v", enDep.day.Items)
 	}
 }
 
@@ -459,28 +550,191 @@ func TestFailedPickStaleClockSurvivesBackoff(t *testing.T) {
 	}
 }
 
-// TestFailedPickTakesItsSlotInPassWithBackoff: within the pass where dispatches fail, each failure
-// still takes its slot even with backoff enabled, and the next tick moves on to the remaining issues.
-func TestFailedPickTakesItsSlotInPassWithBackoff(t *testing.T) {
+// TestFailedPickStaleClockSurvivesDueRetryLeftUntried: when a due retry's wait ends on a tick where
+// untried work takes the free slot (so pick leaves the due retry untried while its project was
+// looked at), its stale-skip clock keeps running and an open stale event stays open without reset.
+func TestFailedPickStaleClockSurvivesDueRetryLeftUntried(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
+	bo := openBackoff(t, 2*time.Hour, &now)
+	stalePath := t.TempDir() + "/" + stale.File
+
+	gh := trackertest.New(t)
+	gh.Add(ready("o/r", 1))
+	en := &eventNotes{notes: &notes{
+		failDisp: map[string]error{"r-1": errors.New("no machine has gpu")},
+		closed:   map[string]worklog.Item{},
+	}}
+	cfg := ghCfg(1, "o/r", "o/b")
+
+	tick := func(min int) {
+		t.Helper()
+		now = start.Add(time.Duration(min) * time.Minute)
+		st, err := stale.Open(stalePath, 30*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		rec := events.New(nil)
+		_ = (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Events: rec, Backoff: bo, Stale: st}).Run(t.Context(), cfg)
+		if err := rec.Flush(t.Context(), en); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Fails at 0m (10m wait) and 10m (2nd failure -> demoted, 20m wait until 30m).
+	tick(0)
+	tick(5)
+	tick(10)
+	tick(25)
+	// At 35m: o/r#1 is DUE (wait ended at 30m) and demoted, and untried o/b#1 takes the only slot.
+	// o/r was looked at, yet o/r#1's stale clock must keep running and raise the event since 09:00 UTC.
+	gh.Add(ready("o/b", 1))
+	tick(35)
+	var staleItem worklog.Item
+	for _, it := range en.day.Items {
+		if it.ID == staleID {
+			staleItem = it
+		}
+	}
+	if staleItem.ID == "" || !strings.Contains(staleItem.Title, "since 2026-12-24 09:00 UTC: its dispatch failed") {
+		t.Fatalf("at 35m (due retry left untried): want %s since 09:00 UTC, got %+v", staleID, en.day.Items)
+	}
+	// Mark o/b#1 IN_REVIEW and add o/b#2; at 40m o/b#2 takes the slot and o/r#1 stays due and untried:
+	// the open stale event must remain open under the same id.
+	en.day.Items = append(en.day.Items, worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-1", State: vocab.InReview, Ref: "o/b#1"})
+	gh.Add(ready("o/b", 2))
+	tick(40)
+	var ids []string
+	for _, it := range en.day.Items {
+		if strings.HasPrefix(it.ID, "bosun-stale-") {
+			ids = append(ids, it.ID)
+		}
+	}
+	if !slices.Equal(ids, []string{staleID}) {
+		t.Fatalf("at 40m: open stale ids = %v, want [%s]", ids, staleID)
+	}
+}
+
+// TestProjectPickBackoffProbesOnePerWait: two consecutive pick failures on distinct issues of a
+// project back off the project's remaining picks (taking no slots and creating no TODO records),
+// probing one pick per wait until a dispatch succeeds; a single failing issue repeating alone does
+// not trigger project backoff.
+func TestProjectPickBackoffProbesOnePerWait(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
 	bo := openBackoff(t, time.Hour, &now)
+
 	gh := trackertest.New(t)
 	fails := map[string]error{}
 	for i := 1; i <= 5; i++ {
-		gh.Add(ready("o/r", i))
-		fails[recordID("o/r#"+string(rune('0'+i)))] = errors.New("boom")
+		gh.Add(ready("o/a", i))
+		fails[recordID("o/a#"+string(rune('0'+i)))] = errors.New("identity unsandboxed")
 	}
+	gh.Add(ready("o/b", 1))
+	gh.Add(ready("o/b", 2))
 	n := &notes{failDisp: fails}
-	cfg := ghCfg(2, "o/r")
-	err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo}).Run(t.Context(), cfg)
-	if err == nil || strings.Count(err.Error(), "boom") != 2 {
-		t.Fatalf("tick 0: err = %v, want 2 failures", err)
+	cfg := ghCfg(4, "o/a", "o/b")
+	cfg.Projects["o/a"].Dispatch.Weight = 10
+
+	// Tick 0: o/a#1 and o/a#2 fail (2 distinct issues -> o/a enters project backoff for 10m),
+	// skipping o/a#3..#5 in the same pass so o/b#1 and o/b#2 take the remaining 2 slots immediately!
+	var out strings.Builder
+	err := (Pass{Notes: n, GitHub: gh, Out: &out, Backoff: bo}).Run(t.Context(), cfg)
+	if err == nil || strings.Count(err.Error(), "identity unsandboxed") != 2 {
+		t.Fatalf("t=0m: err = %v, want 2 o/a failures", err)
 	}
-	now = now.Add(5 * time.Minute)
-	err = (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo}).Run(t.Context(), cfg)
-	if err == nil || strings.Count(err.Error(), "boom") != 2 || !strings.Contains(err.Error(), "o/r#3") || !strings.Contains(err.Error(), "o/r#4") {
-		t.Fatalf("tick 1: err = %v, want #3 and #4 tried while #1 and #2 are backed off", err)
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch b-1 fresh", "dispatch b-2 fresh"}) {
+		t.Fatalf("t=0m: dispatched %q, want b-1 and b-2 taking remaining slots", got)
+	}
+	if !strings.Contains(out.String(), "dispatch: o/a: picks backed off until 2026-12-24T09:10:00Z\n") {
+		t.Fatalf("t=0m: out %q, want project backed-off line", out.String())
+	}
+	// Only a-1 and a-2 had TODO records created (not a-3..a-5).
+	for _, id := range []string{"a-3", "a-4", "a-5"} {
+		if strings.Contains(strings.Join(n.log, "\n"), "upsert "+id) {
+			t.Fatalf("t=0m: wrote TODO record for %s despite project backoff: %q", id, n.log)
+		}
+	}
+
+	// Mark b-1 and b-2 IN_REVIEW so slots are free.
+	n.day.Items = append(n.day.Items,
+		worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-1", State: vocab.InReview, Ref: "o/b#1"},
+		worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-2", State: vocab.InReview, Ref: "o/b#2"},
+	)
+
+	// Tick 1 (5m): o/a is still in project backoff -> 0 failures, 0 TODO records for a-3..a-5.
+	now = start.Add(5 * time.Minute)
+	n.log = nil
+	out.Reset()
+	if err := (Pass{Notes: n, GitHub: gh, Out: &out, Backoff: bo}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("t=5m: unexpected error %v", err)
+	}
+	if len(n.log) != 0 {
+		t.Fatalf("t=5m: expected no upserts/dispatches while project backed off, got %q", n.log)
+	}
+	if strings.Count(out.String(), "dispatch: o/a: picks backed off until 2026-12-24T09:10:00Z\n") != 1 {
+		t.Fatalf("t=5m: out %q, want project backed-off line once", out.String())
+	}
+
+	// Tick 2 (10m): project backoff due -> probes ONLY ONE issue (o/a#1), fails -> wait doubles to 20m (until 30m).
+	now = start.Add(10 * time.Minute)
+	n.log = nil
+	out.Reset()
+	err = (Pass{Notes: n, GitHub: gh, Out: &out, Backoff: bo}).Run(t.Context(), cfg)
+	if err == nil || strings.Count(err.Error(), "identity unsandboxed") != 1 {
+		t.Fatalf("t=10m: err = %v, want 1 probe failure", err)
+	}
+	if !strings.Contains(out.String(), "dispatch: o/a: picks backed off until 2026-12-24T09:30:00Z\n") {
+		t.Fatalf("t=10m: out %q, want doubled project backoff until 09:30:00Z", out.String())
+	}
+
+	// Tick 6 (30m): fault fixed -> probe succeeds (a-2, first retry, ahead of demoted a-1) -> project
+	// backoff cleared immediately and remaining slots up to o/a's project cap (3) start in the same pass!
+	now = start.Add(30 * time.Minute)
+	n.failDisp = nil
+	n.log = nil
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("t=30m: unexpected error %v", err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch a-2 fresh", "dispatch a-3 fresh", "dispatch a-4 fresh"}) {
+		t.Fatalf("t=30m: dispatched %q, want 3 issues (project cap) started once probe succeeds", got)
+	}
+	if bo.Has(pickProjectKey("o/a")) {
+		t.Fatal("t=30m: pick-project was not forgotten on probe success")
+	}
+
+	// Single bad issue failing repeatedly alone does NOT trigger project backoff, so a new healthy
+	// issue starts on the next tick.
+	now = start
+	boSingle := openBackoff(t, time.Hour, &now)
+	ghSingle := trackertest.New(t)
+	ghSingle.Add(ready("o/s", 1))
+	ns := &notes{failDisp: map[string]error{"s-1": errors.New("needs gpu")}}
+	cfgS := ghCfg(2, "o/s")
+	if err := (Pass{Notes: ns, GitHub: ghSingle, Out: &strings.Builder{}, Backoff: boSingle}).Run(t.Context(), cfgS); err == nil {
+		t.Fatal("single t=0m: want failure")
+	}
+	now = start.Add(10 * time.Minute)
+	if err := (Pass{Notes: ns, GitHub: ghSingle, Out: &strings.Builder{}, Backoff: boSingle}).Run(t.Context(), cfgS); err == nil {
+		t.Fatal("single t=10m: want 2nd failure")
+	}
+	if boSingle.Waiting(pickProjectKey("o/s")) {
+		t.Fatal("single bad issue repeating must not put project in backoff")
+	}
+	now = start.Add(15 * time.Minute)
+	ghSingle.Add(ready("o/s", 2))
+	ns.log = nil
+	if err := (Pass{Notes: ns, GitHub: ghSingle, Out: &strings.Builder{}, Backoff: boSingle}).Run(t.Context(), cfgS); err != nil {
+		t.Fatalf("single t=15m: unexpected error %v", err)
+	}
+	if got := dispatched(ns); !slices.Equal(got, []string{"dispatch s-2 fresh"}) {
+		t.Fatalf("single t=15m: dispatched %q, want s-2 started immediately", got)
 	}
 }
 
@@ -597,9 +851,10 @@ func TestPrunesPickBackoffWhenNoLongerReadyOrClaimed(t *testing.T) {
 	}
 }
 
-// TestDueRetryRanksAfterUntriedIssues: a due retry (single issue or batch) ranks behind untried
-// candidates even when the retried project is an objective, in the profile, or higher weight,
-// bounding starvation for project-wide refusals (and even when backoff max equals the tick).
+// TestDueRetryRanksAfterUntriedIssues: a first retry (after one passing failure) keeps its rank,
+// while a due retry that has failed repeatedly (2+ times) is demoted behind untried non-objective
+// candidates (even when higher weight, in profile, or with backoff max == tick); unsettled
+// objectives keep their place above non-objectives even after repeated failures.
 func TestDueRetryRanksAfterUntriedIssues(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
@@ -613,54 +868,94 @@ func TestDueRetryRanksAfterUntriedIssues(t *testing.T) {
 	cfg.Projects["o/a"].Dispatch.Weight = 10
 	profile := worklog.Profile{Name: "focus", Projects: []string{"o/a"}}
 	n := &notes{
-		day:      worklog.Day{Objectives: []worklog.Objective{{Text: "ship o/a#1", State: vocab.Todo}}},
 		failDisp: map[string]error{"a-1": errors.New("identity unsandboxed")},
 	}
 
-	// Tick 0: o/a#1 fails and enters backoff (10m).
+	// Tick 0: o/a#1 fails once (10m wait).
 	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err == nil {
-		t.Fatal("t=0m: want failure for o/a#1")
+		t.Fatal("t=0m: want 1st failure for o/a#1")
 	}
 
-	// Tick at 10m: o/a#1 is due again, yet untried o/b#1 (lower weight, outside profile, not an
-	// objective) takes the single slot instead of o/a#1 starving it.
+	// Tick at 10m: o/a#1's FIRST retry keeps its profile/weight rank ahead of untried o/b#1
+	// (so one passing fault does not send an urgent or in-profile issue to the back of the queue).
 	now = start.Add(10 * time.Minute)
 	n.log = nil
-	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err != nil {
-		t.Fatalf("t=10m: unexpected error: %v", err)
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("t=10m: want 2nd failure for o/a#1 on its first retry")
 	}
-	if got := dispatched(n); !slices.Equal(got, []string{"dispatch b-1 fresh"}) {
-		t.Fatalf("t=10m: dispatched %q, want untried b-1 before due retry a-1", got)
+	if got := dispatched(n); len(got) != 0 {
+		t.Fatalf("t=10m: dispatched %q, want a-1 tried first and failing", got)
 	}
 
-	// Once o/b#1 is in review (no untried work left), o/a#1 is retried on the next tick.
+	// Tick at 30m: o/a#1 is due again after 2 failures (now demoted), so untried o/b#1 (lower
+	// weight, outside profile) takes the single slot instead of o/a#1 starving it.
+	now = start.Add(30 * time.Minute)
+	n.log = nil
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("t=30m: unexpected error: %v", err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch b-1 fresh"}) {
+		t.Fatalf("t=30m: dispatched %q, want untried b-1 before demoted retry a-1", got)
+	}
+
+	// Once o/b#1 is in review (no untried work left), demoted o/a#1 is retried.
 	n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-1", State: vocab.InReview, Ref: "o/b#1"})
 	n.failDisp = nil
 	n.log = nil
 	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err != nil {
-		t.Fatalf("t=10m retry: unexpected error: %v", err)
+		t.Fatalf("t=30m retry: unexpected error: %v", err)
 	}
 	if got := dispatched(n); !slices.Equal(got, []string{"dispatch a-1 fresh"}) {
-		t.Fatalf("t=10m retry: dispatched %q, want a-1 retried once no untried work remains", got)
+		t.Fatalf("t=30m retry: dispatched %q, want a-1 retried once no untried work remains", got)
 	}
 
-	// Batch retry also ranks after untried issues, even with backoff max == tick.
+	// Unsettled objective keeps its place above non-objectives even after 2+ failures (backoff
+	// frees the slot on non-due ticks).
+	now = start
+	boObj := openBackoff(t, time.Hour, &now)
+	nObj := &notes{
+		day:      worklog.Day{Objectives: []worklog.Objective{{Text: "ship o/a#1", State: vocab.Todo}}},
+		failDisp: map[string]error{"a-1": errors.New("temporary")},
+	}
+	if err := (Pass{Notes: nObj, GitHub: gh, Out: &strings.Builder{}, Backoff: boObj}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("obj t=0m: want 1st failure")
+	}
+	now = start.Add(10 * time.Minute)
+	if err := (Pass{Notes: nObj, GitHub: gh, Out: &strings.Builder{}, Backoff: boObj}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("obj t=10m: want 2nd failure")
+	}
+	// At 30m: o/a#1 has 2 failures and is due; being an objective, it still goes before untried o/b#1.
+	now = start.Add(30 * time.Minute)
+	nObj.failDisp = nil
+	nObj.log = nil
+	if err := (Pass{Notes: nObj, GitHub: gh, Out: &strings.Builder{}, Backoff: boObj}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("obj t=30m: unexpected error: %v", err)
+	}
+	if got := dispatched(nObj); !slices.Equal(got, []string{"dispatch a-1 fresh"}) {
+		t.Fatalf("obj t=30m: dispatched %q, want objective a-1 ahead of non-objective b-1", got)
+	}
+
+	// Even with backoff max == tick, a non-objective issue demotes after 2 failures so untried work goes first.
+	now = start
 	noBackoff := openBackoff(t, 5*time.Minute, &now)
-	ghBatch := trackertest.New(t)
-	ghBatch.Add(under(ready("o/a", 1), "o/a", 90))
-	ghBatch.Add(under(ready("o/a", 2), "o/a", 90))
-	ghBatch.Add(ready("o/b", 2))
-	nb := &notes{failDisp: map[string]error{"bosun-batch-a-1": errors.New("identity unsandboxed")}}
-	if err := (Pass{Notes: nb, GitHub: ghBatch, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err == nil {
-		t.Fatal("batch t=0: want failure")
+	ghNo := trackertest.New(t)
+	ghNo.Add(ready("o/a", 1))
+	ghNo.Add(ready("o/b", 2))
+	nn := &notes{failDisp: map[string]error{"a-1": errors.New("identity unsandboxed")}}
+	if err := (Pass{Notes: nn, GitHub: ghNo, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("max==tick t=0: want 1st failure")
 	}
 	now = now.Add(5 * time.Minute)
-	nb.log = nil
-	if err := (Pass{Notes: nb, GitHub: ghBatch, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err != nil {
-		t.Fatalf("batch t=5m: unexpected error: %v", err)
+	if err := (Pass{Notes: nn, GitHub: ghNo, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("max==tick t=5m: want 2nd failure")
 	}
-	if got := dispatched(nb); !slices.Equal(got, []string{"dispatch b-2 fresh"}) {
-		t.Fatalf("batch t=5m: dispatched %q, want untried b-2 before due batch retry", got)
+	now = now.Add(5 * time.Minute)
+	nn.log = nil
+	if err := (Pass{Notes: nn, GitHub: ghNo, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("max==tick t=10m: unexpected error: %v", err)
+	}
+	if got := dispatched(nn); !slices.Equal(got, []string{"dispatch b-2 fresh"}) {
+		t.Fatalf("max==tick t=10m: dispatched %q, want untried b-2 before demoted a-1", got)
 	}
 }
 
@@ -741,13 +1036,13 @@ func TestPrunesPickBackoffForRemovedOrSwitchedOffProjects(t *testing.T) {
 		t.Fatal("t=0m: want failures")
 	}
 
-	// Switch o/a off (only o/b stays in cfg): o/a's pick key is pruned; o/b's and merge's stay.
+	// Switch o/a off (only o/b stays in cfg): o/a's pick and pick-project keys are pruned; o/b's and merge's stay.
 	now = start.Add(5 * time.Minute)
 	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Off: []string{"o/a"}}).Run(t.Context(), ghCfg(2, "o/b")); err != nil {
 		t.Fatalf("t=5m: unexpected error: %v", err)
 	}
-	if bo.Has(pickKey("o/a", ready("o/a", 1).Ref)) {
-		t.Fatal("o/a pick entry was not pruned when switched off")
+	if bo.Has(pickKey("o/a", ready("o/a", 1).Ref)) || bo.Has(pickProjectKey("o/a")) {
+		t.Fatal("o/a pick entries were not pruned when switched off")
 	}
 	if !bo.Has(pickKey("o/b", ready("o/b", 1).Ref)) {
 		t.Fatal("active project o/b pick entry was pruned")

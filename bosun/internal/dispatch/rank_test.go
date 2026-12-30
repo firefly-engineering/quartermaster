@@ -87,22 +87,25 @@ func TestRankStableOnTies(t *testing.T) {
 	}
 }
 
-// TestRankRetriedAfterUntried: due retries rank after all untried candidates, even when the retry
-// is an objective, in the profile, or higher priority/weight, while still ranking among themselves.
-func TestRankRetriedAfterUntried(t *testing.T) {
+// TestRankDemotedAfterUntried: objectives always rank before non-objectives (even when demoted,
+// with untried objectives ahead of demoted ones), while demoted non-objectives rank after all
+// untried and first-retry non-objective candidates, still ranking among themselves.
+func TestRankDemotedAfterUntried(t *testing.T) {
 	t.Parallel()
 	cs := []candidate{
-		{repo: "o/a", retried: true, objective: true, inProfile: true, weight: 10, issue: lin("ENG", 1, 1)},
-		{repo: "o/a", retried: true, weight: 5, issue: gh("o/a", 2, 0)},
+		{repo: "o/a", demoted: true, inProfile: true, weight: 10, issue: lin("ENG", 1, 1)},
+		{repo: "o/a", demoted: true, weight: 5, issue: gh("o/a", 2, 0)},
 		{repo: "o/z", weight: -1, issue: gh("o/z", 9, 0)},
 		{repo: "o/b", inProfile: true, issue: gh("o/b", 3, 0)},
+		{repo: "o/c", demoted: true, objective: true, issue: gh("o/c", 4, 0)},
+		{repo: "o/d", objective: true, issue: gh("o/d", 5, 0)},
 	}
 	rank(cs)
 	var got []string
 	for _, c := range cs {
 		got = append(got, c.issue.Ref.String())
 	}
-	want := []string{"o/b#3", "o/z#9", "acme/ENG-1", "o/a#2"}
+	want := []string{"o/d#5", "o/c#4", "o/b#3", "o/z#9", "acme/ENG-1", "o/a#2"}
 	if !slices.Equal(got, want) {
 		t.Errorf("order\n got %v\nwant %v", got, want)
 	}

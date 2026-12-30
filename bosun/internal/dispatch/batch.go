@@ -41,7 +41,7 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 			key:     refKey(m.issue.Ref),
 			parent:  refKey(m.issue.Parent),
 			running: m.running,
-			solo:    noBatch || hasLabel(m.issue.Labels, soloLabel),
+			solo:    noBatch || hasLabel(m.issue.Labels, soloLabel) || (!m.running && r.Backoff.Has(pickKey(repo, m.issue.Ref))),
 		}
 		var open []tracker.Ref
 		if !m.running {
@@ -68,6 +68,9 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 	}
 	for i, m := range kept {
 		if blocker, ok := waits[i]; ok {
+			if !m.running {
+				r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+			}
 			j := slices.IndexFunc(on[i], func(b tracker.Ref) bool { return refKey(b) == blocker })
 			r.sayWaits(m.issue, on[i][j])
 		} else {
@@ -116,7 +119,6 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 	}
 	c := best
 	c.tier = tier
-	c.retried = slices.ContainsFunc(ms, func(m member) bool { return r.Backoff.Has(pickKey(repo, m.issue.Ref)) })
 	for _, m := range ms {
 		c.members = append(c.members, m.issue)
 	}
@@ -159,6 +161,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		for _, m := range ms {
 			r.Backoff.Forget(pickKey(repo, m.issue.Ref))
 		}
+		r.Backoff.Forget(pickProjectKey(repo))
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", what, b.ID, repo))
 	}
 	return c, true
