@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -123,6 +124,59 @@ func TestSessionPromptOfJiraTickets(t *testing.T) {
 			}
 			if w := f.rex.Writes(); strings.Contains(w, "Profile it first.") != c.want || !strings.Contains(w, "do the work") {
 				t.Errorf("the ticket's text wanted: %v\n%s", c.want, w)
+			}
+		})
+	}
+}
+
+// A ticket's work goes to no other project's session, wherever its prompt block says: not the ticket's own,
+// a batch's with one among its members, nor a triage, whose agent reads the ticket itself.
+func TestSessionKeepsAJiraTicketInItsProject(t *testing.T) {
+	t.Parallel()
+	const member = "kind: issue\ntitle: m\nrepo: o/r\nref: jira:acme/ENG-7\n"
+	for name, c := range map[string]struct {
+		id, fm, to string
+		member     string // the state of the batch's member; "" for none
+		refused    bool
+	}{
+		"ticket":                      {"jira-acme-eng-7", "state: TODO\n" + member, "o/other", "", true},
+		"ticket, a bare label":        {"jira-acme-eng-7", "state: TODO\n" + member, "elsewhere", "", true},
+		"ticket, its own project":     {"jira-acme-eng-7", "state: TODO\n" + member, "o/r", "", false},
+		"triage":                      {"jira-acme-eng-7", "state: TODO\nkind: triage\ntitle: t\nrepo: o/r\nref: jira:acme/ENG-7\n", "o/other", "", true},
+		"batch":                       {"b7", "state: TODO\nkind: batch\ntitle: b\nrepo: o/r\n", "o/other", "TODO", true},
+		"batch with no ticket at all": {"b7", "state: TODO\nkind: batch\ntitle: b\nrepo: o/r\n", "o/other", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := jiraFixture(t, trackertest.JiraTicket{Key: "ENG-7", Title: "T", Body: "Profile it first."})
+			repos := f.d.Config.Projects.Repos
+			repos["o/other"] = config.Project{Path: repos["o/r"].Path, Workspace: "elsewhere"}
+			f.rex.Edit(func(st *rextest.State) { st.Workspace("wE", "elsewhere") })
+			files := map[string]string{c.id: "---\n" + c.fm + "---\n\n> [!prompt]- p\n> ```qm-prompt id=" + c.id + " to=" + c.to + "\n> do the work\n> ```\n"}
+			if c.member != "" {
+				files["jira-acme-eng-7"] = "---\nstate: " + c.member + "\n" + member + "batch: b7\n---\n"
+			} else if c.id == "b7" {
+				if err := os.Remove(f.path("jira-acme-eng-7")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for id, text := range files {
+				if err := os.WriteFile(f.path(id), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := f.d.DispatchItem(t.Context(), date, c.id, Session, "")
+			if !c.refused {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "is a ticket of the project o/r") {
+				t.Errorf("err %v", err)
+			}
+			if w := f.rex.Writes(); w != "" {
+				t.Errorf("rex writes %s", w)
 			}
 		})
 	}

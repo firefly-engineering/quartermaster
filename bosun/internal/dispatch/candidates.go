@@ -199,9 +199,10 @@ type account struct {
 
 // account is the account that the tracker of project repo, Jira or GitHub, is read with.
 func (r *run) account(ctx context.Context, repo string, jira bool) account {
-	trk, project, missing := r.GitHub, repo, "gh is not available"
+	trk, project, missing, theirs := r.GitHub, repo, "gh is not available", r.cfg.Triage.TrustedAuthors
 	if jira {
-		trk, project, missing = r.Jira, r.cfg.Projects[repo].Jira.Project, "jira is not available"
+		j := r.cfg.Projects[repo].Jira
+		trk, project, missing, theirs = r.Jira, j.Project, "jira is not available", j.TrustedAuthors
 	}
 	reader, ok := trk.(tracker.Triager)
 	if !ok {
@@ -215,9 +216,8 @@ func (r *run) account(ctx context.Context, repo string, jira bool) account {
 		if who == "" {
 			return false
 		}
-		return strings.EqualFold(login, who) || slices.ContainsFunc(r.cfg.Triage.TrustedAuthors, func(l string) bool {
-			id, isJira := strings.CutPrefix(l, tracker.JiraAuthor)
-			return isJira == jira && strings.EqualFold(id, who)
+		return strings.EqualFold(login, who) || slices.ContainsFunc(theirs, func(l string) bool {
+			return strings.EqualFold(strings.TrimPrefix(l, tracker.JiraAuthor), who)
 		})
 	}}
 }

@@ -24,16 +24,8 @@ func (d Dispatcher) jiraText(ctx context.Context, ref tracker.Ref, repo string) 
 	if err := d.Config.Projects.CheckRepo(ref, repo); err != nil {
 		return "", err
 	}
-	gh, ok := d.Tracker.(tracker.PrivacyReader)
-	if !ok {
-		return "", fmt.Errorf("%s: whether %s is private cannot be read", ref, repo)
-	}
-	private, err := gh.Private(ctx, repo)
-	if err != nil {
-		return "", fmt.Errorf("%s: whether %s is private: %w", ref, repo, err)
-	}
-	if !private {
-		return "", fmt.Errorf("%s: %s is public, and a Jira ticket's text may go into its commits and pull requests: only a private repository's tickets are dispatched (ADR 0034)", ref, repo)
+	if err := CheckTicketRepo(ctx, d.Tracker, ref, repo); err != nil {
+		return "", err
 	}
 	is, err := d.Tracker.Issue(ctx, ref)
 	if err != nil {
@@ -49,6 +41,27 @@ func (d Dispatcher) jiraText(ctx context.Context, ref tracker.Ref, repo string) 
 	return fmt.Sprintf("The Jira ticket %[1]s, whose page you cannot open, reads as follows.\n\n%[3]s\n\n"+
 		"That is all of the ticket %[1]s. The commit that finishes it says `Fixes %[1]s` in its message, and the body of its "+
 		"pull request has the line `%[2]s`. The ticket's text goes into this repository's work alone, never another's.", ref.Key(), publish.JiraLine(ref), text), nil
+}
+
+// ErrPublicRepo is CheckTicketRepo's no: the repository is public, where any other failure is a read that
+// may do better later.
+var ErrPublicRepo = errors.New("a Jira ticket's text may go into a private repository's work alone (ADR 0034)")
+
+// CheckTicketRepo refuses to have the text of ref, a Jira ticket, in the work of repo unless GitHub, through
+// trk, says that repo is private: its commits and pull requests may quote the ticket.
+func CheckTicketRepo(ctx context.Context, trk tracker.Tracker, ref tracker.Ref, repo string) error {
+	gh, ok := trk.(tracker.PrivacyReader)
+	if !ok {
+		return fmt.Errorf("%s: whether %s is private cannot be read", ref, repo)
+	}
+	private, err := gh.Private(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("%s: whether %s is private: %w", ref, repo, err)
+	}
+	if !private {
+		return fmt.Errorf("%s: %s is public: %w", ref, repo, ErrPublicRepo)
+	}
+	return nil
 }
 
 // JiraTicket is the text of is, a Jira ticket, with its comments, for whoever does the work or judges it.

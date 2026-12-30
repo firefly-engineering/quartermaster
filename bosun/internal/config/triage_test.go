@@ -41,9 +41,10 @@ max = 1
 		t.Errorf("config %+v", cfg)
 	}
 	for src, want := range map[string]string{
-		"[projects.\"o/r\"]\ntriage = true\n":  "dispatch",
-		"[triage]\ntrusted_authors = [\"\"]\n": "trusted_authors",
-		"[triage]\nauthors = [\"ann\"]\n":      "unknown key",
+		"[projects.\"o/r\"]\ntriage = true\n":          "dispatch",
+		"[triage]\ntrusted_authors = [\"\"]\n":         "trusted_authors",
+		"[triage]\ntrusted_authors = [\"jira:acc\"]\n": "declare it in worklog.toml",
+		"[triage]\nauthors = [\"ann\"]\n":              "unknown key",
 	} {
 		if _, err := load(t, src); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", src, err, want)

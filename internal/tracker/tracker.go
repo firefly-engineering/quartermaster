@@ -247,7 +247,8 @@ type PrivacyReader interface {
 // triage of its own), or sits in a Linear workflow state of type TriageType, or carries
 // LabelNeedsInfo and its reporter commented after the last comment starting with
 // TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an issue with no
-// Author, as every beadwork task, never passes it. A closed issue is never one.
+// Author, as every beadwork task, never passes it. A closed issue is never one, nor is a Jira ticket
+// with no state label (ADR 0034): a Jira project is shared with people who label nothing for us.
 func NeedsTriage(is Issue) bool {
 	if is.State != Open {
 		return false
@@ -262,7 +263,7 @@ func NeedsTriage(is Issue) bool {
 		return true
 	}
 	if !slices.ContainsFunc(StateLabels, has) {
-		return is.SubIssues == 0
+		return is.SubIssues == 0 && !is.Ref.Jira()
 	}
 	return has(LabelNeedsInfo) && ReporterReplied(is)
 }

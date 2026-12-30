@@ -834,7 +834,8 @@ type Linear struct {
 
 // Jira is the Jira source of a project, as the worklog's config declares it (`projects."o/r".jira`).
 type Jira struct {
-	Project string `json:"project"` // <site>/<KEY>, such as acme/ENG
+	Project        string   `json:"project"`         // <site>/<KEY>, such as acme/ENG
+	TrustedAuthors []string `json:"trusted_authors"` // the site's, each jira:<accountId>
 }
 
 // ProjectInfo is one configured project's (or `<owner>/*` owner table's) Linear or Jira source and

@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
@@ -21,6 +22,8 @@ type ProjectLinear struct {
 // ProjectJira is the Jira project a project's tickets live in.
 type ProjectJira struct {
 	Project string `json:"project" jsonschema:"<site>/<KEY>, such as acme/ENG"`
+	// TrustedAuthors is the site's, declared there alone: bosun judges by it too.
+	TrustedAuthors []string `json:"trusted_authors,omitempty" jsonschema:"[jira.<site>] trusted_authors, each jira:<accountId>: the accounts whose words are the developer's besides the site's own account"`
 }
 
 // ProjectConfig is one configured project or `<owner>/*` owner table.
@@ -88,7 +91,8 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}
 		if j := pr.Jira; j != nil {
-			v.Jira = &ProjectJira{Project: j.Project}
+			site, _, _ := strings.Cut(j.Project, "/")
+			v.Jira = &ProjectJira{Project: j.Project, TrustedAuthors: d.Config.Jira[site].TrustedAuthors}
 		}
 		out.Projects = append(out.Projects, v)
 	}

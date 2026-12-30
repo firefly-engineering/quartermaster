@@ -259,7 +259,7 @@ func resolve(cfg *config.Config, pcs worklog.ProjectConfigs) error {
 	jira := map[string]config.JiraSource{}
 	for repo := range cfg.Projects {
 		if j, ok := pcs.JiraFor(repo); ok {
-			jira[repo] = config.JiraSource{Project: j.Project}
+			jira[repo] = config.JiraSource{Project: j.Project, TrustedAuthors: j.TrustedAuthors}
 		}
 	}
 	return errors.Join(cfg.ResolveLinear(byRepo), cfg.ResolveJira(jira), cfg.ResolveAccountKinds(pcs.AccountKinds))

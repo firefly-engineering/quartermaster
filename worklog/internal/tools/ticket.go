@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -46,7 +47,8 @@ type TicketOutput struct {
 
 // ticket reads or changes a Jira ticket (ADR 0034) for the agent that works on it: only the worklog
 // has the site's token. The ticket is one of a project that names its Jira project, whose record was
-// handed to an agent, so that no other ticket's text is read through it.
+// handed to an agent, so that no other ticket's text is read through it. Its text is read for work in a
+// private repository, or for a triage.
 func (d Deps) ticket(ctx context.Context, in TicketInput) (TicketOutput, error) {
 	fail := func(err error) (TicketOutput, error) {
 		return TicketOutput{}, fmt.Errorf("ticket %s: %w", in.Action, err)
@@ -90,6 +92,12 @@ func (d Deps) ticket(ctx context.Context, in TicketInput) (TicketOutput, error) 
 	case "read":
 		if err := only(""); err != nil {
 			return fail(err)
+		}
+		// A triage's agent writes on the ticket alone; any other may quote it in the repository.
+		if rec.Kind != record.KindTriage {
+			if err := dispatch.CheckTicketRepo(ctx, d.router(), ref, rec.Repo); err != nil {
+				return fail(err)
+			}
 		}
 		is, err := d.Jira.Issue(ctx, ref)
 		if err != nil {

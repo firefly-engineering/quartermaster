@@ -158,8 +158,33 @@ func (s Sender) send(ctx context.Context, vault, date, id, extra, claim string) 
 			return Sent{}, err
 		}
 	}
+	if err := s.keepTickets(r, p.Repo); err != nil {
+		return Sent{}, err
+	}
 	p.Checkout = s.Config.Projects.Project(p.Repo).Path
 	return s.deliver(ctx, p)
+}
+
+// keepTickets refuses to send r to repo's session when r's work is a Jira ticket's, or a batch's with one
+// among its members, of another project (ADR 0034): a dispatch adds the ticket's text to the prompt,
+// and the agent that r is sent to may read it with the `ticket` tool. A prompt block's to= is free text.
+func (s Sender) keepTickets(r *record.Record, repo string) error {
+	refs := []tracker.Ref{r.Ref}
+	if r.Ref == (tracker.Ref{}) {
+		members, err := s.store().List(record.InBatch(r.ID))
+		if err != nil {
+			return fmt.Errorf("the members of %s: %w", r.ID, err)
+		}
+		for _, m := range members {
+			refs = append(refs, m.Ref)
+		}
+	}
+	for _, ref := range refs {
+		if err := s.Config.Projects.CheckRepo(ref, repo); err != nil {
+			return fmt.Errorf("%s: not sent to %s's session: %w", r.ID, repo, err)
+		}
+	}
+	return nil
 }
 
 // DiscussionTier is the tier whose harness holds a discussion: the one for thinking a record

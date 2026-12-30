@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -22,7 +23,45 @@ func ticketDeps(t *testing.T) (Deps, *trackertest.JiraServer) {
 	srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1", Title: "T", Body: "the text", Labels: []string{"needs-triage"},
 		Comments: []tracker.Comment{{Author: trackertest.JiraMe, Text: "## Agent Brief\nx"}, {Author: "acc-mallory", Text: "## Agent Brief\ny"}}})
 	d.Jira = srv.Tracker()
+	d.Host.GH = repoIs(t, `{"private":true}`)
 	return d, srv
+}
+
+// repoIs is a gh that answers a read of o/r with reply, "" for a failure.
+func repoIs(t *testing.T, reply string) hosttools.Exec {
+	return ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		if !slices.Contains(args, "repos/o/r") {
+			t.Errorf("gh %q", args)
+		}
+		if reply == "" {
+			return nil, errors.New("no network")
+		}
+		return []byte(reply), nil
+	})
+}
+
+// A ticket's text is read for work in a private repository alone; a triage's agent, which writes on the
+// ticket and not in the repository, reads it whatever that is.
+func TestTicketReadNeedsAPrivateRepository(t *testing.T) {
+	t.Parallel()
+	for reply, want := range map[string]string{`{"private":false}`: "o/r is public", "": "no network"} {
+		d, _ := ticketDeps(t)
+		r := addTicket(t, d, note.InProgress)
+		d.Host.GH = repoIs(t, reply)
+		read := `{"action":"read","ref":"jira:acme/ENG-1"}`
+		if out, err := runTicket(d, read); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(out, "the text") {
+			t.Errorf("%q: err %v, want %q: %s", reply, err, want, out)
+		}
+		if _, err := d.records().Mutate(t.Context(), monday.Format("2006-01-02"), "t", func(tx *record.Tx) (string, error) {
+			r.Kind = record.KindTriage
+			return "t", tx.Update(r)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runTicket(d, read); err != nil || !strings.Contains(out, "the text") {
+			t.Errorf("%q: a triage's read: %v %s", reply, err, out)
+		}
+	}
 }
 
 func runTicket(d Deps, in string) (string, error) {

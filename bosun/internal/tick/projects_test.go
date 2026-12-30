@@ -32,6 +32,7 @@ type fakeWorklog struct {
 	inactive    []string
 	activeErr   error
 	projectsErr error
+	repos       map[string]worklog.ProjectInfo
 	profile     worklog.Profile
 	profileErr  error
 	known       []string // what Active was told
@@ -43,7 +44,7 @@ func (f *fakeWorklog) Active(_ context.Context, known []string) ([]string, error
 }
 
 func (f *fakeWorklog) Projects(context.Context) (worklog.ProjectConfigs, error) {
-	return worklog.ProjectConfigs{FollowupLabel: "followup"}, f.projectsErr
+	return worklog.ProjectConfigs{FollowupLabel: "followup", Repos: f.repos}, f.projectsErr
 }
 
 func (f *fakeWorklog) Profile(context.Context) (worklog.Profile, error) {
@@ -248,6 +249,20 @@ func TestProjects(t *testing.T) {
 				t.Errorf("the config given was changed: %v", tt.explicit)
 			}
 		})
+	}
+}
+
+// A Jira project's trusted accounts are the worklog's, with its mapping.
+func TestProjectsTakesJiraFromTheWorklog(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Jira: map[string]config.JiraSite{"acme": {}}, Projects: map[string]config.Project{"o/r": {Dispatch: &config.Dispatch{Max: 1}}}}
+	wl := fakeWorklog{repos: map[string]worklog.ProjectInfo{"o/r": {Jira: &worklog.Jira{Project: "acme/ENG", TrustedAuthors: []string{"jira:acc-ann"}}}}}
+	set, err := Projects(t.Context(), cfg, Sources{Worklog: func() (ProjectReader, error) { return &wl, nil }}, &bytes.Buffer{}, events.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := set.Config.Projects["o/r"].Jira; j == nil || j.Project != "acme/ENG" || !slices.Equal(j.TrustedAuthors, []string{"jira:acc-ann"}) {
+		t.Errorf("jira %+v", j)
 	}
 }
 

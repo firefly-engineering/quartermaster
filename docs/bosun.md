@@ -1073,7 +1073,7 @@ tick.
 
 ```toml
 [triage]                                  # optional
-trusted_authors = ["ann-bot"]             # logins that are yours or your agents', besides gh's own; a Jira account is "jira:<accountId>"
+trusted_authors = ["ann-bot"]             # GitHub logins that are yours or your agents', besides gh's own
 
 [projects."acme/web"]
 triage = true                             # off by default; needs the dispatch table below
@@ -1082,7 +1082,8 @@ max = 2
 ```
 
 `triage` goes on `projects."<owner>/*"` as well. A project with `triage` and no `dispatch` table
-fails the load, since the dispatch caps hold the triage agents; an empty trusted login does too.
+fails the load, since the dispatch caps hold the triage agents; an empty trusted login does too, and so
+does a Jira account (`jira:<accountId>`), which `worklog.toml` declares.
 
 ### Which issues
 
@@ -1092,12 +1093,14 @@ bosun writes it when the issue has no record at all). The
 [filter](#filter) does not apply: a new issue is rarely assigned. Linear and private
 (beadwork) issues are not triaged here, and a Linear project says so once.
 
-A project with a `jira` entry has its open tickets triaged by the same rules, epics left out, listed in
-full every pass. The ticket is the developer's when the account bosun reads Jira with, or a
-`jira:<accountId>` of `trusted_authors`, created it: a GitHub login there trusts no Jira account. Its
+A project with a `jira` entry has its open tickets triaged by the same rules, but only those labelled
+`needs-triage` or `needs-info`: a Jira project holds other people's tickets too. Epics are left out, and
+the tickets are listed in full every pass. The ticket is the developer's when the account bosun reads Jira with, or one
+of the worklog's `[jira.<site>] trusted_authors` ([spec §3](spec.md#3-configuration)), created it. bosun reads
+that list with the project's mapping, and a GitHub login of `[triage]` trusts no Jira account. Its
 agent reads and changes the ticket with the worklog's `ticket` tool, and puts the agent brief in its
 comment, under the heading `## Agent Brief`, never in the description. The worklog gives a worker the last such
-comment of the account it reads Jira with or of its own `[jira.<site>] trusted_authors` ([spec §3](spec.md#3-configuration)). A comment that another account edited is
+comment of the account it reads Jira with or of the same `trusted_authors`. A comment that another account edited is
 nobody's answer here either.
 
 A named project lists its own (`gh api repos/<repo>/issues`, through the

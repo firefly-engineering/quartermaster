@@ -424,6 +424,10 @@ func (d under) deliver(ctx context.Context, o *outcome, p *project, judged *reco
 		}
 	}
 
+	// The last thing read before the first push, which cannot be taken back.
+	if err := d.checkTickets(ctx, p.repo, judged, members); err != nil {
+		return err
+	}
 	names := make([]string, len(changes))
 	for i, c := range changes {
 		names[i] = c.Bookmark
@@ -477,6 +481,23 @@ func (d under) deliver(ctx context.Context, o *outcome, p *project, judged *reco
 		}
 	}
 	o.pr = prs[0]
+	return nil
+}
+
+// checkTickets refuses to publish the run of rec, a Jira ticket's or a batch's with one among members, to
+// repo when it is public: the repository was private when the run was dispatched, and may have been opened
+// since (ADR 0034). One that cannot be read leaves the run awaiting. Nothing forces past it.
+func (d Deps) checkTickets(ctx context.Context, repo string, rec *record.Record, members []*record.Record) error {
+	for _, r := range append([]*record.Record{rec}, members...) {
+		if !r.Ref.Jira() {
+			continue
+		}
+		err := dispatch.CheckTicketRepo(ctx, d.Tracker, r.Ref, repo)
+		if errors.Is(err, dispatch.ErrPublicRepo) {
+			return &publish.Refusal{Gate: gateProject, Reason: err.Error()}
+		}
+		return err // one read answers for every ticket
+	}
 	return nil
 }
 

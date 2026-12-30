@@ -40,3 +40,5 @@ approximate those, and asking a working agent spends the strongest model on a ye
 - A wrong answer costs quota or a skipped rework, and is visible on the record.
 - This is the suite's first paid, per-token dependency. It is bounded by its cap and by being off
   until a developer configures it.
+- Amended by [ADR 0034](0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md): a run of a Jira
+  ticket, or of any project whose tickets are Jira's, puts nothing to a model: each decision's default applies.

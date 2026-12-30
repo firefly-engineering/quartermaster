@@ -262,3 +262,27 @@ func TestJiraLateTicketIsAnsweredOnce(t *testing.T) {
 		})
 	}
 }
+
+// Refresh makes a triage record of a labelled ticket alone, and closes one whose ticket has no state label,
+// but not under the agent that is changing the labels.
+func TestJiraTriageTakesLabelledTicketsAlone(t *testing.T) {
+	t.Parallel()
+	for state, want := range map[string]note.State{"TODO": note.Done, "IN_PROGRESS": note.InProgress} {
+		v := newVault(t)
+		v.add("jira-acme-eng-1", "state: "+state+"\nkind: triage\ntitle: t\nref: jira:acme/ENG-1\nrepo: o/r\n")
+		srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1"}, trackertest.JiraTicket{Key: "ENG-2"},
+			trackertest.JiraTicket{Key: "ENG-3", Labels: []string{tracker.LabelTriage}})
+		rec := jiraReconciler(t, srv, trackertest.New(t))
+		rec.Sources = tracker.Router{GitHub: trackertest.New(t), Jira: srv.Tracker()}
+		v.run(rec)
+		if got := v.get("jira-acme-eng-1").State; got != want {
+			t.Errorf("a %s triage of an unlabelled ticket is %s, want %s", state, got, want)
+		}
+		if _, err := v.store.Get("jira-acme-eng-2"); !errors.Is(err, record.ErrNotFound) {
+			t.Errorf("a record of an unlabelled ticket: %v", err)
+		}
+		if r := v.get("jira-acme-eng-3"); r.Kind != record.KindTriage || r.State != note.Todo {
+			t.Errorf("the labelled ticket's record %+v", r)
+		}
+	}
+}

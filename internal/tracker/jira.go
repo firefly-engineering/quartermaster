@@ -435,15 +435,29 @@ func (j *Jira) Ready(ctx context.Context, project string, filter Filter) ([]Issu
 	return issues, nil
 }
 
-// candidates lists project's open tickets that carry none of the labels past triage, but the epics
-// and what is above them, which have nothing to triage of their own.
-func (j *Jira) candidates(ctx context.Context, project string) ([]jiraIssue, error) {
-	past := make([]string, len(pastTriage))
-	for i, l := range pastTriage {
-		past[i] = jql(l)
+// jiraTriage are the labels that put a ticket in triage. One with no label is a colleague's own business,
+// and a project may hold thousands of them (ADR 0034).
+var jiraTriage = []string{LabelTriage, LabelNeedsInfo}
+
+// jqlList is labels as a JQL list.
+func jqlList(labels []string) string {
+	quoted := make([]string, len(labels))
+	for i, l := range labels {
+		quoted[i] = jql(l)
 	}
-	rows, err := j.search(ctx, project, "(labels is EMPTY OR labels not in ("+strings.Join(past, ", ")+"))", jiraFields)
-	return slices.DeleteFunc(rows, func(x jiraIssue) bool { return x.Fields.Type.Level > 0 }), err
+	return "(" + strings.Join(quoted, ", ") + ")"
+}
+
+// candidates lists project's open tickets that carry a label of jiraTriage and none of those past triage,
+// but the epics and what is above them, which have nothing to triage of their own.
+func (j *Jira) candidates(ctx context.Context, project string) ([]jiraIssue, error) {
+	rows, err := j.search(ctx, project, "labels in "+jqlList(jiraTriage)+" AND labels not in "+jqlList(pastTriage), jiraFields)
+	return slices.DeleteFunc(rows, func(x jiraIssue) bool {
+		in := slices.ContainsFunc(x.Fields.Labels, func(l string) bool {
+			return slices.ContainsFunc(jiraTriage, func(t string) bool { return strings.EqualFold(l, t) })
+		})
+		return !in || x.Fields.Type.Level > 0
+	}), err
 }
 
 // Triage lists the open tickets of project that wait on triage (NeedsTriage), reading the comments

@@ -16,14 +16,19 @@ tracker, beside GitHub, Linear ([ADR 0013](0013-linear-is-a-second-tracker.md)) 
   is refused.
 - **The state labels are GitHub's**: `ready-for-agent`, `needs-triage`, `needs-info`,
   `ready-for-human`, `tier:<name>`. An open "is blocked by" link holds a ticket back.
+- **A ticket is in triage only when it is labelled so**, `needs-triage` or `needs-info`. On GitHub an issue
+  with no state label is a candidate too ([ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md)).
 - **`refresh` moves a ticket's status**, at three points of its record: in progress, in review, done. The
   project names a status for each, and a point with none moves nothing. Each point is answered once
   (`ticket_point`) and only forward, so a person who moves the ticket elsewhere is not undone.
 - **A ticket's text is its project's.** It may go into the commits and pull requests of that
   project's repository, which must be private, and to agents on an account that the project's perimeter
-  admits, which must name its accounts. Both are checked: a dispatch reads from GitHub whether the
-  repository is private, and refuses a ticket's work when it is not or cannot tell, and the config does not
-  load with a Jira project whose accounts neither its own table nor its owner's names. It never goes to a
+  admits, which must name its accounts. The config does not load with a Jira project whose accounts neither
+  its own table nor its owner's names. Whether the repository is private is read from GitHub each time it
+  matters, and a repository that is public, or cannot be read, is refused: when a ticket's work is dispatched,
+  when an agent reads the ticket with the `ticket` tool, unless to triage it, and before a sandboxed run is
+  pushed. Sending a ticket's record, or a batch with one, to another project's session, as its
+  prompt block may ask, is refused. The text never goes to a
   decision model ([ADR 0030](0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md)), nor
   to another project's records, branches or pull requests.
 
@@ -51,6 +56,12 @@ worklog's `ticket` tool, for a ticket whose record was handed to an agent.
   ([ADR 0017](0017-a-project-may-have-a-private-tracker.md)).
 - **The agent finds the brief among the comments.** Rejected: anyone who may comment may write one, under
   any name, after the ticket was approved, and the worker and its reviewer would both take it.
+- **Every ticket with no state label is a triage candidate**, as on GitHub. Rejected: a Jira project is
+  shared with people who label nothing for an agent, so its backlog and the work in progress of others would
+  each become a record at the first `refresh`, and more than 2000 of them would fail every listing.
+- **A JQL scope for triage in the project's table.** Rejected: one more key to get right before the first
+  `refresh`, where a label is a word said on the ticket itself. A Jira automation rule may set it on each
+  new ticket.
 - **bosun moves the status.** Rejected: work started by hand, with no bosun, would leave its ticket where
   it was.
 - **Status names by default** (`In Progress`, `Done`). Rejected: a workflow is each project's own.
@@ -59,7 +70,8 @@ worklog's `ticket` tool, for a ticket whose record was handed to an agent.
 
 - Who filed a ticket is judged by its creator, which nobody can change, and not by its reporter, which is a
   field. `needs-info` waits on the reporter. A trusted author is named by account id, `jira:<accountId>`,
-  as a Jira display name is free text.
+  as a Jira display name is free text. `[jira.<site>] trusted_authors` in the worklog's config is the only
+  list of them: bosun takes it with the project's mapping, and refuses a Jira account in its own.
 - Anyone who may edit a ticket may edit its description, so a triage agent writes its brief in a comment, and
   leaves the description alone. The worklog chooses the brief in code: the last comment under the heading
   `## Agent Brief` that the site's own account or a `[jira.<site>] trusted_authors` one wrote, and that no
@@ -75,7 +87,12 @@ worklog's `ticket` tool, for a ticket whose record was handed to an agent.
 - A batch's merged pull requests finish the tickets that they close, and no other member's.
 - The ticket of a `DONE` record whose pull requests were closed unmerged, or do not close it, is left open
   with one warning, and those pull requests are not read again.
-- A repository made public after a dispatch is not noticed: what the agent has by then it may publish.
+- A repository made public after a dispatch is noticed before a sandboxed run is pushed: the publisher
+  refuses it, at the gate `project`, which nothing forces past. An agent that pushes its own work, in a
+  session or unsandboxed, is not stopped: what it has by then it may publish. Nor is what was pushed
+  before taken back.
+- A triage's agent reads its ticket whatever the repository is: it writes on the ticket and has no work in the
+  repository.
 - Reopening the record of a ticket whose batch is finished takes it out of the batch, or the merged pull
   request would finish it again.
 - The `ticket` tool cannot tell which agent calls it: it reads any ticket that an agent works, so it is
@@ -84,3 +101,9 @@ worklog's `ticket` tool, for a ticket whose record was handed to an agent.
 - A follow-up of a project whose tickets are Jira's is listed and not filed: creating tickets is out of scope.
 - A sandboxed run of such a project puts no decision to a model: its default applies.
 - Amends [ADR 0013](0013-linear-is-a-second-tracker.md) and [spec §1](../spec.md).
+- Amends [ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md): a Jira ticket with no state label
+  is not a triage candidate.
+- Amends [ADR 0027](0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md): bosun triages a
+  second tracker, on which the developer is a Jira account, and code chooses the agent brief, a comment.
+- Amends [ADR 0030](0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md): a run of a project
+  whose tickets are Jira's puts nothing to a decision model.

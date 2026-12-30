@@ -534,7 +534,8 @@ type Jira struct {
 	Email           string   `toml:"email"`
 	APITokenCommand []string `toml:"api_token_command"`
 	// TrustedAuthors are the accounts whose comments are the developer's word besides Email's own, so
-	// that one of them may hold a ticket's agent brief: `jira:<accountId>`, as bosun's are.
+	// that one of them may hold a ticket's agent brief: `jira:<accountId>`. bosun judges whose a ticket
+	// and an answer are by them too, and reads them through `worklog note projects`.
 	TrustedAuthors []string `toml:"trusted_authors"`
 }
 

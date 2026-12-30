@@ -146,7 +146,7 @@ func TestJiraReady(t *testing.T) {
 	}
 }
 
-// A needs-info ticket comes back when its reporter comments after the triage comment.
+// Only a labelled ticket is in triage: the rest of a Jira project is other people's. A needs-info ticket comes back when its reporter comments after the triage comment.
 func TestJiraTriage(t *testing.T) {
 	t.Parallel()
 	asked := tracker.Comment{Author: trackertest.JiraMe, Text: tracker.TriageDisclaimer + "\nWhich card?", At: time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)}
@@ -155,22 +155,26 @@ func TestJiraTriage(t *testing.T) {
 		trackertest.JiraTicket{Key: "ENG-1"},
 		trackertest.JiraTicket{Key: "ENG-2", Labels: []string{tracker.LabelTriage}, Creator: "acc-bo", Reporter: "acc-cy"},
 		trackertest.JiraTicket{Key: "ENG-3", Labels: []string{tracker.Label}},
-		trackertest.JiraTicket{Key: "ENG-4", Epic: true},
+		trackertest.JiraTicket{Key: "ENG-4", Labels: []string{tracker.LabelTriage}, Epic: true},
 		trackertest.JiraTicket{Key: "ENG-5", Labels: info, Reporter: "acc-bo", Comments: []tracker.Comment{asked}},
 		trackertest.JiraTicket{Key: "ENG-6", Labels: info, Reporter: "acc-bo", Comments: []tracker.Comment{asked, {Author: "acc-cy", Text: "me too"}}},
 		trackertest.JiraTicket{Key: "ENG-7", Labels: info, Reporter: "acc-bo", Comments: []tracker.Comment{{Author: "acc-bo", Text: "x"}, asked, {Author: "acc-bo", Name: "Bo", Text: "Any."}}},
 	)
 	j := s.Tracker()
 	got, err := j.Triage(t.Context(), "acme/ENG")
-	if err != nil || !slices.Equal(refs(got), []string{"ENG-1", "ENG-2", "ENG-7"}) {
+	if err != nil || !slices.Equal(refs(got), []string{"ENG-2", "ENG-7"}) {
 		t.Errorf("triage: %v, %v", refs(got), err)
 	}
 	got, err = j.TriageCandidates(t.Context(), "acme/ENG")
-	if err != nil || !slices.Equal(refs(got), []string{"ENG-1", "ENG-2", "ENG-5", "ENG-6", "ENG-7"}) {
+	if err != nil || !slices.Equal(refs(got), []string{"ENG-2", "ENG-5", "ENG-6", "ENG-7"}) {
 		t.Fatalf("candidates: %v, %v", refs(got), err)
 	}
-	if got[1].Author != "acc-bo" {
-		t.Errorf("the author is %q, not who created it", got[1].Author)
+	if got[0].Author != "acc-bo" {
+		t.Errorf("the author is %q, not who created it", got[0].Author)
+	}
+	want := `project = "ENG" AND statusCategory != Done AND labels in ("needs-triage", "needs-info") AND labels not in ("ready-for-agent", "ready-for-human", "wontfix") ORDER BY created ASC`
+	if q := s.JQL(); q[0] != want {
+		t.Errorf("jql %q\nwant %q", q[0], want)
 	}
 	cs, err := j.Comments(t.Context(), jiraRef(7))
 	if err != nil || len(cs) != 3 || cs[2].Text != "Any." || cs[2].Name != "Bo" || cs[1].Text != asked.Text || !cs[1].At.Equal(asked.At) ||

@@ -12,6 +12,9 @@ import (
 // JiraSource says which Jira tickets belong to a project: those of one Jira project, whole (ADR 0034).
 type JiraSource struct {
 	Project string // <site>/<KEY>, such as acme/ENG
+	// TrustedAuthors are the accounts, each `jira:<accountId>`, that are the developer's own, or their
+	// agents', besides the site's own account, as Triage.TrustedAuthors are on GitHub.
+	TrustedAuthors []string
 }
 
 // JiraSite is one Jira Cloud site bosun reaches, as the worklog's [jira.<site>] does: the account's
