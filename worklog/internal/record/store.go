@@ -400,8 +400,8 @@ func (tx *Tx) putUnstamped(r *Record) error {
 
 // housekeepingOnly reports whether src, r as it is to be written, differs from disk only in the
 // keys that say nothing about the work on it: `next`, as ranking one record shifts the others,
-// and those refresh tidies on its own, `run`, `old_panes` and `spare_ws`, with its
-// `spare_environment`.
+// and those refresh tidies on its own, `run`, `old_panes`, `ticket_point` and `spare_ws`, with
+// its `spare_environment`.
 func housekeepingOnly(r *Record, disk, src []byte) bool {
 	old, err := Parse(r.ID, disk)
 	if err != nil {
@@ -410,7 +410,7 @@ func housekeepingOnly(r *Record, disk, src []byte) bool {
 	if old.State == note.Waiting {
 		old.waits(old.Summary) // as settle has r's: a phase stored at last is no change of the work
 	}
-	old.Next, old.Run, old.OldPanes, old.SpareWS = r.Next, r.Run, r.OldPanes, r.SpareWS
+	old.Next, old.Run, old.OldPanes, old.SpareWS, old.TicketPoint = r.Next, r.Run, r.OldPanes, r.SpareWS, r.TicketPoint
 	old.settlePlaces()
 	b, err := old.Bytes()
 	return err == nil && bytes.Equal(b, src)
@@ -476,7 +476,7 @@ func idsOf(ref tracker.Ref) ([]string, error) {
 	return ids, nil
 }
 
-// sameRef compares refs as GitHub and Linear do, in any case.
+// sameRef compares refs as GitHub, Linear and Jira do, in any case.
 func sameRef(a, b tracker.Ref) bool {
 	return a != (tracker.Ref{}) && strings.EqualFold(a.String(), b.String())
 }

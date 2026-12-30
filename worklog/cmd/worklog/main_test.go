@@ -1424,6 +1424,7 @@ func TestConfigCheck(t *testing.T) {
 		name, body, want string
 	}{
 		{"unknown key", "bogus = 1\n", "unknown key bogus"},
+		{"jira without credentials", "[projects.\"o/r\"]\njira = { project = \"acme/ENG\" }\n", "[jira.acme]"},
 		{"removed tiers", "[tiers]\ndefault = \"claude\"\n", "[tiers] is gone"},
 	} {
 		f := filepath.Join(dir, tt.name+".toml")
@@ -1833,5 +1834,27 @@ func TestConfigCheckIdentity(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"config", "check", "--file-only", "--config", f}, &out, &errb, testHost(t)); code != 0 || strings.Contains(errb.String(), "identity") {
 		t.Errorf("--file-only: code %d, stderr %q", code, &errb)
+	}
+}
+
+// TestJiraSitesKeepTheTokenOut: a failing api_token_command names its site, and nothing it printed on
+// either stream, which may hold the token.
+func TestJiraSitesKeepTheTokenOut(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	fails := script(t, t.TempDir(), "token", "echo ATATT_SECRET; echo ATATT_SECRET >&2; exit 3")
+	works := script(t, t.TempDir(), "works", "echo ATATT_OK")
+	h.lookPath = func(name string) (string, error) {
+		return map[string]string{"fails": fails, "works": works}[name], nil
+	}
+	sites := jiraSites(config.Config{Jira: map[string]config.Jira{
+		"acme":  {Email: "ann@example.com", APITokenCommand: []string{"fails"}},
+		"other": {Email: "ann@example.com", APITokenCommand: []string{"works"}},
+	}}, h)
+	if _, err := sites["acme"].Token(t.Context()); err == nil || !strings.Contains(err.Error(), "jira.acme") || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("err = %v, want the site named and none of the output", err)
+	}
+	if token, err := sites["other"].Token(t.Context()); err != nil || token != "ATATT_OK" || sites["other"].URL != "https://other.atlassian.net" {
+		t.Errorf("token %q, %v, at %s", token, err, sites["other"].URL)
 	}
 }

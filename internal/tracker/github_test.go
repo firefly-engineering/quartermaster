@@ -482,3 +482,23 @@ func TestReadyParent(t *testing.T) {
 		t.Errorf("gh ran %d times, want 1: %q", len(r.calls), r.calls)
 	}
 }
+
+func TestGitHubPrivate(t *testing.T) {
+	t.Parallel()
+	for reply, want := range map[string]struct{ private, fails bool }{
+		`{"private":true,"visibility":"internal"}`: {private: true}, `{"private":false}`: {}, `{}`: {fails: true}, `x`: {fails: true},
+	} {
+		gh := NewGitHub(func(_ context.Context, args ...string) ([]byte, error) {
+			if !slices.Equal(args, []string{"api", "repos/o/r"}) {
+				t.Errorf("gh %q", args)
+			}
+			return []byte(reply), nil
+		})
+		if got, err := (Router{GitHub: gh}).Private(t.Context(), "o/r"); got != want.private || (err != nil) != want.fails {
+			t.Errorf("%s: %v, %v", reply, got, err)
+		}
+	}
+	if _, err := (Router{}).Private(t.Context(), "o/r"); err == nil {
+		t.Error("no gh, and the repository is private")
+	}
+}

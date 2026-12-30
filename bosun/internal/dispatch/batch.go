@@ -102,7 +102,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 	names := make([]string, len(ms))
 	for i, m := range ms {
 		names[i] = m.issue.Ref.String()
-		if !m.issue.Ref.Linear() {
+		if m.issue.Ref.GitHub() {
 			names[i] = "#" + strconv.Itoa(m.issue.Ref.N)
 		}
 	}

@@ -309,7 +309,8 @@ stronger **model**.
 ## Ref
 
 An issue, PR or task, unambiguous across projects: `owner/repo#N` on GitHub,
-`<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)), or
+`<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)),
+`jira:<site>/<KEY>-<N>` on Jira ([ADR 0034](docs/adr/0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md)), or
 `beadwork:owner/repo/<task>` for a task on a project's private tracker, such as
 `beadwork:acme/web/bw-a1b2`, written as the link `[bw-a1b2](beadwork:acme/web/bw-a1b2)`
 ([ADR 0017](docs/adr/0017-a-project-may-have-a-private-tracker.md)).
@@ -321,7 +322,7 @@ tracker. Code always lives on GitHub.
 
 ## Shared tracker
 
-The tracker the project's team works in: GitHub Issues or Linear. Every project has one.
+The tracker the project's team works in: GitHub Issues, Linear or Jira. Every project has one.
 
 ## Private tracker
 

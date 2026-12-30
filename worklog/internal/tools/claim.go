@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,9 +18,9 @@ const claimedByHand = "claimed by hand"
 // ClaimInput is claim's input.
 type ClaimInput struct {
 	Date    string `json:"date,omitempty" jsonschema:"the journal date that names the commit and a new record's created date, YYYY-MM-DD; today (UTC) when absent"`
-	Ref     string `json:"ref,omitempty" jsonschema:"the issue to claim, owner/repo#N, a Linear <workspace>/<TEAM>-<N> or a private task beadwork:owner/repo/<task>; its record is created, titled from the tracker, when it has none; give it or item, not both"`
+	Ref     string `json:"ref,omitempty" jsonschema:"the issue to claim, owner/repo#N, a Linear <workspace>/<TEAM>-<N>, a Jira jira:<site>/<KEY>-<N> or a private task beadwork:owner/repo/<task>; its record is created, titled from the tracker, when it has none; give it or item, not both"`
 	Item    string `json:"item,omitempty" jsonschema:"the record to claim, by id; give it or ref, not both"`
-	Repo    string `json:"repo,omitempty" jsonschema:"the project of a record created for a ref that names none (a Linear issue), owner/repo; a GitHub or beadwork ref's own repo when absent"`
+	Repo    string `json:"repo,omitempty" jsonschema:"the project of a record created for a ref that names none (a Linear issue), owner/repo; a GitHub or beadwork ref's own repo, and the project that tracks a Jira ref's, when absent"`
 	Summary string `json:"summary,omitempty" jsonschema:"the record's summary once claimed; 'claimed by hand' when absent"`
 }
 
@@ -89,7 +90,10 @@ func (d Deps) claim(ctx context.Context, in ClaimInput) (ClaimOutput, error) {
 			}
 			r = &record.Record{State: note.Todo, Kind: record.KindIssue, Created: date, Title: title, Ref: ref, Repo: in.Repo}
 			if r.Repo == "" {
-				r.Repo = ref.Repo
+				r.Repo = cmp.Or(ref.Repo, d.Config.Projects.JiraRepo(ref))
+			}
+			if err := d.Config.Projects.CheckRepo(ref, r.Repo); err != nil {
+				return "", err
 			}
 			if err = tx.Create(r); err == nil {
 				out.Created = true

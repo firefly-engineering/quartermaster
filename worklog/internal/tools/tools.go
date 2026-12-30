@@ -85,6 +85,7 @@ type Deps struct {
 	ClosingFlags config.Flags
 	Home         string          // the directory a ritual's tab starts in; "" for rex's default
 	Linear       *tracker.Linear // every configured Linear workspace's tracker; nil when not built
+	Jira         *tracker.Jira   // every configured Jira site's tracker (ADR 0034); nil when not built
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork
@@ -228,7 +229,7 @@ func All(d Deps) []Tool {
 			Name: "item_upsert", Verb: "item",
 			Description: "Create a work item, a record items/<id>.md, or update one: title (a leading link to the record's " +
 				"own ref and its : or — separator are dropped; a title left empty is refused), repo, ref (owner/repo#N, " +
-				"<workspace>/<TEAM>-<N> for Linear, or beadwork:owner/repo/<task>; it names the record), tier, route, " +
+				"<workspace>/<TEAM>-<N> for Linear, jira:<site>/<KEY>-<N> for Jira, or beadwork:owner/repo/<task>; it names the record), tier, route, " +
 				"labels, free notes, and the prompt that starting it sends. The id is derived from the ref; a record with no ref " +
 				"names its own. There is no bucket. An update changes only the fields given and keeps the state, summary " +
 				"and rank. It warns, and writes all the same, when the record is TODO with a /… route and no prompt, " +
@@ -325,14 +326,14 @@ func All(d Deps) []Tool {
 		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
-			Description: "Reconcile the records with GitHub, Linear and rex, applying only what the evidence proves " +
+			Description: "Reconcile the records with GitHub, Linear, Jira and rex, applying only what the evidence proves " +
 				"(spec §11): a merged PR or an issue closed as completed moves its item to DONE with the PR or " +
 				"commit; an issue closed as not planned or a duplicate, to DROPPED; a dispatched IN_PROGRESS " +
 				"item whose pane is gone or whose agent exited, to WAITING (\"worker exited\"), never DONE; a " +
 				"reply with links to an item sent to another repo marks it acked. On a DONE or DROPPED item's fresh " +
 				"dispatch, it closes the finished worker's tab, then, on a later refresh, removes its checkout, never " +
 				"forced. Keeps each project's triage candidates as records of kind triage, and moves one to DONE " +
-				"once its issue leaves triage. Returns what it changed and every record it checked and left, with why.",
+				"once its issue leaves triage. Moves a Jira ticket to the status its project names once its work starts, is in review or has merged. Returns what it changed and every record it checked and left, with why.",
 			Run: d.refresh,
 		},
 		Def[RitualsInput, RitualsOutput]{
@@ -362,9 +363,9 @@ func All(d Deps) []Tool {
 		},
 		Def[ProjectsReadInput, ProjectsReadOutput]{
 			Name: "projects_read", Verb: "projects", ReadOnly: true,
-			Description: "List the projects and `<owner>/*` tables the config declares, sorted, each with its Linear " +
+			Description: "List the projects and `<owner>/*` tables the config declares, sorted, each with its Linear or Jira " +
 				"mapping and effective accounts perimeter, plus default_accounts (non-reserved accounts), read-only. " +
-				"bosun takes each project's Linear team and perimeter from here.",
+				"bosun takes each project's Linear team, Jira project and perimeter from here.",
 			Run: d.projectsRead,
 		},
 		Def[ProjectsActiveInput, ProjectsActiveOutput]{
@@ -397,10 +398,10 @@ func All(d Deps) []Tool {
 		},
 		Def[TaskDispatchInput, TaskDispatchOutput]{
 			Name: "task_dispatch", Verb: "dispatch",
-			Description: "Start work on a ref, a GitHub owner/repo#N or a Linear <workspace>/<TEAM>-<N> (whose project is its record's repo, which it must have), a private task beadwork:owner/repo/<task> (its record's repo must be that repo), or a work item by id: a batch, which has no ref, or an " +
+			Description: "Start work on a ref, a GitHub owner/repo#N or a Linear <workspace>/<TEAM>-<N> (whose project is its record's repo, which it must have), a Jira jira:<site>/<KEY>-<N> (whose project is the one that names its Jira project), a private task beadwork:owner/repo/<task> (its record's repo must be that repo), or a work item by id: a batch, which has no ref, or an " +
 				"item dispatched as its ref. Mode session (the default) sends the work item's prompt, or /implement <url>, " +
 				"to the project's session as prompt_send does, and records the pane on the work item. Mode fresh " +
-				"creates or reuses the ref's workspace, named issue-<N>, a Linear issue's lowercased identifier or a private task's lowercased id, or the batch's, named after its item id (jj workspace, else git " +
+				"creates or reuses the ref's workspace, named issue-<N>, a Linear issue's or Jira ticket's lowercased key or a private task's lowercased id, or the batch's, named after its item id (jj workspace, else git " +
 				"worktree, under dispatch.workspace_root), starts the agent of the channel the item's tier resolves to (as prompt_send picks it; a record that ran before keeps its channel while it has headroom) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
 				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane, model, harness and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
@@ -415,7 +416,7 @@ func All(d Deps) []Tool {
 		},
 		Def[ClaimInput, ClaimOutput]{
 			Name: "claim", Verb: "claim",
-			Description: "Take a work item's lock for work started by hand, not dispatched: a ref (owner/repo#N, a Linear <workspace>/<TEAM>-<N>, beadwork:owner/repo/<task>) or a record id. In one write it creates the record when the ref has none, titled from the tracker, " +
+			Description: "Take a work item's lock for work started by hand, not dispatched: a ref (owner/repo#N, a Linear <workspace>/<TEAM>-<N>, jira:<site>/<KEY>-<N>, beadwork:owner/repo/<task>) or a record id. In one write it creates the record when the ref has none, titled from the tracker, " +
 				"and moves it to IN_PROGRESS with summary ('claimed by hand' when absent), as a dispatch's claim does, with no pane and no workspace. A batch's members move with it. A record that is IN_PROGRESS, DONE or DROPPED " +
 				"is refused, with the text of a refused dispatch ('" + vocab.Refused + "'), and nothing is written; so a later dispatch of it is refused as claimed, and bosun's. refresh leaves it IN_PROGRESS.",
 			Run: d.claim,
@@ -428,6 +429,15 @@ func All(d Deps) []Tool {
 				"Refused for a project with no private = { remote = … }. Never copy a private task's text into a PR, branch " +
 				"or commit. Failed syncs come back in warnings.",
 			Run: d.privateTask,
+		},
+		Def[TicketInput, TicketOutput]{
+			Name: "ticket", Verb: "ticket",
+			Description: "Read or change a Jira ticket (ADR 0034), which agents do through this tool alone, as only the worklog has the " +
+				"site's token. Action read: its text, status, labels and comments. Action comment: text. Actions label and unlabel: label. " +
+				"Action close: reason, completed, not_planned or duplicate. The ticket's record must be IN_PROGRESS, or have the pane of " +
+				"the agent it was sent to. A ticket's text goes into its own project's repository and nowhere else: never another " +
+				"project's record, branch or pull request. refresh moves the ticket's status as its work goes on: no action does",
+			Run: d.ticket,
 		},
 	}
 }

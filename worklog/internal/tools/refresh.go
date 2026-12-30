@@ -36,7 +36,7 @@ type RefreshOutput struct {
 	Warnings   []string             `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a run claimed in an environment the config no longer has, or a vm guest that no record accounts for, deleted or not, or a deprecated config key, or a dashboard file with the developer's edits of what is now generated differently, or lacking a view or formula; none when all is well"`
 }
 
-// refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
+// refresh reconciles the records with GitHub, Linear, Jira, beadwork and rex (spec §6, §11).
 // `vault.lock` stays free during Gather for other mutations. A run is settled there, and written in
 // a mutation of its own under the run lock (spec §7): what is applied here is the rest.
 func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, error) {
@@ -163,7 +163,7 @@ func (d Deps) reconciler(date string) refresh.Reconciler {
 }
 
 // router sends each ref to its tracker: GitHub through gh, under the identity of the ref's project and
-// with that identity's own cached reads, Linear and beadwork when built.
+// with that identity's own cached reads, Linear, Jira and beadwork when built.
 func (d Deps) router() tracker.Router {
 	trk := tracker.Router{GitHub: tracker.NewGitHubAs(func(project string) (string, tracker.Runner) {
 		h := d.Host.For(project)
@@ -172,6 +172,9 @@ func (d Deps) router() tracker.Router {
 	})}
 	if d.Linear != nil {
 		trk.Linear = d.Linear
+	}
+	if d.Jira != nil {
+		trk.Jira = d.Jira
 	}
 	if d.Beadwork != nil {
 		trk.Beadwork = d.Beadwork
@@ -216,6 +219,9 @@ func headline(applied []refresh.Applied) string {
 		}
 		if a.Task != "" {
 			part += " private task closed"
+		}
+		if a.Ticket != "" {
+			part += " ticket to " + a.Ticket
 		}
 		switch {
 		case a.Tab != "":

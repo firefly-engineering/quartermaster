@@ -62,6 +62,10 @@ func TestLoadProjects(t *testing.T) {
 		{"no linear", "[projects.\"a/b\"]\n", ""},
 		{"linear moved to the worklog", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", "linear: moved to worklog.toml"},
 		{"linear table moved to the worklog", "[projects.\"a/b\".linear]\nteam = \"acme/ENG\"\nproject = \"Q4\"\n", "linear: moved to worklog.toml"},
+		{"jira is the worklog's", "[projects.\"a/b\"]\njira = { project = \"acme/ENG\" }\n", "jira: declare it in worklog.toml"},
+		{"jira table is the worklog's", "[projects.\"a/b\".jira]\nproject = \"acme/ENG\"\n", "jira: declare it in worklog.toml"},
+		{"jira site with no email", "[jira.acme]\napi_token_command = [\"k\"]\n", `jira."acme".email is not set`},
+		{"jira site with no command", "[jira.acme]\nemail = \"a@example.com\"\n", `jira."acme".api_token_command is not set`},
 		{"empty linear moved to the worklog", "[projects.\"a/b\"]\nlinear = {}\n", "linear: moved to worklog.toml"},
 		{"bad repo key", "[projects.\"ab\"]\n", `projects."ab"`},
 		{"unknown project key", "[projects.\"a/b\"]\nbogus = 1\n", "unknown key projects.\"a/b\".bogus"},
@@ -275,7 +279,9 @@ func TestNativeFilter(t *testing.T) {
 		{"project beadwork flag not allowed", "[projects.\"o/r\".filter]\nbeadwork = [\"--all\"]\n", tracker.Filter{}, tracker.Filter{}, "projects.\"o/r\".filter.beadwork: "},
 		{"beadwork flag without value", "[filter]\nbeadwork = [\"--label\"]\n", tracker.Filter{}, tracker.Filter{}, "filter.beadwork: --label: want a value"},
 		{"beadwork not a list", "[filter]\nbeadwork = \"--label x\"\n", tracker.Filter{}, tracker.Filter{}, "bosun.toml"},
-		{"unknown key still fails", "[filter]\ngithub = \"x\"\njira = \"y\"\n", tracker.Filter{}, tracker.Filter{}, "unknown key filter.jira"},
+		{"unknown key still fails", "[filter]\ngithub = \"x\"\ngitlab = \"y\"\n", tracker.Filter{}, tracker.Filter{}, "unknown key filter.gitlab"},
+		{"jira", "[filter]\njira = \"component = api\"\n" + projects, tracker.Filter{Jira: "component = api"}, tracker.Filter{Jira: "component = api"}, ""},
+		{"blank jira", "[filter]\njira = \" \"\n", tracker.Filter{}, tracker.Filter{}, "filter.jira: a blank query"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

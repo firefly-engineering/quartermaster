@@ -60,7 +60,7 @@ func priority(is tracker.Issue) int {
 //  2. an issue of a project in the profile in force, if one is;
 //  3. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
 //  4. the project's weight, higher first;
-//  5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then
+//  5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then
 //     its number (a beadwork task: its id), lowest first.
 //
 // A beadwork task's priority P0 to P4 has been mapped onto the same scale by its tracker
@@ -80,6 +80,7 @@ func byRank(a, b candidate) int {
 		strings.Compare(a.repo, b.repo),
 		strings.Compare(a.issue.Ref.Repo, b.issue.Ref.Repo),
 		strings.Compare(a.issue.Ref.Workspace, b.issue.Ref.Workspace),
+		strings.Compare(a.issue.Ref.Site, b.issue.Ref.Site),
 		strings.Compare(a.issue.Ref.Team, b.issue.Ref.Team),
 		cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
 		strings.Compare(a.issue.Ref.Task, b.issue.Ref.Task),
@@ -125,7 +126,7 @@ func (s *slots) add(c candidate, n int) {
 }
 
 // mentions reports whether text names issue is: by its ref (`o/r#7`, `acme/ENG-12`), by its URL,
-// or, for a Linear issue, by its bare identifier (`ENG-12`), or, for a beadwork task, by its bare
+// or, for a Linear issue or a Jira ticket, by its bare key (`ENG-12`), or, for a beadwork task, by its bare
 // id (`bw-a1b2`) or its `beadwork:` link. A name counts only as a whole word:
 // `o/r#7` is not in `o/r#70`, nor `ENG-1` in `ENG-12`.
 func mentions(text string, is tracker.Issue) bool {
@@ -133,9 +134,8 @@ func mentions(text string, is tracker.Issue) bool {
 	if is.URL != "" {
 		names = append(names, is.URL)
 	}
-	if is.Ref.Linear() {
-		names = append(names, is.Ref.Team+"-"+strconv.Itoa(is.Ref.N),
-			"https://linear.app/"+is.Ref.Workspace+"/issue/"+is.Ref.Team+"-"+strconv.Itoa(is.Ref.N))
+	if key := is.Ref.Key(); key != "" {
+		names = append(names, key, is.Ref.URL())
 	} else if is.Ref.Beadwork() {
 		names = append(names, is.Ref.Task)
 	} else {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -1784,5 +1785,51 @@ func TestRefreshConfig(t *testing.T) {
 		if _, err := Load(Options{Home: home, Config: write(t, bad)}); err == nil {
 			t.Errorf("%q: loaded without error", bad)
 		}
+	}
+}
+
+// A project names its Jira project, a site has credentials, and one Jira project is one repository's.
+func TestLoadProjectJira(t *testing.T) {
+	t.Parallel()
+	site := "[jira.acme]\nemail = \"ann@example.com\"\napi_token_command = [\"k\"]\n"
+	repo := "[projects.\"o/r\"]\naccounts = [\"claude\"]\njira = { project = \"acme/ENG\", in_progress = \"Doing\", done = \"Done\" }\n"
+	for _, tt := range []struct{ name, file, want string }{
+		{"valid", site + repo, ""},
+		{"no accounts", site + "[projects.\"o/r\"]\njira = { project = \"acme/ENG\" }\n", `projects."o/r".accounts`},
+		{"the owner's accounts", site + "[projects.\"o/*\"]\naccounts = [\"claude\"]\n[projects.\"o/r\"]\njira = { project = \"acme/ENG\", in_progress = \"Doing\" }\n", ""},
+		{"a trusted author", site + "trusted_authors = [\"jira:712020:ab\"]\n" + repo, ""},
+		{"a trusted author of no tracker", site + "trusted_authors = [\"712020:ab\"]\n" + repo, "jira:<accountId>"},
+		{"no credentials", repo, "[jira.acme]"},
+		{"no email", "[jira.acme]\napi_token_command = [\"k\"]\n" + repo, "email"},
+		{"no command", "[jira.acme]\nemail = \"ann@example.com\"\n" + repo, "api_token_command"},
+		{"not a project", site + "[projects.\"o/r\"]\njira = { project = \"ENG\" }\n", `jira project "ENG"`},
+		{"unknown key", site + "[projects.\"o/r\"]\njira = { project = \"acme/ENG\", x = \"x\" }\n", "unknown key"},
+		{"with linear", site + "[linear.acme]\napi_key_command = [\"k\"]\n[projects.\"o/r\"]\njira = { project = \"acme/ENG\" }\nlinear = { team = \"acme/ENG\" }\n", "linear"},
+		{"two repositories", site + repo + "[projects.\"o/s\"]\njira = { project = \"acme/ENG\" }\n", "acme/ENG"},
+		{"an owner's table", site + "[projects.\"o/*\"]\njira = { project = \"acme/ENG\" }\n", "jira"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("Load error = %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Jira["acme"].Trusted(); strings.Contains(tt.file, "trusted") && !slices.Equal(got, []string{"712020:ab"}) {
+				t.Errorf("trusted %q", got)
+			}
+			ref := tracker.Ref{Site: "acme", Team: "ENG", N: 1}
+			if j := cfg.Projects.Repos["o/r"].Jira; j == nil || j.InProgress != "Doing" || j.InReview != "" || cfg.Projects.JiraRepo(ref) != "o/r" {
+				t.Errorf("Jira = %+v, repo %q", j, cfg.Projects.JiraRepo(ref))
+			}
+			if cfg.Projects.CheckRepo(ref, "o/r") != nil || cfg.Projects.CheckRepo(ref, "o/s") == nil {
+				t.Error("the ticket is o/r's alone")
+			}
+		})
 	}
 }

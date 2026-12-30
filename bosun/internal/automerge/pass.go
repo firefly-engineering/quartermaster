@@ -43,6 +43,8 @@ type Pass struct {
 	// Linear reads the issue of a Linear-dispatched branch; nil when no Linear workspace is
 	// configured, which leaves such a PR's issue unread and its stack held.
 	Linear tracker.Tracker
+	// Jira reads the ticket of a Jira-dispatched branch; nil when no Jira site is configured.
+	Jira tracker.Tracker
 	// Beadwork reads the task of a branch named like a private task, in a project with a private
 	// tracker; nil when bw is not available, which leaves such a PR's task unread and its stack
 	// held.

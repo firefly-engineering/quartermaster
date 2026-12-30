@@ -2,7 +2,7 @@
 // the first tool of the quartermaster suite (ADR 0009).
 //
 // main is the one place that reads the process's environment, home, cwd and clock, finds
-// jj, git, gh and rex on PATH, and runs each Linear workspace's api_key_command; it passes
+// jj, git, gh and rex on PATH, and runs each Linear workspace's api_key_command and each Jira site's api_token_command; it passes
 // what it found down to every package.
 package main
 
@@ -885,6 +885,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, ClosingFlags: closingFlags(cfg, h), Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
+		Jira:     tracker.NewJira(&http.Client{Timeout: time.Minute}, jiraSites(cfg, h)),
 		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht), away), Machines: away, Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), TempDir: h.tmp, Decisions: decisionModule(cfg, h)}
 }
@@ -1052,6 +1053,23 @@ func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
 		})
 	}
 	return keys
+}
+
+// jiraSites are how the Jira sites in cfg are reached: each runs its api_token_command at most once,
+// when a Jira call first needs the token (tracker.JiraToken).
+func jiraSites(cfg config.Config, h host) map[string]tracker.JiraSite {
+	sites := make(map[string]tracker.JiraSite, len(cfg.Jira))
+	for name, j := range cfg.Jira {
+		argv := j.APITokenCommand
+		sites[name] = tracker.JiraSite{URL: tracker.JiraURL(name), Email: j.Email, Trusted: j.Trusted(), Token: tracker.JiraToken(name, func(ctx context.Context) ([]byte, error) {
+			path, err := h.lookPath(argv[0])
+			if err != nil {
+				return nil, err
+			}
+			return command.Run(ctx, path, "", h.environ, argv[1:])
+		})}
+	}
+	return sites
 }
 
 // jump focuses a pane in rex (ADR 0014): the one an item's marker records, or one named by id,

@@ -159,7 +159,7 @@ the cwd.
 
 ### Projects
 
-`[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues belong to it,
+`[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues or Jira tickets belong to it,
 which GitHub **identity** its work is done under, and which accounts its **perimeter** admits ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)),
 are not declared here: the worklog's config declares them once (`projects."<owner>/<repo>"`,
 `projects."<owner>/*"`, `[identity.<name>]`, and `[account.<name>] reserved`, spec §3), and bosun reads them through
@@ -174,7 +174,9 @@ linear = { team = "acme/ENG", project = "Checkout" }   # project is optional
 `team` is `<workspace>/<TEAM>` (the ref forms of ADR 0013, such as `acme/ENG`); `project` is a
 Linear project's name, non-empty when set, and narrows the team to that project. The worklog's load
 fails on a malformed `team` or an empty `project`. A `linear` key under a project in `bosun.toml`
-fails bosun's load, with a message that names `worklog.toml`: the two copies could drift. A tick
+fails bosun's load, with a message that names `worklog.toml`: the two copies could drift. A project
+that tracks its work in Jira has `jira = { project = "acme/ENG" }` there, `<site>/<KEY>`, under the same
+rule ([ADR 0034](adr/0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md)). A tick
 whose worklog cannot give the mapping (an older worklog with no `projects` verb, a failing
 command) fails both passes, which report each of their projects, instead of running with none.
 Load fails on a key that is not `owner/repo` or `<owner>/*`, or an unknown key.
@@ -319,39 +321,46 @@ filter = { github = "label:backend -label:blocked milestone:Q1" }
 # Linear: any IssueFilter, as a TOML table
 filter = { assignee = ["me"], linear = { priority = { lte = 2 }, project = { name = { eq = "Q4" } } } }
 
+[projects."acme/shop"]
+# Jira: a fragment of JQL
+filter = { assignee = ["me"], jira = "component = api AND sprint in openSprints()" }
+
 [projects."acme/infra"]
 # beadwork: `bw list` flags, for the project's private tasks
 filter = { assignee = ["me"], beadwork = ["--label", "backend", "--priority", "1"] }
 ```
 
 `assignee` lists tracker logins; an issue passes when it is assigned to any of them. `me` is
-the key's own user: GitHub's `@me`, Linear's viewer. Another login is a GitHub login, or a Linear
-user's display name (the nickname a mention uses, unique within the workspace). An empty or
-absent `assignee` is no assignee filter. An empty login, a blank `github` query, a `linear` that is not a table, or an unknown filter key
+the key's own user: GitHub's `@me`, Linear's viewer, Jira's `currentUser()`. Another login is a GitHub login, a Linear
+user's display name (the nickname a mention uses, unique within the workspace), or a Jira account id. An empty or
+absent `assignee` is no assignee filter. An empty login, a blank `github` or `jira` query, a `linear` that is not a table, or an unknown filter key
 fails the load.
 
 A top-level login applies to GitHub and Linear projects alike, but a GitHub login and a Linear
 display name rarely match, so an explicit login there can match nobody on one side. Keep the
 top-level filter to `me`, and put explicit logins in a project's own `filter`.
 
-`assignee` is the one field both trackers share. Each tracker also takes a native filter, which
-the other ignores:
+`assignee` is the one field the trackers share. Each tracker also takes a native filter, which
+the others ignore:
 
 - `github` is a string in [GitHub's issue search syntax](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests),
   passed to `gh issue list --search`.
 - `linear` is a table holding any Linear
   [`IssueFilter`](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql),
   sent as the JSON it decodes to.
+- `jira` is a fragment of [JQL](https://support.atlassian.com/jira-software-cloud/docs/use-advanced-search-with-jira-query-language-jql/),
+  with no `ORDER BY`.
 - `beadwork` is a list of `bw list` flags and their values, for a project's private tasks:
   `--type`, `--label`, `--priority` and `--grep`, each followed by one value. Any other flag, a
   flag with no value, or the `--flag=value` form fails the load, so a filter can only select:
   it never reads closed tasks, a status or a different output.
 
 A native filter only narrows. Bosun's own conditions (the `ready-for-agent` label, an open
-issue, the Linear team, and `assignee`) always apply: GitHub's query is wrapped as
+issue, the Linear team or Jira project, and `assignee`) always apply: GitHub's query is wrapped as
 `(<query>) is:open`, so even an `is:closed` or an `OR` cannot widen it (`gh` would otherwise
 drop its own open state when the query names a closed one), and Linear's filter is a sibling in
-`and: [<bosun's conditions>, <yours>]`. The two trackers' filters are not portable: a `github`
+`and: [<bosun's conditions>, <yours>]`. Jira's is put in parentheses after `AND`, and what it lists is
+checked again for the project, the label and an open state. The trackers' filters are not portable: a `github`
 query means nothing to Linear, nor a `linear` table to GitHub, so a top-level native filter
 suits only a setup whose projects all use that tracker. Put it in the projects' own `filter`.
 
@@ -366,7 +375,7 @@ the pass says why, its shared issues unaffected. A shared tracker's `me` stays i
 A mistake fails differently on each side. A GitHub query typo, such as a misspelled label,
 matches nothing rather than failing, so a project that suddenly has no new work may have a bad
 query: try it with `gh issue list --search`. Linear rejects an unknown field when bosun queries
-it, so an error appears at the pass and not when the config loads. The load checks only that
+it, so an error appears at the pass and not when the config loads, and so does Jira a JQL error. The load checks only that
 `github` is not blank and `linear` is a table; an unknown key under `[filter]` fails it.
 
 Each tracker filters server-side (`tracker.Tracker.Ready` takes the filter): GitHub runs
@@ -390,6 +399,26 @@ once, when a Linear call first needs it, and the key is never written in config.
 command's error carries its standard error only. The command is required (empty or missing fails
 the load), and a project that has a `dispatch` table or an `auto_merge` table and a Linear team
 (from the worklog's config) needs that team's workspace here; the tick fails when it does not. The dispatch pass and the merge pass call Linear.
+
+### Jira access
+
+`[jira.<site>]` is how bosun reaches a Jira Cloud site, `<site>.atlassian.net`, as the worklog's does
+([ADR 0034](adr/0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md)):
+
+```toml
+[jira.acme]
+email = "ann@example.com"
+api_token_command = ["security", "find-generic-password", "-s", "acme-jira", "-w"]
+```
+
+Both keys are required. The command prints the account's API token, and bosun runs it at most once, when a
+Jira call first needs it. A failing command's error names the site and the exit code, and nothing the
+command printed. A project that has a `dispatch` or an `auto_merge` table and a Jira project (from the
+worklog's config) needs that site here; the tick fails when it does not. A Jira project is one repository's,
+so none of the steps below apply to a ticket.
+
+bosun does not move a ticket's status itself: the `refresh` that every tick starts with does, to the
+statuses the worklog's config names ([spec §6](spec.md#6-mcp-tools)), and its warnings are printed.
 
 ### Which repo a Linear issue belongs to
 
@@ -499,7 +528,7 @@ may be negative.
 
 For each project that opted in, the pass lists the project's `ready-for-agent` issues, filtered
 by the project's [filter](#filter). A project with a `linear` entry gets them from its Linear
-team, otherwise from its GitHub repo. A Linear
+team, one with a `jira` entry from its Jira project, otherwise from its GitHub repo. A Linear
 issue is first resolved to a repo (above), and belongs to the project when that is it.
 
 #### Ready issues since the last pass
@@ -528,7 +557,7 @@ listing, a signature of the filter, and the ready issues as that pass left them.
 The [triage candidates](#which-issues) of an owner wildcard are kept the same way, under
 `triage <owner>/*`.
 
-Linear and private (beadwork) listings are not kept: they list in full every pass. The
+Linear, Jira and private (beadwork) listings are not kept: they list in full every pass. The
 expansion of an owner wildcard (`projects."<owner>/*"`) lists the owner's repos in full every
 tick; only the ready-issue and triage-candidate listings are incremental.
 
@@ -548,6 +577,7 @@ has been released and held anew.
   are read with `gh api repos/<repo>/issues/<n>/dependencies/blocked_by`.
 - **Linear**: an inverse `blocks` relation from an issue whose workflow state type is not
   `completed` or `canceled`.
+- **Jira**: an "is blocked by" link to a ticket whose status is not in a done category.
 - **Becoming unblocked.** Closing a blocker may not bump the blocked issue's `updated_at`, so
   the [incremental listing](#ready-issues-since-the-last-pass) would not return it until the
   daily full list. A blocked issue therefore stays in `ready.json` with its blockers, and at pick
@@ -561,9 +591,10 @@ has been released and held anew.
 
 Related issues go to one agent, as a **batch**
 ([ADR 0023](adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md)). Among the
-project's ready issues, GitHub's or Linear's, two are in one **group** when one blocks the other
+project's ready issues, GitHub's, Linear's or Jira's, two are in one **group** when one blocks the other
 or both have the same direct parent epic. An epic that spans repos gives a group per repo, and a
-sub-epic's issues group under the sub-epic.
+sub-epic's issues group under the sub-epic. Jira tickets are grouped by their links alone: their epic is
+not read.
 
 - An issue with an open blocker that is not a free ready issue of the same project waits, as
   [above](#blocked-issues), and so does everything that depends on it. The others group without it.
@@ -613,7 +644,7 @@ An issue is never picked when:
   The exceptions are a `DONE` triage record, which finished the triage and not the work, and a
   `DONE` issue record (or one with no kind) whose issue was **reopened on its tracker** since: bosun reopens the record
   ([spec §4.3](spec.md#43-transitions)) and dispatches it. That is a GitHub `reopened` event, a
-  Linear move from a closed workflow state to an open one, or a beadwork history `reopen` entry,
+  Linear or Jira move from a closed workflow state to an open one, or a beadwork history `reopen` entry,
   dated on or after the day the record closed and later than the one bosun last reopened it for
   (the record's `reopened`), so that work
   that finishes and leaves its issue open and ready is not started again. A `DROPPED` record is
@@ -670,15 +701,16 @@ unset no state is kept, no event is raised and an open one is closed.
 Candidates are ranked, and the first take the free slots:
 
 1. an issue an unsettled (not `DONE` or `DROPPED`) objective of today's note names, by its ref
-   (`acme/web#7`, `acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear its bare
+   (`acme/web#7`, `acme/ENG-12`, `jira:acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear and Jira its bare
    identifier (`ENG-12`) and for a private task its bare id (`bw-a1b2`), as a
    whole word: `acme/web#7` is not in `acme/web#70`, nor `bw-a1b2` in its child `bw-a1b2.1`;
 2. an issue of a project in the [profile](#profiles) in force, when one is;
 3. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
    GitHub's issues always have, sort last). Beadwork's P0 is urgent, P1 high, P2 medium, and P3
-   and P4 low; a task with no priority sorts with the none;
+   and P4 low; a task with no priority sorts with the none. Jira's Highest is urgent, High high, Medium
+   medium, Low and Lowest low, and a priority of another name is none;
 4. the project's `weight`, higher first;
-5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
+5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then its
    number, lowest (oldest) first, then a private task's id.
 
 A batch ranks among the single issues as the best of its [group](#related-issues).
@@ -987,7 +1019,7 @@ A [group](#related-issues) of two or more issues takes one slot and is started w
 3. `dispatch` with `"mode": "fresh"`, which claims the batch and every member at once (spec §9.2).
 
 The prompt is `/mass-implement acme/web #12 #14`, the members in dependency order (a Linear issue as
-`acme/ENG-12`), then a `Global context:` line with the URL of each distinct parent epic, if any.
+`acme/ENG-12`, a Jira ticket as `jira:acme/ENG-12`, whose text the worklog adds), then a `Global context:` line with the URL of each distinct parent epic, if any.
 
 The batch's tier is its members' when they share one, else `complex-implementation`. A member's is
 its record's own, else the one its label or project gives. The rituals and the quota
@@ -1041,7 +1073,7 @@ tick.
 
 ```toml
 [triage]                                  # optional
-trusted_authors = ["ann-bot"]             # logins that are yours or your agents', besides gh's own
+trusted_authors = ["ann-bot"]             # logins that are yours or your agents', besides gh's own; a Jira account is "jira:<accountId>"
 
 [projects."acme/web"]
 triage = true                             # off by default; needs the dispatch table below
@@ -1059,6 +1091,14 @@ of kind `triage` (`refresh` writes it, [ADR 0018](adr/0018-attention-reads-triag
 bosun writes it when the issue has no record at all). The
 [filter](#filter) does not apply: a new issue is rarely assigned. Linear and private
 (beadwork) issues are not triaged here, and a Linear project says so once.
+
+A project with a `jira` entry has its open tickets triaged by the same rules, epics left out, listed in
+full every pass. The ticket is the developer's when the account bosun reads Jira with, or a
+`jira:<accountId>` of `trusted_authors`, created it: a GitHub login there trusts no Jira account. Its
+agent reads and changes the ticket with the worklog's `ticket` tool, and puts the agent brief in its
+comment, under the heading `## Agent Brief`, never in the description. The worklog gives a worker the last such
+comment of the account it reads Jira with or of its own `[jira.<site>] trusted_authors` ([spec §3](spec.md#3-configuration)). A comment that another account edited is
+nobody's answer here either.
 
 A named project lists its own (`gh api repos/<repo>/issues`, through the
 [ETag cache](#the-etag-cache)). The projects of an `<owner>/*` table are answered from one search
@@ -1472,7 +1512,8 @@ There are no developer-specific defaults: the policy, and `[worklog]` if `worklo
 `PATH`, are the developer's. `gh` is looked up on `PATH`; both run with `tick`'s environment, so
 `gh` finds its own credentials. A malformed glob, a missing or non-positive cap, a project key
 that is not `owner/repo` or a relative `worklog.config` fails the load; a project with a Linear
-team (from the worklog) and no `[linear.<workspace>]` for it (see [Linear access](#linear-access))
+team (from the worklog) and no `[linear.<workspace>]` for it (see [Linear access](#linear-access)), or a Jira project and no
+`[jira.<site>]` ([Jira access](#jira-access)),
 fails the tick.
 
 Globs are matched against the repo-relative, slash-separated path, by whole segment: each
@@ -1499,7 +1540,7 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 
 | Gate | Passes when |
 |---|---|
-| `dispatched` | the head is in the repo, and the project's open records watch it: its branch names a checkout a `fresh` dispatch marker (`ws=`) records (`issue-<N>`, a Linear identifier or a batch's item id, spec §9.2), or starts with a `fresh`-dispatched batch's checkout name followed by `/` or `-` (or names one of that batch's members' issues), or the PR is the `pr` of an `IN_REVIEW` record of the project (a URL or `owner/repo#N`) that has a `ws` or belongs to a batch that has one, so a branch need not be named like the checkout. A record's `pr` only finds a PR: an `IN_REVIEW` record with a `pr` and no `ws` (nor a `fresh`-dispatched batch), as a hand-opened PR's, is not a dispatch (ADR 0016), and its PR is held on this gate. Both are read from the records with `worklog note read`, so the gate needs no journal: with none for today, the open records are still read and watched |
+| `dispatched` | the head is in the repo, and the project's open records watch it: its branch names a checkout a `fresh` dispatch marker (`ws=`) records (`issue-<N>`, a Linear identifier, a Jira key or a batch's item id, spec §9.2), or starts with a `fresh`-dispatched batch's checkout name followed by `/` or `-` (or names one of that batch's members' issues), or the PR is the `pr` of an `IN_REVIEW` record of the project (a URL or `owner/repo#N`) that has a `ws` or belongs to a batch that has one, so a branch need not be named like the checkout. A record's `pr` only finds a PR: an `IN_REVIEW` record with a `pr` and no `ws` (nor a `fresh`-dispatched batch), as a hand-opened PR's, is not a dispatch (ADR 0016), and its PR is held on this gate. Both are read from the records with `worklog note read`, so the gate needs no journal: with none for today, the open records are still read and watched |
 | `native-stack` | a stack of several PRs is exactly one open GitHub native stack (above); a lone PR passes |
 | `checks` | every check run on the head has completed as success, neutral or skipped, and every commit status is success; at least one check is reported. All checks count, not only the branch-protection's required ones |
 | `mergeable` | not a draft, and GitHub reports it mergeable (no conflicts); a mergeability GitHub has not computed yet holds the stack until the next pass |
@@ -1513,7 +1554,7 @@ A PR's issue is the one its branch names, or its watched record's ref when the P
 `gh`. A Linear identifier, `eng-412`, is read through the Linear tracker with the workspace's key:
 the project's Linear team (`acme/ENG`, from the worklog's config) gives the workspace, and the branch's prefix must be that
 team's key, compared without regard to case (a dispatch lowercases the identifier), so `eng-412`
-is `acme/ENG-412`. bosun never guesses a workspace. For a branch prefixed by a batch's checkout name (`<batch-id>/...` or `<batch-id>-...`), bosun checks the suffix as a GitHub or Linear issue, or else reads every member ref of the batch so any member's `no-automerge` or `ready-for-human` holds the whole stack. Both label gates then read that issue's
+is `acme/ENG-412`. bosun never guesses a workspace. In a project with a `jira` entry the prefix is its Jira project's key, and `eng-412` the ticket `jira:acme/ENG-412`, read with the site's token under the same rules. For a branch prefixed by a batch's checkout name (`<batch-id>/...` or `<batch-id>-...`), bosun checks the suffix as a GitHub, Linear or Jira issue, or else reads every member ref of the batch so any member's `no-automerge` or `ready-for-human` holds the whole stack. Both label gates then read that issue's
 labels as for a GitHub one: its `no-automerge` or `ready-for-human` holds the stack, their
 absence passes. An issue bosun cannot read fails the two gates closed with "its issue could not be
 checked" and the reason, never passing blind: a batch with no members, a branch whose prefix is not the

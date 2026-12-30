@@ -16,6 +16,7 @@ func TestRecordIDAndBranchOfARef(t *testing.T) {
 	}{
 		{"github", tracker.Ref{Repo: "acme/My_Repo.js", N: 3}, "my-repo-js-3", "acme-my-repo-js-3", "issue-3"},
 		{"linear", tracker.Ref{Workspace: "acme", Team: "ENG", N: 412}, "acme-eng-412", "acme-eng-412", "eng-412"},
+		{"jira", tracker.Ref{Site: "acme", Team: "ENG", N: 412}, "jira-acme-eng-412", "jira-acme-eng-412", "eng-412"},
 		{"beadwork", tracker.Ref{Repo: "o/r", Task: "BW-a1b2.3"}, "beadwork-bw-a1b2-3", "beadwork-o-r-bw-a1b2-3", "bw-a1b2-3"},
 		{"invalid", tracker.Ref{}, "", "", ""},
 	} {

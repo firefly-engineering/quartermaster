@@ -52,11 +52,13 @@ type Config struct {
 	Dispatch         *Limits `toml:"dispatch"` // the global cap; required once a project has a dispatch table
 	Pace             *Pace   `toml:"pace"`     // nil runs a full tick at every firing
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
-	Linear  map[string]LinearWorkspace `toml:"linear"`
-	GitHub  GitHub                     `toml:"github"`
-	Quota   Quota                      `toml:"quota"`
-	Account map[string]Account         `toml:"account"` // keyed by account name (ADR 0020, ADR 0025)
-	Triage  Triage                     `toml:"triage"`
+	Linear map[string]LinearWorkspace `toml:"linear"`
+	// Jira is each Jira Cloud site bosun calls, by name: its account's email and API token's command.
+	Jira    map[string]JiraSite `toml:"jira"`
+	GitHub  GitHub              `toml:"github"`
+	Quota   Quota               `toml:"quota"`
+	Account map[string]Account  `toml:"account"` // keyed by account name (ADR 0020, ADR 0025)
+	Triage  Triage              `toml:"triage"`
 }
 
 // Project is one project's entry in bosun.toml.
@@ -67,9 +69,14 @@ type Project struct {
 	Linear *LinearSource `toml:"-"`
 	// MovedLinear is the key's old home, which load refuses.
 	MovedLinear movedLinear `toml:"linear"`
-	AutoMerge   *AutoMerge  `toml:"auto_merge"`
-	Filter      *Filter     `toml:"filter"` // replaces the top-level filter whole
-	Dispatch    *Dispatch   `toml:"dispatch"`
+	// Jira says which Jira tickets belong to the project, from the worklog's config as Linear is
+	// ([Config.ResolveJira]). A project has one of the two at most.
+	Jira *JiraSource `toml:"-"`
+	// MovedJira is a copy of the key, which load refuses.
+	MovedJira movedJira  `toml:"jira"`
+	AutoMerge *AutoMerge `toml:"auto_merge"`
+	Filter    *Filter    `toml:"filter"` // replaces the top-level filter whole
+	Dispatch  *Dispatch  `toml:"dispatch"`
 	// Triage opts the project into the triage pass (docs/bosun.md), off by default. It needs a
 	// dispatch table, whose caps hold the triage agents too.
 	Triage bool `toml:"triage"`
@@ -142,6 +149,11 @@ func (c Config) validate() error {
 	for _, ws := range slices.Sorted(maps.Keys(c.Linear)) {
 		if err := c.Linear[ws].validate(); err != nil {
 			errs = append(errs, fmt.Errorf("linear.%q.%w", ws, err))
+		}
+	}
+	for _, site := range slices.Sorted(maps.Keys(c.Jira)) {
+		if err := c.Jira[site].validate(); err != nil {
+			errs = append(errs, fmt.Errorf("jira.%q.%w", site, err))
 		}
 	}
 	if c.Pace != nil {
@@ -337,12 +349,13 @@ func load(opts Options) (Config, error) {
 		Backoff  *Backoff                    `toml:"backoff"`
 		Dispatch **Limits                    `toml:"dispatch"`
 		Linear   *map[string]LinearWorkspace `toml:"linear"`
+		Jira     *map[string]JiraSite        `toml:"jira"`
 		GitHub   *GitHub                     `toml:"github"`
 		Quota    *Quota                      `toml:"quota"`
 		Account  *map[string]Account         `toml:"account"`
 		Pace     **Pace                      `toml:"pace"`
 		Triage   *Triage                     `toml:"triage"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account, Triage: &cfg.Triage, Pace: &cfg.Pace}
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, Jira: &cfg.Jira, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account, Triage: &cfg.Triage, Pace: &cfg.Pace}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

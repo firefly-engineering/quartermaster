@@ -197,8 +197,10 @@ func (a *asker) keep(ctx context.Context, d publish.Decision, what string) error
 
 // maybePrivate reports whether text of the run may be a private tracker's (ADR 0017): its work is a
 // private task, or a project of it has such a tracker, whose text a worker of the project may have
-// put in a report or a reviewer in a recommendation.
+// put in a report or a reviewer in a recommendation. A Jira ticket's text is as private, and so is
+// that of a project whose tickets are Jira's (ADR 0034).
 func (d Deps) maybePrivate(rec *record.Record, members []*record.Record, repo string) bool {
-	of := func(r *record.Record) bool { return d.Projects.HasPrivate(r.Repo) || d.Projects.HasPrivate(r.Ref.Repo) }
-	return private(rec, members) || d.Projects.HasPrivate(repo) || of(rec) || slices.ContainsFunc(members, of)
+	held := func(repo string) bool { return d.Projects.HasPrivate(repo) || d.Projects.Project(repo).Jira != nil }
+	of := func(r *record.Record) bool { return r.Ref.Jira() || held(r.Repo) || held(r.Ref.Repo) }
+	return private(rec, members) || held(repo) || of(rec) || slices.ContainsFunc(members, of)
 }

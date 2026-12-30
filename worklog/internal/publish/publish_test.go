@@ -132,6 +132,7 @@ func TestCheck(t *testing.T) {
 func TestBody(t *testing.T) {
 	t.Parallel()
 	own := tracker.Ref{Repo: "o/r", N: 7}
+	jira2 := tracker.Ref{Site: "acme", Team: "ENG", N: 2}
 	for _, tc := range []struct {
 		name, in   string
 		ref        tracker.Ref
@@ -153,6 +154,14 @@ func TestBody(t *testing.T) {
 			lose: []string{"<img", "<div>", "<!--"}},
 		{name: "linear", in: "Fixes ENG-1, fixes ENG-2", ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 2},
 			want: []string{"Fixes `ENG-1`", "fixes ENG-2"}, lose: []string{"Fixes ENG-2\n"}},
+		{name: "jira: the ticket is linked", in: "Fixes ENG-1, fixes ENG-2", ref: jira2,
+			want: []string{"Fixes `ENG-1`", "fixes ENG-2", "\n\nFixes [ENG-2](https://acme.atlassian.net/browse/ENG-2)"}},
+		{name: "jira: its line kept, once", in: "Body.\n\nFixes [ENG-2](https://acme.atlassian.net/browse/ENG-2)", ref: jira2,
+			lose: []string{"`", "browse/ENG-2)\n\nFixes"}},
+		{name: "jira: a batch's named members are linked", in: "Fixes ENG-2", members: []tracker.Ref{jira2, {Site: "acme", Team: "ENG", N: 3}},
+			want: []string{"Fixes [ENG-2](https://acme.atlassian.net/browse/ENG-2)"}, lose: []string{"ENG-3"}},
+		{name: "jira: no closing line", in: "Body.", ref: jira2, want: []string{"Fixes [ENG-2](https://acme.atlassian.net/browse/ENG-2)"}},
+		{name: "jira: a GitHub issue of its number", in: "Fixes o/r#2", ref: jira2, want: []string{"Fixes `o/r#2`"}},
 		{name: "private task", in: "body", ref: tracker.Ref{Repo: "o/r", Task: "bw-a1"},
 			lose: []string{"worklog record", "Fixes", "bw-a1"}},
 		{name: "batch member's keyword kept", in: "Fixes #8, fixes o/r#9 and fixes #10.", members: []tracker.Ref{{Repo: "o/r", N: 8}, {Repo: "o/r", N: 9}},

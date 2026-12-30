@@ -33,7 +33,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `internal/command/` | direct external process execution, bounded calls and program lookup |
 | `internal/decision/` | capped, structured model queries for automated workflow decisions |
 | `internal/exectest/` | test helpers for writing fake executables and scrubbed environments |
-| `internal/tracker/` | issue tracker abstraction with GitHub, Linear and beadwork implementations |
+| `internal/tracker/` | issue tracker abstraction with GitHub, Linear, Jira and beadwork implementations |
 | `internal/tracker/trackertest/` | in-memory fake issue tracker for tests |
 | `internal/identity/` | GitHub identity a project's work is done under: its gh login, commit author and signing key |
 | `internal/identity/identitytest/` | test helpers making identities with a gh login on disk |

@@ -83,6 +83,7 @@ const (
 	KeyClosed      = "closed"
 	KeyChanged     = "changed"
 	KeyReopen      = "reopened"
+	KeyTicketPoint = "ticket_point"
 	KeyDone        = "done"
 )
 
@@ -100,6 +101,19 @@ const (
 	KindEvent    = vocab.KindEvent
 	KindSend     = vocab.KindSend
 )
+
+// Point is a point of a ticket's work at which refresh moves it on Jira.
+type Point string
+
+// The points, in order. A ticket is never moved back to an earlier one.
+const (
+	PointInProgress Point = "in_progress"
+	PointInReview   Point = "in_review"
+	PointDone       Point = "done"
+)
+
+// Points are the points in order.
+func Points() []Point { return []Point{PointInProgress, PointInReview, PointDone} }
 
 // Record is one work item. Its fields are its frontmatter's known keys; every other key, its
 // order and its comments are kept by Bytes as they were read (the developer adds properties in
@@ -144,7 +158,10 @@ type Record struct {
 	// Reopened is the time, RFC 3339, of the reopening on the tracker that bosun last answered by
 	// reopening the record, so that one reopening starts the issue once; "" for none.
 	Reopened string
-	Done     bool // a manual-action record's checkbox; written when true or when the key exists
+	// TicketPoint is the last point of the work that refresh answered on Jira (ADR 0034), with a move of
+	// the record's ticket or by finding none to make, so that each is answered once; "" for none.
+	TicketPoint Point
+	Done        bool // a manual-action record's checkbox; written when true or when the key exists
 	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
 	// from the key; a new action record sets it. What makes a record an action is its Kind.
 	Checkbox bool
@@ -227,6 +244,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Changed, r.Reopened = str(KeyChanged), str(KeyReopen)
+	r.TicketPoint = Point(str(KeyTicketPoint))
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
 			return fmt.Errorf("%s: %w", KeyRef, err)
@@ -369,6 +387,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setStr(m, KeyChanged, r.Changed, true))
 	set(setStr(m, KeyReopen, r.Reopened, false))
+	set(setStr(m, KeyTicketPoint, string(r.TicketPoint), false))
 	set(setDone(m, r.Done, r.Checkbox))
 	for _, p := range r.props {
 		set(setStr(m, p.key, p.val, false))
@@ -437,7 +456,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyTicketPoint, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

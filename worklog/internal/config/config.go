@@ -82,6 +82,7 @@ type Config struct {
 	Quota       Quota              `toml:"quota"`   // how the accounts' quotas are paced
 	Projects    Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
 	Linear      map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
+	Jira        map[string]Jira    `toml:"jira"`    // keyed by the Jira Cloud site's name (ADR 0034)
 	Rituals     []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
@@ -526,6 +527,26 @@ type Linear struct {
 	APIKeyCommand []string `toml:"api_key_command"`
 }
 
+// Jira is one Jira Cloud site (ADR 0034): the account's email, and the command that prints its API
+// token, as an argv. main runs it at most once, when a Jira call first needs the token; the token is
+// never written in config.
+type Jira struct {
+	Email           string   `toml:"email"`
+	APITokenCommand []string `toml:"api_token_command"`
+	// TrustedAuthors are the accounts whose comments are the developer's word besides Email's own, so
+	// that one of them may hold a ticket's agent brief: `jira:<accountId>`, as bosun's are.
+	TrustedAuthors []string `toml:"trusted_authors"`
+}
+
+// Trusted is the account ids of TrustedAuthors.
+func (j Jira) Trusted() []string {
+	ids := make([]string, len(j.TrustedAuthors))
+	for i, a := range j.TrustedAuthors {
+		ids[i] = strings.TrimPrefix(a, tracker.JiraAuthor)
+	}
+	return ids
+}
+
 // DefaultRitualTimeout is how long a ritual's check may run when it names no timeout.
 const DefaultRitualTimeout = 30 * time.Second
 
@@ -789,6 +810,10 @@ type Project struct {
 	// here: bosun reads it through `worklog note projects`. refresh lists the team's issues awaiting triage (ADR 0018), not the
 	// repo's. Nil when the project's issues are its repo's.
 	Linear *LinearTeam `toml:"linear"`
+	// Jira is the project's shared tracker when it is a Jira project (ADR 0034), which is no other
+	// project's: declared here once, as Linear is. An owner's `<owner>/*` table has none. Nil when it
+	// is not Jira's.
+	Jira *JiraProject `toml:"jira"`
 	// Accounts is the project's perimeter (ADR 0024): the account names its work may use. Nil
 	// inherits the owner's `<owner>/*` table, else every non-reserved account. An explicit empty
 	// slice (`accounts = []`) overrides the owner table to admit no account.
@@ -865,6 +890,41 @@ type LinearTeam struct {
 	Project *string `toml:"project"`
 }
 
+// JiraProject names the Jira project a project's tickets live in, and the status a ticket moves to
+// at each point of its work. A point with no status moves nothing.
+type JiraProject struct {
+	Project    string `toml:"project"`     // <site>/<KEY>, such as acme/ENG
+	InProgress string `toml:"in_progress"` // when work on it starts
+	InReview   string `toml:"in_review"`   // when its pull request is open
+	Done       string `toml:"done"`        // when its pull request has merged
+}
+
+// JiraRepo is the owner/repo whose Jira project ref's ticket is in, "" when no project names it.
+func (p Projects) JiraRepo(ref tracker.Ref) string {
+	for repo, pr := range p.Repos {
+		if ref.Jira() && pr.Jira != nil && pr.Jira.Project == ref.Site+"/"+ref.Team {
+			return repo
+		}
+	}
+	return ""
+}
+
+// CheckRepo refuses to have a Jira ref in repo's records unless repo's project tracks its Jira
+// project: a ticket's text goes into its own project's work alone (ADR 0034). Any other ref passes.
+func (p Projects) CheckRepo(ref tracker.Ref, repo string) error {
+	if !ref.Jira() {
+		return nil
+	}
+	switch own := p.JiraRepo(ref); {
+	case own == "":
+		return fmt.Errorf("%s: no project tracks the Jira project %s/%s: set projects.\"<owner>/<repo>\".jira = { project = %q }",
+			ref, ref.Site, ref.Team, ref.Site+"/"+ref.Team)
+	case !strings.EqualFold(own, repo):
+		return fmt.Errorf("%s is a ticket of the project %s, not of %q", ref, own, repo)
+	}
+	return nil
+}
+
 // lookupFold returns m[key] when present, else the first entry whose key matches key
 // case-insensitively (in sorted key order, so lookups are deterministic).
 func lookupFold[V any](m map[string]V, key string) (V, bool) {
@@ -917,6 +977,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Linear != nil {
 			pr.Linear = r.Linear
+		}
+		if r.Jira != nil {
+			pr.Jira, pr.Linear = r.Jira, nil // a project has one shared tracker
 		}
 		if r.Accounts != nil {
 			pr.Accounts = r.Accounts
@@ -1140,6 +1203,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateProjectLinear(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateJira(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validatePrivate(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1199,6 +1265,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Quota     *Quota                    `toml:"quota"`
 		Projects  map[string]toml.Primitive `toml:"projects"`
 		Linear    map[string]Linear         `toml:"linear"`
+		Jira      map[string]Jira           `toml:"jira"`
 		Rituals   []Ritual                  `toml:"rituals"`
 		Review    *Review                   `toml:"review"`
 		Playpen   *Playpen                  `toml:"playpen"`
@@ -1239,6 +1306,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	}
 	cfg.Account = file.Account
 	cfg.Linear = file.Linear
+	cfg.Jira = file.Jira
 	cfg.Rituals = file.Rituals
 	cfg.SandboxDevshell = file.Devshell
 	cfg.Environment = file.Environment
@@ -1685,6 +1753,56 @@ func validateProjectLinear(cfg Config) error {
 		}
 		if _, ok := cfg.Linear[ws]; !ok {
 			return fmt.Errorf("projects.%s.linear.team: workspace %q needs a [linear.%s] with api_key_command", strconv.Quote(key), ws, ws)
+		}
+		return nil
+	})
+}
+
+// validateJira checks that every site has an account, and that every project's Jira project is a
+// `<site>/<KEY>` of one of them which no other project tracks, and that such a project names its
+// accounts: by default it would get every one that is not reserved, a personal one with them (ADR 0034).
+func validateJira(cfg Config) error {
+	for _, site := range slices.Sorted(maps.Keys(cfg.Jira)) {
+		j := cfg.Jira[site]
+		if strings.TrimSpace(j.Email) == "" {
+			return fmt.Errorf("jira.%s.email is not set: name the account the token is of", strconv.Quote(site))
+		}
+		if len(j.APITokenCommand) == 0 || j.APITokenCommand[0] == "" {
+			return fmt.Errorf("jira.%s.api_token_command is not set: name the command that prints the account's API token", strconv.Quote(site))
+		}
+		for _, a := range j.TrustedAuthors {
+			if id, ok := strings.CutPrefix(a, tracker.JiraAuthor); !ok || strings.TrimSpace(id) == "" {
+				return fmt.Errorf("jira.%s.trusted_authors: %q is not a Jira account: want %s<accountId>", strconv.Quote(site), a, tracker.JiraAuthor)
+			}
+		}
+	}
+	tracked := map[string]string{} // by Jira project, the project that tracks it
+	return eachProject(cfg.Projects, func(key string, pr Project) error {
+		j := pr.Jira
+		if j == nil {
+			return nil
+		}
+		at := "projects." + strconv.Quote(key) + ".jira"
+		if _, ok := wildcardOwner(key); ok {
+			return fmt.Errorf("%s: a Jira project is one repository's: name it in that project's own table", at)
+		}
+		if pr.Linear != nil {
+			return fmt.Errorf("%s: the project has a linear table too, and a project has one shared tracker", at)
+		}
+		site, _, err := tracker.ParseJiraProject(j.Project)
+		if err != nil {
+			return fmt.Errorf("%s.project: %w", at, err)
+		}
+		if _, ok := cfg.Jira[site]; !ok {
+			return fmt.Errorf("%s.project: site %q needs a [jira.%s] with email and api_token_command", at, site, site)
+		}
+		if other, ok := tracked[j.Project]; ok {
+			return fmt.Errorf("%s.project: %s is the Jira project of %s already", at, j.Project, other)
+		}
+		tracked[j.Project] = key
+		if cfg.Projects.Project(key).Accounts == nil {
+			return fmt.Errorf("%s: a ticket's text goes only to agents on the accounts that the project names, and it names none: "+
+				"set projects.%s.accounts, or its owner's", at, strconv.Quote(key))
 		}
 		return nil
 	})

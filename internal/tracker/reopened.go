@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ReopenReader tells when an issue was reopened: GitHub, Linear and beadwork implement it.
+// ReopenReader tells when an issue was reopened: GitHub, Linear, Jira and beadwork implement it.
 type ReopenReader interface {
 	// ReopenedAt is when the open issue ref was last reopened, zero for one that never was, or
 	// that is closed now.
@@ -19,6 +19,7 @@ type ReopenReader interface {
 var (
 	_ ReopenReader = (*GitHub)(nil)
 	_ ReopenReader = (*Linear)(nil)
+	_ ReopenReader = (*Jira)(nil)
 	_ ReopenReader = (*Beadwork)(nil)
 	_ ReopenReader = (*SyncedBeadwork)(nil)
 )

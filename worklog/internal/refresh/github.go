@@ -3,6 +3,7 @@ package refresh
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -14,6 +15,7 @@ type evidence struct {
 	to      note.State // 0: no move
 	summary string
 	reason  string
+	is      tracker.Issue // what was read, zero when it could not be
 }
 
 // github asks the tracker about ref once per refresh, and reads the answer as evidence (spec §11):
@@ -37,6 +39,13 @@ func (g *gatherer) ask(ctx context.Context, ref note.Ref) evidence {
 	if err != nil {
 		return evidence{reason: err.Error()}
 	}
+	e := read(ref, is)
+	e.is = is
+	return e
+}
+
+// read is what is, the issue or PR of ref, proves.
+func read(ref note.Ref, is tracker.Issue) evidence {
 	switch {
 	case is.State == tracker.Open:
 		return evidence{reason: ref.String() + " is open"}
@@ -47,6 +56,9 @@ func (g *gatherer) ask(ctx context.Context, ref note.Ref) evidence {
 	}
 	if ref.Linear() {
 		return linearEvidence(ref, is)
+	}
+	if ref.Jira() {
+		return jiraEvidence(ref, is)
 	}
 	if ref.Beadwork() {
 		return beadworkEvidence(ref, is)
@@ -79,6 +91,16 @@ func linearEvidence(ref note.Ref, is tracker.Issue) evidence {
 		return evidence{to: note.Dropped, summary: "Linear state duplicate: " + is.URL}
 	}
 	return evidence{reason: fmt.Sprintf("%s is closed as %q on Linear", ref, is.Reason)}
+}
+
+// jiraEvidence reads a finished Jira ticket (ADR 0034): DROPPED when it was resolved as not done or
+// as a duplicate, else DONE, the summary naming its status.
+func jiraEvidence(ref note.Ref, is tracker.Issue) evidence {
+	to := note.Done
+	if is.Reason == tracker.NotPlanned || is.Reason == tracker.Duplicate {
+		to = note.Dropped
+	}
+	return evidence{to: to, summary: fmt.Sprintf("Jira status %s (%s): %s", is.Status, strings.ReplaceAll(string(is.Reason), "_", " "), ref.URL())}
 }
 
 // beadworkEvidence reads a closed private task (ADR 0017): closed, whatever the reason bw

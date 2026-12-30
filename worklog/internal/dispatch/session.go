@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -104,10 +105,17 @@ func (s session) summary() string {
 
 // followUp is the prompt of a resumed session, which knows the work: the new instruction, after
 // enough for an agent that has none of it, as antigravity starts one when it finds no conversation.
-func (d Dispatcher) followUp(j job, instruction string) (string, error) {
-	what, read, private := "", "", false
+func (d Dispatcher) followUp(ctx context.Context, j job, instruction string) (string, error) {
+	what, read, private, tickets := "", "", false, ""
+	var err error
 	if j.ref != nil {
 		what, read, private = " ("+j.ref.String()+")", j.ref.URL(), j.ref.Beadwork()
+		if j.ref.Jira() {
+			if tickets, err = d.jiraText(ctx, *j.ref, j.repo); err != nil {
+				return "", err
+			}
+			tickets = "\n\n" + tickets
+		}
 	} else {
 		members, err := d.store().List(record.InBatch(j.rec.ID))
 		if err != nil {
@@ -121,6 +129,9 @@ func (d Dispatcher) followUp(j job, instruction string) (string, error) {
 			}
 		}
 		read = strings.Join(urls, " ")
+		if tickets, err = d.memberTickets(ctx, j); err != nil {
+			return "", err
+		}
 	}
 	text := "The " + send.Item(j.rec.ID) + what + " is dispatched to you again: continue the earlier work in this checkout."
 	if read != "" {
@@ -129,6 +140,7 @@ func (d Dispatcher) followUp(j job, instruction string) (string, error) {
 	if private {
 		text += " A private task's text never goes into a commit message or a pull request."
 	}
+	text += tickets
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
 		text += "\n\n" + instruction
 	}

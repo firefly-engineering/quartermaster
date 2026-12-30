@@ -67,6 +67,7 @@ type Pass struct {
 	Notes  Notes
 	GitHub tracker.Tracker // the GitHub projects' issues; nil when gh is not available
 	Linear tracker.Tracker // the Linear projects' issues; nil when there is none
+	Jira   tracker.Tracker // the Jira projects' tickets; nil when there is none
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), synced around its
 	// reads and writes; nil when none does. A project with a `private` table has its ready tasks
 	// listed with its shared issues, in one queue.
@@ -616,8 +617,8 @@ func (r *run) fail(repo string, err error) {
 	}
 }
 
-// issues lists the new work of project repo: its Linear team's issues when it has one, else
-// its own repo's.
+// issues lists the new work of project repo: its Linear team's or Jira project's issues when it
+// has one, else its own repo's.
 func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) {
 	pr := r.cfg.Projects[repo]
 	filter := r.cfg.ProjectFilter(repo)
@@ -626,6 +627,12 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 			return nil, errors.New("linear is not available")
 		}
 		return r.Linear.Ready(ctx, pr.Linear.Team, filter)
+	}
+	if pr.Jira != nil {
+		if r.Jira == nil {
+			return nil, errors.New("jira is not available")
+		}
+		return r.Jira.Ready(ctx, pr.Jira.Project, filter)
 	}
 	if r.GitHub == nil {
 		return nil, errors.New("gh is not available")
@@ -848,7 +855,7 @@ func (r *run) openBlockers(ctx context.Context, is tracker.Issue, in map[string]
 			inside = append(inside, b.Ref)
 			continue
 		}
-		if !b.Ref.Linear() && r.GitHub != nil {
+		if b.Ref.GitHub() && r.GitHub != nil {
 			cur, err := r.GitHub.Issue(ctx, b.Ref)
 			if err != nil {
 				return nil, fmt.Errorf("dispatch: %s: blocker %s: %w", is.Ref, b.Ref, err)
@@ -1015,6 +1022,8 @@ func (r *run) reopenedSince(ctx context.Context, ref tracker.Ref, it worklog.Ite
 	switch {
 	case ref.Linear():
 		trk = r.Linear
+	case ref.Jira():
+		trk = r.Jira
 	case ref.Beadwork():
 		trk = r.Beadwork
 	}

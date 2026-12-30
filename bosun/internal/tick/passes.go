@@ -103,7 +103,7 @@ func (r *run) settleTemplates(started []worklog.Started) {
 
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
 // calls neither gh nor the worklog. A Linear workspace in the config gives it Linear access, to
-// read the issue of a Linear-dispatched PR; a project with a private tracker gives it beadwork's, to
+// read the issue of a Linear-dispatched PR, as a Jira site gives it Jira's; a project with a private tracker gives it beadwork's, to
 // read the task of a PR dispatched from one.
 func (r *run) mergePass(ctx context.Context) error {
 	cfg, c, stdout, ev := r.cfg, r.clients, r.out, r.ev
@@ -123,6 +123,7 @@ func (r *run) mergePass(ctx context.Context) error {
 	p := automerge.Pass{
 		GitHubFor: r.reviews(),
 		Linear:    c.Linear,
+		Jira:      c.Jira,
 		Notes:     wl,
 		Out:       stdout,
 		Events:    ev,
@@ -145,8 +146,8 @@ func (r *run) reviews() automerge.ByProject {
 }
 
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; switchedOff is
-// the switched-off projects, of which it takes those that have one too. With neither, it calls neither gh, the worklog nor
-// Linear. A GitHub project's issues need gh; with it missing the pass reports each such project and still serves the Linear ones.
+// the switched-off projects, of which it takes those that have one too. With neither, it calls neither gh, the worklog,
+// Linear nor Jira. A GitHub project's issues need gh; with it missing the pass reports each such project and still serves the others.
 func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, switchedOff map[string]config.Project, q dispatch.Quota) error {
 	cfg, c, ev := r.cfg, r.clients, r.ev
 	off := projectsWith(switchedOff, func(p config.Project) bool { return p.Dispatch != nil })
@@ -158,7 +159,7 @@ func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, swi
 		failAll(ev, "dispatch", projectsWith(cfg.Projects, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Profile: r.profile, Changed: r.changed}
+	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Jira: c.Jira, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Profile: r.profile, Changed: r.changed}
 	if err := r.state.openDispatch(cfg); err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}

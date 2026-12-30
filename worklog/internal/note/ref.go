@@ -10,7 +10,7 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-// Ref is an issue or PR, `owner/repo#N` on GitHub, `<workspace>/<TEAM>-<N>` on Linear, or a
+// Ref is an issue or PR, `owner/repo#N` on GitHub, `<workspace>/<TEAM>-<N>` on Linear, `jira:<site>/<KEY>-<N>` on Jira, or a
 // beadwork task, `beadwork:owner/repo/<task>`, unambiguous across projects (ADR 0007, ADR 0013,
 // ADR 0017). It is tracker.Ref, which owns the parsing
 // and the URL form. The zero Ref is no ref.
@@ -21,7 +21,7 @@ type Ref = tracker.Ref
 func ParseRef(s, project string) (Ref, error) { return tracker.ParseRef(s, project) }
 
 // ItemsByRef returns the work items whose title opens with a link to r, an issue or a PR on
-// GitHub or Linear, in note order. The link's label is not read: `[#N]`, `[repo#N]` and any other name
+// GitHub, Linear or Jira, in note order. The link's label is not read: `[#N]`, `[repo#N]` and any other name
 // it.
 func (n *Note) ItemsByRef(r Ref) []*Item {
 	var out []*Item

@@ -12,18 +12,26 @@ const (
 	githubForm   = "owner/repo#N"
 	linearForm   = "<workspace>/<TEAM>-<N>"
 	beadworkForm = "beadwork:owner/repo/<task>"
+	jiraForm     = "jira:<site>/<KEY>-<N>"
 )
 
 // beadworkScheme starts a beadwork ref's URL: `beadwork:owner/repo/bw-a1b2` (ADR 0017).
 const beadworkScheme = "beadwork:"
 
-// ParseRef reads `owner/repo#N`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>`. A bare `#N` is read in project,
-// the `owner/repo` in scope; project "" puts none in scope. A bare `ENG-412` is refused, naming
-// the full Linear form.
+// jiraScheme starts a Jira ref: `jira:acme/ENG-412` (ADR 0034).
+const jiraScheme = "jira:"
+
+// jiraHost ends the host of a Jira Cloud site: `<site>.atlassian.net`.
+const jiraHost = ".atlassian.net"
+
+// ParseRef reads `owner/repo#N`, `<workspace>/<TEAM>-<N>`, `jira:<site>/<KEY>-<N>` or
+// `beadwork:owner/repo/<task>`. A bare `#N` is read in project, the `owner/repo` in scope; project
+// "" puts none in scope. A bare `ENG-412` is refused, naming the full Linear and Jira forms.
 //
 // A GitHub owner and repo are letters, digits, `-`, `_` and `.`. A Linear workspace is its URL
 // key: lowercase letters, digits and `-`. A team key is uppercase letters and digits starting
-// with a letter. The number is a positive decimal with no sign or leading zero. A beadwork task
+// with a letter. A Jira site is the name before `.atlassian.net`, with a workspace key's form, and
+// a Jira project's key has a team key's. The number is a positive decimal with no sign or leading zero. A beadwork task
 // id is a prefix, `-` and a suffix (see ValidTask).
 func ParseRef(s, project string) (Ref, error) {
 	if rest, ok := strings.CutPrefix(s, beadworkScheme); ok {
@@ -31,6 +39,13 @@ func ParseRef(s, project string) (Ref, error) {
 			return r, nil
 		}
 		return Ref{}, fmt.Errorf("ref %q: want %s", s, beadworkForm)
+	}
+	if rest, ok := strings.CutPrefix(s, jiraScheme); ok {
+		site, key, _ := strings.Cut(rest, "/")
+		if r, ok := jiraRef(site, key); ok {
+			return r, nil
+		}
+		return Ref{}, fmt.Errorf("ref %q: want %s", s, jiraForm)
 	}
 	if repo, num, ok := strings.Cut(s, "#"); ok {
 		if repo == "" {
@@ -41,7 +56,7 @@ func ParseRef(s, project string) (Ref, error) {
 		}
 		n, ok := number(num)
 		if !ok || !ValidRepo(repo) {
-			return Ref{}, fmt.Errorf("ref %q: want %s, %s or %s", s, githubForm, linearForm, beadworkForm)
+			return Ref{}, fmt.Errorf("ref %q: want %s, %s, %s or %s", s, githubForm, linearForm, jiraForm, beadworkForm)
 		}
 		return Ref{Repo: repo, N: n}, nil
 	}
@@ -49,10 +64,11 @@ func ParseRef(s, project string) (Ref, error) {
 		if r, ok := linearRef(workspace, key); ok {
 			return r, nil
 		}
-	} else if _, ok := linearKey(s); ok {
-		return Ref{}, fmt.Errorf("ref %q: a Linear ref needs its workspace, want %s, such as acme/%s", s, linearForm, s)
+	} else if _, ok := issueKey(s); ok {
+		return Ref{}, fmt.Errorf("ref %q: a Linear ref needs its workspace, want %s, such as acme/%s; a Jira one its site, want %s, such as jira:acme/%s",
+			s, linearForm, s, jiraForm, s)
 	}
-	return Ref{}, fmt.Errorf("ref %q: want %s, %s or %s", s, githubForm, linearForm, beadworkForm)
+	return Ref{}, fmt.Errorf("ref %q: want %s, %s, %s or %s", s, githubForm, linearForm, jiraForm, beadworkForm)
 }
 
 // ParseTeam reads a Linear team as `<workspace>/<TEAM>`, such as acme/ENG, with the workspace
@@ -65,9 +81,23 @@ func ParseTeam(s string) (workspace, team string, err error) {
 	return w, t, nil
 }
 
+// ParseJiraProject reads a Jira project as `<site>/<KEY>`, such as acme/ENG. It is the project form
+// Tracker.Ready takes on Jira.
+func ParseJiraProject(s string) (site, key string, err error) {
+	w, k, ok := strings.Cut(s, "/")
+	if !ok || !validWorkspace(w) || !validTeam(k) {
+		return "", "", fmt.Errorf("jira project %q: want <site>/<KEY>, such as acme/ENG", s)
+	}
+	return w, k, nil
+}
+
+// JiraURL is the address of a Jira Cloud site: `https://<site>.atlassian.net`.
+func JiraURL(site string) string { return "https://" + site + jiraHost }
+
 // RefFromURL reads the ref a tracker URL names: `https://github.com/<owner>/<repo>/issues/<N>`
 // (or `/pull/<N>`), `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which may carry a
-// trailing slug segment, or `beadwork:<owner>/<repo>/<task>`. ok is false for any other URL.
+// trailing slug segment, `https://<site>.atlassian.net/browse/<KEY>-<N>`, or
+// `beadwork:<owner>/<repo>/<task>`. ok is false for any other URL.
 func RefFromURL(raw string) (ref Ref, ok bool) {
 	if rest, ok := strings.CutPrefix(raw, beadworkScheme); ok {
 		return beadworkRef(rest)
@@ -92,17 +122,23 @@ func RefFromURL(raw string) (ref Ref, ok bool) {
 		}
 		return linearRef(parts[0], parts[2])
 	}
+	if site, ok := strings.CutSuffix(u.Host, jiraHost); ok && len(parts) == 2 && parts[0] == "browse" {
+		return jiraRef(site, parts[1])
+	}
 	return Ref{}, false
 }
 
-// URL is the ref's issue page: on GitHub, which redirects to a PR's; on Linear, without a slug;
+// URL is the ref's issue page: on GitHub, which redirects to a PR's; on Linear, without a slug; on Jira;
 // on beadwork, which has no page, its `beadwork:owner/repo/<task>` link.
 func (r Ref) URL() string {
 	if r.Beadwork() {
 		return beadworkScheme + r.Repo + "/" + r.Task
 	}
 	if r.Linear() {
-		return "https://linear.app/" + r.Workspace + "/issue/" + r.Team + "-" + strconv.Itoa(r.N)
+		return "https://linear.app/" + r.Workspace + "/issue/" + r.Key()
+	}
+	if r.Jira() {
+		return JiraURL(r.Site) + "/browse/" + r.Key()
 	}
 	return "https://github.com/" + r.Repo + "/issues/" + strconv.Itoa(r.N)
 }
@@ -111,9 +147,11 @@ func (r Ref) URL() string {
 func (r Ref) Valid() bool {
 	switch {
 	case r.Beadwork():
-		return r.Workspace == "" && r.Team == "" && r.N == 0 && ValidRepo(r.Repo) && ValidTask(r.Task)
+		return r.Workspace == "" && r.Site == "" && r.Team == "" && r.N == 0 && ValidRepo(r.Repo) && ValidTask(r.Task)
 	case r.Linear():
-		return r.Repo == "" && validWorkspace(r.Workspace) && validTeam(r.Team) && r.N >= 1
+		return r.Repo == "" && r.Site == "" && validWorkspace(r.Workspace) && validTeam(r.Team) && r.N >= 1
+	case r.Jira():
+		return r.Repo == "" && validWorkspace(r.Site) && validTeam(r.Team) && r.N >= 1
 	}
 	return r.Team == "" && ValidRepo(r.Repo) && r.N >= 1
 }
@@ -163,7 +201,7 @@ func ValidRepo(s string) bool {
 }
 
 func linearRef(workspace, key string) (Ref, bool) {
-	r, ok := linearKey(key)
+	r, ok := issueKey(key)
 	if !ok || !validWorkspace(workspace) {
 		return Ref{}, false
 	}
@@ -171,8 +209,18 @@ func linearRef(workspace, key string) (Ref, bool) {
 	return r, true
 }
 
-// linearKey reads `<TEAM>-<N>` into a Ref with no workspace.
-func linearKey(s string) (Ref, bool) {
+func jiraRef(site, key string) (Ref, bool) {
+	r, ok := issueKey(key)
+	if !ok || !validWorkspace(site) {
+		return Ref{}, false
+	}
+	r.Site = site
+	return r, true
+}
+
+// issueKey reads `<TEAM>-<N>`, a Linear identifier's form and a Jira key's, into a Ref with no
+// workspace and no site.
+func issueKey(s string) (Ref, bool) {
 	team, num, ok := strings.Cut(s, "-")
 	if !ok || !validTeam(team) {
 		return Ref{}, false

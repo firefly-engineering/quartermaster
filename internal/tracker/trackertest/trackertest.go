@@ -1,5 +1,6 @@
 // Package trackertest is a fake tracker for the tests of the packages that call one: issues
-// held in memory, answered as a tracker.Tracker, with every write logged. A call about an issue
+// held in memory, answered as a tracker.Tracker, with every write logged. JiraServer is a fake of
+// Jira's own API, for the tests that run the real client. A call about an issue
 // the test never added fails the read with tracker.ErrNotFound, as a tracker does.
 package trackertest
 
@@ -37,6 +38,7 @@ type Fake struct {
 
 	filed    []Filed
 	failFile map[string]error
+	public   map[string]bool
 }
 
 var _ tracker.Tracker = (*Fake)(nil)
@@ -44,6 +46,24 @@ var _ tracker.OwnerReader = (*Fake)(nil)
 var _ tracker.OwnerTriager = (*Fake)(nil)
 var _ tracker.Triager = (*Fake)(nil)
 var _ tracker.Filer = (*Fake)(nil)
+var _ tracker.PrivacyReader = (*Fake)(nil)
+
+// SetPublic makes repo a public repository: every other is private.
+func (f *Fake) SetPublic(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.public == nil {
+		f.public = map[string]bool{}
+	}
+	f.public[repo] = true
+}
+
+// Private implements [tracker.PrivacyReader].
+func (f *Fake) Private(_ context.Context, repo string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.public[repo], nil
+}
 
 // New is an empty fake.
 func New(t *testing.T) *Fake {
@@ -287,8 +307,11 @@ func (f *Fake) Comments(_ context.Context, ref tracker.Ref) ([]tracker.Comment, 
 }
 
 // inProject reports whether ref is in project: a GitHub or beadwork ref's `owner/repo`, or a
-// Linear ref's team, `<workspace>/<TEAM>`.
+// Linear ref's team, `<workspace>/<TEAM>`, or a Jira ref's project, `<site>/<KEY>`.
 func inProject(ref tracker.Ref, project string) bool {
+	if ref.Jira() {
+		return ref.Site+"/"+ref.Team == project
+	}
 	if ref.Linear() {
 		return ref.Workspace+"/"+ref.Team == project
 	}
@@ -388,7 +411,7 @@ func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]t
 	f.mu.Lock()
 	var projects []string
 	for _, ref := range f.order {
-		if o, _, _ := strings.Cut(ref.Repo, "/"); !ref.Linear() && !ref.Beadwork() && strings.EqualFold(o, q.Owner) && !slices.Contains(projects, ref.Repo) {
+		if o, _, _ := strings.Cut(ref.Repo, "/"); ref.GitHub() && strings.EqualFold(o, q.Owner) && !slices.Contains(projects, ref.Repo) {
 			projects = append(projects, ref.Repo)
 		}
 	}
@@ -422,7 +445,7 @@ func (f *Fake) TriageCandidatesInOwner(_ context.Context, owner string, since ti
 		is := f.issues[ref]
 		o, _, _ := strings.Cut(ref.Repo, "/")
 		changed := !f.updated[ref].IsZero() && !f.updated[ref].Before(since)
-		if ref.Linear() || ref.Beadwork() || !strings.EqualFold(o, owner) || since.IsZero() && !tracker.ListedForTriage(*is) || !since.IsZero() && !changed {
+		if !ref.GitHub() || !strings.EqualFold(o, owner) || since.IsZero() && !tracker.ListedForTriage(*is) || !since.IsZero() && !changed {
 			continue
 		}
 		c := clone(*is)

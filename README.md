@@ -118,12 +118,13 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 | `verdict` | `carryover_verdict` | removed: the journal has no carry-over |
 | `migrate` | `migrate` | turns the open work of the old layout into records |
 | `dashboard` | `dashboard` | writes `Work items.base` and `Dashboard.md`, for Obsidian |
-| `refresh` | `refresh` | reconciles the records with GitHub, Linear and rex |
+| `refresh` | `refresh` | reconciles the records with GitHub, Linear, Jira and rex |
 | `rituals` | `rituals` | runs the configured rituals' checks and keeps their records |
-| `projects` | `projects_read` | lists the configured projects and `<owner>/*` tables, with their Linear teams and effective accounts |
+| `projects` | `projects_read` | lists the configured projects and `<owner>/*` tables, with their Linear teams or Jira projects and effective accounts |
 | `send` | `prompt_send` | sends a record's prompt to its session |
 | `dispatch` | `task_dispatch` | starts work on a ref or a record, in its project's session or a fresh agent |
 | `private_task` | `private_task` | writes to a project's private tracker |
+| `ticket` | `ticket` | reads or changes a Jira ticket, for the agent that works on it |
 
 The write tools change the vault through one lock, check, rename and commit sequence
 ([ADR 0006](docs/adr/0006-mutations-lock-check-rename-commit.md)), one jj change each, and
@@ -191,7 +192,7 @@ branch and agent are named after the id. It claims the record, `IN_PROGRESS`, be
 agent, and refuses one that is already claimed or closed. Mode `session`, the default, sends the record's
 prompt, or `/implement <url>`, to the project's session as `worklog send` does,
 and records the pane. Mode `fresh` creates the ref's checkout at
-`<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's lowercased identifier, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
+`<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's or Jira ticket's lowercased key, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
 `git worktree add -b issue-<N>` when the project has no `.jj`
 ([ADR 0004](docs/adr/0004-dispatch-isolates-in-a-jj-workspace.md)), and reuses one that exists
 for the ref. It then starts the agent of the channel the record's tier resolves to (`default`'s minimum model when it

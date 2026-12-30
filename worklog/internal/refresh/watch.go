@@ -77,7 +77,7 @@ func openRefs(recs []*record.Record) map[string]map[string]tracker.Ref {
 			continue // never read (Gather)
 		}
 		ref := rec.Ref
-		if !rec.Open() || ref == (tracker.Ref{}) || ref.Linear() || ref.Beadwork() {
+		if !rec.Open() || !ref.GitHub() {
 			continue
 		}
 		owner, _, _ := strings.Cut(strings.ToLower(ref.Repo), "/")

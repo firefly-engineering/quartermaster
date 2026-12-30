@@ -15,6 +15,7 @@ import (
 //   - GitHub, `owner/repo#N`: `<repo>-<N>`, the repo name only, lowercased, any run of other
 //     characters turned into one `-`: `quartermaster-268`.
 //   - Linear, `<workspace>/<TEAM>-<N>`: `<workspace>-<team>-<N>`, lowercased: `acme-eng-412`.
+//   - Jira, `jira:<site>/<KEY>-<N>`: `jira-<site>-<key>-<N>`, lowercased: `jira-acme-eng-412`.
 //   - beadwork, `beadwork:owner/repo/<task>`: `beadwork-<task>`, the task lowercased with any
 //     other character turned into `-`: `beadwork-bw-a1b2`.
 //
@@ -29,7 +30,9 @@ func RecordID(ref tracker.Ref) string {
 	case ref.Beadwork():
 		return "beadwork-" + tracker.TaskName(ref.Task)
 	case ref.Linear():
-		return Dashed(ref.Workspace + "-" + ref.Team + "-" + strconv.Itoa(ref.N))
+		return Dashed(ref.Workspace + "-" + ref.Key())
+	case ref.Jira():
+		return Dashed("jira-" + ref.Site + "-" + ref.Key())
 	}
 	_, name, _ := strings.Cut(ref.Repo, "/")
 	return Dashed(name) + "-" + strconv.Itoa(ref.N)
@@ -37,14 +40,14 @@ func RecordID(ref tracker.Ref) string {
 
 // QualifiedRecordID is the id a record takes when RecordID is another ref's: the owner joins the name,
 // `<owner>-<repo>-<N>` (`b-web-12`), and a beadwork task's repo does too,
-// `beadwork-<owner>-<repo>-<task>`. A Linear ref's id names its workspace already, so its
-// QualifiedRecordID is RecordID. "" for an invalid ref.
+// `beadwork-<owner>-<repo>-<task>`. A Linear ref's id names its workspace
+// already, and a Jira ref's its site, so their QualifiedRecordID is RecordID. "" for an invalid ref.
 func QualifiedRecordID(ref tracker.Ref) string {
 	if !ref.Valid() {
 		return ""
 	}
 	switch {
-	case ref.Linear():
+	case ref.Linear(), ref.Jira():
 		return RecordID(ref)
 	case ref.Beadwork():
 		return "beadwork-" + Dashed(ref.Repo) + "-" + tracker.TaskName(ref.Task)
@@ -72,7 +75,8 @@ const IssueBranchPrefix = "issue-"
 
 // Branch names a ref's work: the workspace directory, jj workspace and git branch of its fresh
 // dispatch (spec §9.2). It is issue-<N> for a GitHub issue, a Linear issue's lowercased
-// identifier (eng-412), which Linear's GitHub integration links a PR from (ADR 0013), and a
+// identifier (eng-412), which Linear's GitHub integration links a PR from (ADR 0013), a Jira
+// ticket's lowercased key, the same form (ADR 0034), and a
 // beadwork task's id lowercased (bw-a1b2). "" for an invalid ref.
 func Branch(ref tracker.Ref) string {
 	switch {
@@ -80,8 +84,8 @@ func Branch(ref tracker.Ref) string {
 		return ""
 	case ref.Beadwork():
 		return tracker.TaskName(ref.Task)
-	case ref.Linear():
-		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
+	case ref.Linear(), ref.Jira():
+		return strings.ToLower(ref.Key())
 	}
 	return IssueBranchPrefix + strconv.Itoa(ref.N)
 }

@@ -57,3 +57,5 @@ it unambiguous across repos.
 - Amends ADR 0007 and spec §1.
 - Amended by [ADR 0017](0017-a-project-may-have-a-private-tracker.md): a project has one shared
   tracker, and may have a private one.
+- Amended by [ADR 0034](0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md): Jira is a third
+  shared tracker, whose refs start with `jira:`.

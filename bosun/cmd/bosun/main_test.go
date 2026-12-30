@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 func testHost(home string) host {
-	return host{getenv: func(string) string { return "" }, home: home,
+	return host{getenv: func(string) string { return "" }, home: home, jira: tracker.JiraURL,
 		lookPath: func(name string) (string, error) { return "", errors.New("not found: " + name) }}
 }
 
@@ -263,6 +264,7 @@ func TestConfigCheck(t *testing.T) {
 		name, body, want string
 	}{
 		{"unknown key", "bogus = 1\n", "unknown key bogus"},
+		{"copied jira", "[projects.\"o/r\"]\njira = { project = \"acme/ENG\" }\n", "jira: declare it in worklog.toml"},
 		{"moved linear", "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", "linear: moved to worklog.toml"},
 	} {
 		f := filepath.Join(dir, tt.name+".toml")
