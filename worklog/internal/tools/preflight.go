@@ -18,7 +18,7 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses  []HarnessPreflight  `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Harnesses  []HarnessPreflight  `json:"harnesses" jsonschema:"every configured harness, by name, for the projects with no environment, named or by default; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
 	Machines   []MachinePreflight  `json:"machines,omitempty" jsonschema:"every configured machine, by name (ADR 0033); absent when none is"`
 	Identities []IdentityPreflight `json:"identities,omitempty" jsonschema:"each GitHub identity that a project names and whose own github_minter does not resolve, by name: the sandboxed runs of its projects alone are refused"`
 }

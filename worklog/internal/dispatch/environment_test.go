@@ -53,6 +53,47 @@ func TestFreshNamedEnvironmentIsNeverUnboxed(t *testing.T) {
 	}
 }
 
+// The default environment boxes a project that no table covers, on a harness with no sandbox key, and the
+// record keeps its name.
+func TestFreshDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	f.names(config.Environment{Kind: config.KindPlaypen})
+	f.d.Config.Account = minted
+	f.d.Config.Projects.Wildcards, f.d.Config.Projects.Environment = nil, "box"
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); len(env.Prepared()) != 1 || r.Environment != "box" || !Boxed(f.d.Config, r) {
+		t.Errorf("prepared %+v, record %+v", env.Prepared(), r)
+	}
+}
+
+// `config check` looks at a repo that no table covers too, once a default environment says where it works.
+func TestCheckDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Account:     minted,
+		Harness:     map[string]config.Harness{"claude": {Kind: "claude"}},
+		Models:      []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
+		TierMinimum: map[string]string{config.DefaultTier: "m"},
+		Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}},
+		Machine:     map[string]config.Machine{"ash": {Capabilities: []string{"host"}}}, // offers no playpen
+	}
+	if errs := CheckEnvironments(cfg, nil); len(errs) != 0 {
+		t.Errorf("with no default: %v", errs)
+	}
+	cfg.Projects.Environment = "box"
+	if errs := CheckEnvironments(cfg, nil); len(errs) != 1 || !strings.Contains(errs[0].Error(), `no [projects] table covers ("*/*" here), in the default environment "box": `) {
+		t.Errorf("errors %v", errs)
+	}
+	cfg.Machine["ash"] = config.Machine{Capabilities: []string{"playpen"}}
+	if errs := CheckEnvironments(cfg, nil); len(errs) != 0 {
+		t.Errorf("on a machine that offers it: %v", errs)
+	}
+}
+
 // The host environment is the project's choice over its harness's sandbox key: the agent starts
 // with no boundary, with none of the sandbox's arguments.
 func TestFreshHostEnvironment(t *testing.T) {

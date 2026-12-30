@@ -22,7 +22,7 @@ import (
 // §9.2): it builds what the runs of the vm environment called name start from, its base and the
 // template of the project, or of every project the config lists that names it, and prints what it did.
 // A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
-// are not listed. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
+// are not listed, and so is the default environment when it is that one. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
 //
 // With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen on that machine, another
 // than this one, start from (prepareMachine).
@@ -78,6 +78,9 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 				}
 			}
 			err = errors.Join(append(errs, ctx.Err())...)
+		}
+		if in, _ := cfg.EnvironmentOf(config.AnyRepo); repo == "" && in == name {
+			say(fmt.Sprintf("projects.environment is %s: a project that takes it with no table of its own is not prepared: run `worklog environment prepare %s <owner>/<repo>` for each", name, name))
 		}
 		for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
 			if repo == "" && cfg.Projects.Wildcards[owner].Environment == name {

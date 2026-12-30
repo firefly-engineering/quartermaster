@@ -60,7 +60,7 @@ func configured(cfg config.Config, name string) error {
 }
 
 // Unfit is why a new run of repo on harness cannot work where it would, nil when it can: its
-// environment, one of envs, is not configured, or does not allow what the project needs. The harness matters only for a project that names no environment.
+// environment, one of envs, is not configured, or does not allow what the project needs. The harness matters only for a project with no environment, named or by default.
 func Unfit(cfg config.Config, envs environment.Environments, repo, harness string) error {
 	if name, _ := cfg.EnvironmentOf(repo); name != "" {
 		if err := configured(cfg, name); err != nil {
@@ -125,7 +125,8 @@ func allowed(cfg config.Config, envs environment.Environments, repo, kind string
 
 // CheckEnvironments is what cfg's environments and machines lack: each environment a key its kind needs,
 // and each configured project or owner whose runs would lack a need, on any harness its work
-// may use when nothing says how they are isolated.
+// may use when nothing says how they are isolated. With a default environment, a repo that no table covers is
+// checked as one that is.
 func CheckEnvironments(cfg config.Config, envs environment.Environments) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
@@ -138,7 +139,11 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 			errs = append(errs, noRoot(name))
 		}
 	}
-	for _, key := range cfg.Projects.Keys() {
+	keys := cfg.Projects.Keys()
+	if cfg.Projects.Environment != "" {
+		keys = append(keys, config.AnyRepo)
+	}
+	for _, key := range keys {
 		harnesses := []string{""}
 		if cfg.Isolations(key) == nil {
 			harnesses = harnessesOf(cfg, key, cfg.Models)
@@ -156,6 +161,11 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 		if cfg.Placed(key) && len(errs) == before {
 			if err := unstartable(cfg, envs, key); err != nil {
 				errs = append(errs, err)
+			}
+		}
+		if key == config.AnyRepo {
+			for i, err := range errs[before:] {
+				errs[before+i] = fmt.Errorf("a repo that no [projects] table covers (\"*/*\" here), in the default environment %q: %w", cfg.Projects.Environment, err)
 			}
 		}
 	}

@@ -15,7 +15,7 @@
 // [Config.Isolations], and the closed list of [Config.Capabilities] (ADR 0033).
 //
 // environment.go holds the `[environment.<name>]` tables, the `vm` kind's keys and those it is
-// Missing, and the environment a project or its owner names (ADR 0032): [Place], where a run
+// Missing, and the environment a project or its owner names, else the default one (ADR 0032): [Place], where a run
 // works (its record's environment else its project's, chosen between here alone) and what follows
 // from it (Boxed, whether it is sandboxed; CanBox; CanReview, what a reviewer can run on; Claim,
 // what its record keeps), [Config.Boxable] (what playpen can run), [Config.ReviewEnvironment] (the one
@@ -637,7 +637,7 @@ type Harness struct {
 	// agy to ask.
 	TrustFile string `toml:"trust_file"`
 	// Sandbox is the deprecated form of a playpen environment: "playpen" runs inside playpen every
-	// fresh dispatch on the harness whose project names no environment (ADR 0025, ADR 0032); empty
+	// fresh dispatch on the harness whose project has no environment, named or by default (ADR 0025, ADR 0032); empty
 	// runs it unconfined. Whether a run is sandboxed is Config.Boxed's to say, never this key's. Only kinds
 	// claude and antigravity may set it. Session agents are never wrapped.
 	Sandbox string `toml:"sandbox"`
@@ -788,12 +788,15 @@ func (ch Channel) Quota(h Harness) quota.Quota {
 
 // Projects locates every GitHub repo's checkout by convention, at <Root>/<owner>/<repo>; an
 // entry in Wildcards (`<owner>/*`) applies to every repo of that owner, and an entry in Repos
-// overrides it key by key. In TOML all three live in the projects table: `root` is a string,
-// every other key an owner/repo or `<owner>/*` table, and no owner/repo is named root.
+// overrides it key by key. In TOML they all live in the projects table: `root` and `environment` are
+// strings, every other key an owner/repo or `<owner>/*` table, and no owner/repo is named as either.
 type Projects struct {
-	Root      string             // projects.root
-	Repos     map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
-	Wildcards map[string]Project // projects."<owner>/*", keyed by owner (ADR 0024)
+	Root string // projects.root
+	// Environment is projects.environment, the default environment: the [environment.<name>] of every
+	// project that neither names one nor has an owner that does, one no table covers included. "" is none.
+	Environment string
+	Repos       map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
+	Wildcards   map[string]Project // projects."<owner>/*", keyed by owner (ADR 0024)
 	// PrivateOff is the projects whose private tracker main turned off at startup, by owner/repo,
 	// each with why: its remote is not one of the checkout's (ADR 0017). Not a file key.
 	PrivateOff map[string]string
@@ -836,7 +839,8 @@ type Project struct {
 	// impurely: a vm's guest then does. Nil inherits the owner's, else is false (IsDevenv).
 	Devenv *bool `toml:"devenv"`
 	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
-	// the owner's `<owner>/*` table's, else leaves it to each harness's sandbox.
+	// the owner's `<owner>/*` table's, else the default one (Projects.Environment), else leaves it to
+	// each harness's sandbox.
 	Environment string `toml:"environment"`
 	// Needs is what a run of the project needs of its machine and its environment, each one of
 	// Config.Capabilities. Nil inherits the owner's; an explicit empty list needs nothing.
@@ -951,6 +955,10 @@ func (p Projects) owner(repo string) (Project, bool) {
 	return lookupFold(p.Wildcards, owner)
 }
 
+// AnyRepo stands for every repo that no projects table covers. It is no key of the table, and Project
+// resolves it as it does such a repo.
+const AnyRepo = "*/*"
+
 // HasPrivate reports whether the config gives repo a private tracker (ADR 0017), one main turned
 // off (PrivateOff) included: its text may still be in the project's records and reports.
 func (p Projects) HasPrivate(repo string) bool {
@@ -960,7 +968,8 @@ func (p Projects) HasPrivate(repo string) bool {
 
 // Project resolves repo, an owner/repo: starting from its owner's `<owner>/*` table when one
 // exists, its own entry in Repos overrides each field key by key (both matched exact first, then
-// case-insensitively). Its checkout is its entry's path, else <Root>/<owner>/<repo> ("" when
+// case-insensitively). With neither naming an environment, it is the default one, which leaves the
+// isolation of either in force. Its checkout is its entry's path, else <Root>/<owner>/<repo> ("" when
 // Root is unset); its workspace label is its entry's, or "" for the caller to find in rex's live
 // state (spec §9.2). A project whose private tracker main turned off (PrivateOff) has Private
 // cleared.
@@ -1016,6 +1025,7 @@ func (p Projects) Project(repo string) Project {
 			pr.Isolation = r.Isolation // an environment of its own says how it is isolated too
 		}
 	}
+	pr.Environment = cmp.Or(pr.Environment, p.Environment)
 	if _, off := lookupFold(p.PrivateOff, repo); off {
 		pr.Private = nil
 	}
@@ -1252,7 +1262,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	// The projects table holds the root string beside owner/repo tables, so it is decoded key
+	// The projects table holds two strings, root and environment, beside owner/repo tables, so it is decoded key
 	// by key. vault and dispatch decode into cfg in place, keeping the defaults the file omits;
 	// harness, model and tier_minimum, when the file has them, replace the built-in tables whole.
 	file := struct {
@@ -1316,9 +1326,15 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.Identity = file.Identity
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
-		if key == "root" {
+		switch key {
+		case "root":
 			if err := md.PrimitiveDecode(v, &cfg.Projects.Root); err != nil {
 				return fmt.Errorf("%s: projects.root: %w", path, err)
+			}
+			continue
+		case "environment":
+			if err := md.PrimitiveDecode(v, &cfg.Projects.Environment); err != nil {
+				return fmt.Errorf("%s: projects.environment: %w", path, err)
 			}
 			continue
 		}
@@ -1334,7 +1350,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 			continue
 		}
 		if !validRef(key) {
-			return fmt.Errorf("%s: projects.%s: want root, owner/repo or <owner>/*", path, strconv.Quote(key))
+			return fmt.Errorf("%s: projects.%s: want environment, root, owner/repo or <owner>/*", path, strconv.Quote(key))
 		}
 		var p Project
 		if err := md.PrimitiveDecode(v, &p); err != nil {
@@ -1682,8 +1698,20 @@ func validateAccounts(cfg Config) error {
 		return err
 	}
 	allTiers := append([]string{DefaultTier}, tiers...)
-	if err := checkPerimeter(cfg, "default perimeter (non-reserved accounts)", accountSet(cfg.DefaultAccounts()), allTiers, nil); err != nil {
+	const byDefault = "default perimeter (non-reserved accounts)"
+	if err := checkPerimeter(cfg, byDefault, accountSet(cfg.DefaultAccounts()), allTiers, nil); err != nil {
 		return err
+	}
+	playpenCan := func(at, key, in string) error {
+		if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, cfg.Boxable); err != nil {
+			return fmt.Errorf("%w that %s can run: that takes a claude or antigravity harness whose account sets model_minter and github_minter", err, in)
+		}
+		return nil
+	}
+	if name, env := cfg.EnvironmentOf(AnyRepo); env.Kind == KindPlaypen {
+		if err := playpenCan(byDefault, AnyRepo, fmt.Sprintf("the default environment %q", name)); err != nil {
+			return err
+		}
 	}
 	for _, key := range cfg.Projects.Keys() {
 		at := "projects." + strconv.Quote(key)
@@ -1695,8 +1723,8 @@ func validateAccounts(cfg Config) error {
 			if name, env := cfg.EnvironmentOf(key); env.Kind == KindPlaypen {
 				in = fmt.Sprintf("its environment %q", name)
 			}
-			if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, cfg.Boxable); err != nil {
-				return fmt.Errorf("%w that %s can run: that takes a claude or antigravity harness whose account sets model_minter and github_minter", err, in)
+			if err := playpenCan(at, key, in); err != nil {
+				return err
 			}
 		}
 	}

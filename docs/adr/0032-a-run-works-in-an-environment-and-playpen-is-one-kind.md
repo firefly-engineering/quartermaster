@@ -248,3 +248,30 @@ accounts for. It was made with the implementation, and is the developer's to con
 - **A mark that cannot be removed at the claim is a warning of the dispatch**, as only the record then keeps that guest.
 - **A guest that is not marked is never deleted for want of a record.** One may be leaked, and the developer
   deletes it: that costs a disk, and the other mistake costs a run's work.
+
+## Amendment: a default environment (2026-12-30)
+
+A harness's `sandbox` key was also a catch-all: it boxed every `fresh` dispatch on the harness, whatever the
+repo. "A project or an owner names one" had nothing in its place, so a config that dropped the deprecated key
+ran each repo no table covers on the host, with nothing saying so. Decided with the developer on
+[#799](https://github.com/firefly-engineering/quartermaster/issues/799):
+
+- **`[projects] environment` names the default environment**, for every project that neither names one nor has
+  an owner that does, a repo no table covers included. It has no built-in value, and unset nothing changes.
+- **It is the lowest level.** An owner's or a repo's `environment` replaces it. A project that takes it is
+  treated as one that names it: it wins over a harness's `sandbox`, and a claim records its name.
+- **It drops no `isolation`.** A repo that names its own environment ignores its owner's `isolation`; one that
+  takes the default does not, and the `isolation` filters the default as any environment.
+- **The deprecation warning names it**, so that following the warning leaves no repo on the host.
+
+Following from these, in the implementation, and the developer's to confirm on its pull request:
+
+- **A `playpen` default is refused at load when the default perimeter cannot use it**: when the accounts that are not
+  reserved leave a tier with no channel playpen can run, as for a project that names one. A repo no table covers
+  has that perimeter, so this holds even when every project listed has `accounts` of its own.
+- **bosun is told of it.** `projects_read` gives it as `default_environment`, and its `default_accounts` leaves out the
+  accounts that cannot run in it. bosun would otherwise take a project the worklog does not list for one with no environment.
+
+Not taken: a `"*/*"` project table, which needs merge rules for every other key to solve this one; and a
+warning on a `fresh` dispatch that names no environment, which still runs it on the host, or a refusal, which
+breaks every config that names none today.

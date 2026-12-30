@@ -366,7 +366,7 @@ func All(d Deps) []Tool {
 		Def[ProjectsReadInput, ProjectsReadOutput]{
 			Name: "projects_read", Verb: "projects", ReadOnly: true,
 			Description: "List the projects and `<owner>/*` tables the config declares, sorted, each with its Linear or Jira " +
-				"mapping and effective accounts perimeter, plus default_accounts (non-reserved accounts), read-only. " +
+				"mapping and effective accounts perimeter, plus default_accounts and default_environment, those of a project not listed, read-only. " +
 				"bosun takes each project's Linear team, Jira project and perimeter from here.",
 			Run: d.projectsRead,
 		},

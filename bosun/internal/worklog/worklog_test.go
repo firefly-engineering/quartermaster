@@ -383,3 +383,20 @@ func TestDispatchIntoAnEnvironmentNotReady(t *testing.T) {
 		}
 	}
 }
+
+// A project the worklog does not list works in the default environment; one it lists has its own entry's.
+func TestDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"default_accounts":["claude"],"default_environment":"vault","projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"p/none","accounts":[]}]}`), nil
+	}, "")
+	p, err := c.Projects(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]string{"z/z": "vault", "o/r": "box", "p/none": ""} {
+		if got := p.EnvironmentFor(repo); got != want {
+			t.Errorf("%s: environment %q, want %q", repo, got, want)
+		}
+	}
+}
