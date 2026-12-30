@@ -23,6 +23,9 @@
 // playpen), [Config.PlaypenCommand] (a playpen environment's executable), and the warning for the
 // deprecated `sandbox`.
 //
+// identity.go holds the `[identity.<name>]` tables, the GitHub identities, and [Config.IdentityOf], the one
+// a project's work is done under.
+//
 // surface.go holds `[dashboard] surfaces`: Shows and CheckSurface, asked by whatever writes for
 // Obsidian or the terminal (ADR 0031).
 //
@@ -53,6 +56,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/glob"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -107,6 +111,9 @@ type Config struct {
 	// Profile is the sets of projects the developer may have bosun work on first, keyed by name. None by
 	// default.
 	Profile map[string]Profile `toml:"profile"`
+	// Identity is the GitHub identities a project's work may be done under besides the developer's
+	// default one, keyed by name (identity.go). None by default.
+	Identity map[string]identity.Identity `toml:"identity"`
 }
 
 // Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
@@ -815,6 +822,9 @@ type Project struct {
 	// the owner's, unless the project names an environment of its own, else is the kind of Environment
 	// (Config.Isolations).
 	Isolation []string `toml:"isolation"`
+	// Identity names the [identity.<name>] the project's work is done under on GitHub. Absent, it inherits the
+	// owner's, else is the developer's default, which "" is too, whatever the owner's (Config.IdentityOf).
+	Identity *string `toml:"identity"`
 }
 
 // IsDevenv is p's devenv, false when unset.
@@ -931,6 +941,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Needs != nil {
 			pr.Needs = r.Needs
+		}
+		if r.Identity != nil {
+			pr.Identity = r.Identity
 		}
 		if r.Pool != nil {
 			pr.Pool = r.Pool
@@ -1137,6 +1150,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Warnings = deprecations(cfg)
+	if err := validateIdentities(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateDevshells(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1196,6 +1212,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Environment map[string]Environment `toml:"environment"`
 		Machine     map[string]Machine     `toml:"machine"`
 		Profile     map[string]Profile     `toml:"profile"`
+
+		Identity map[string]identity.Identity `toml:"identity"`
 	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -1226,6 +1244,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.Environment = file.Environment
 	cfg.Machine = file.Machine
 	cfg.Profile = file.Profile
+	cfg.Identity = file.Identity
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
 		if key == "root" {
@@ -1960,6 +1979,9 @@ func expandPaths(cfg *Config, home string) error {
 	}
 	if w := cfg.Bosun.Wake; w != "" && !filepath.IsAbs(w) {
 		return fmt.Errorf("bosun.wake %q is not an absolute path", w)
+	}
+	if err := expandIdentities(cfg, home); err != nil {
+		return err
 	}
 	for name, e := range cfg.Environment {
 		if c := e.Command; strings.ContainsRune(c, '/') || c == "~" { // a bare name, as playpen.command

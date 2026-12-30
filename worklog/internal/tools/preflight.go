@@ -18,8 +18,15 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
-	Machines  []MachinePreflight `json:"machines,omitempty" jsonschema:"every configured machine, by name (ADR 0033); absent when none is"`
+	Harnesses  []HarnessPreflight  `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Machines   []MachinePreflight  `json:"machines,omitempty" jsonschema:"every configured machine, by name (ADR 0033); absent when none is"`
+	Identities []IdentityPreflight `json:"identities,omitempty" jsonschema:"each GitHub identity that a project names and whose own github_minter does not resolve, by name: the sandboxed runs of its projects alone are refused"`
+}
+
+// IdentityPreflight is what a GitHub identity lacks (dispatch.PreflightIdentity).
+type IdentityPreflight struct {
+	Identity string   `json:"identity"`
+	Failures []string `json:"failures"`
 }
 
 // MachinePreflight is what one configured machine lacks of what its table declares (dispatch.PreflightMachine).
@@ -40,7 +47,23 @@ type HarnessPreflight struct {
 
 // preflight checks, with their environment, that each sandboxed harness can be launched.
 func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput, error) {
-	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment), Machines: PreflightMachines(ctx, d.Config, d.Environment, d.Host, d.Machines)}, nil
+	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment), Machines: PreflightMachines(ctx, d.Config, d.Environment, d.Host, d.Machines),
+		Identities: PreflightIdentities(d.Config, d.Host.Env)}, nil
+}
+
+// PreflightIdentities is the identities that a project of cfg names and that lack something. It is no harness's
+// failure, which would hold the work of every project on it.
+func PreflightIdentities(cfg config.Config, env []string) (out []IdentityPreflight) {
+	named := map[string]bool{}
+	for _, key := range cfg.Projects.Keys() {
+		named[cfg.IdentityOf(key).Name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(named)) {
+		if why := dispatch.PreflightIdentity(cfg.Identity[name], env); why != "" {
+			out = append(out, IdentityPreflight{Identity: name, Failures: []string{why}})
+		}
+	}
+	return out
 }
 
 // PreflightMachines is the preflight of every machine of cfg, asked all at once. The others than this one are

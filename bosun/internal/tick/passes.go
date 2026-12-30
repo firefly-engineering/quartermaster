@@ -121,18 +121,27 @@ func (r *run) mergePass(ctx context.Context) error {
 		return fmt.Errorf("auto-merge: %w", err)
 	}
 	p := automerge.Pass{
-		GitHub:  automerge.NewGitHub(r.state.cache.Wrap(c.GitHub)),
-		Linear:  c.Linear,
-		Notes:   wl,
-		Out:     stdout,
-		Events:  ev,
-		Backoff: r.state.backoff,
-		Changed: r.changed,
+		GitHubFor: r.reviews(),
+		Linear:    c.Linear,
+		Notes:     wl,
+		Out:       stdout,
+		Events:    ev,
+		Backoff:   r.state.backoff,
+		Changed:   r.changed,
 	}
 	if bw := beadwork(cfg, c.Beadwork); bw != nil {
 		p.Beadwork = bw
 	}
 	return p.Run(ctx, cfg.Projects)
+}
+
+// reviews reads and merges each project's PRs under its identity.
+func (r *run) reviews() automerge.ByProject {
+	gh := r.gh(r.state.cache, r.identity)
+	return func(repo string) *automerge.GitHub {
+		_, run := gh(repo)
+		return automerge.NewGitHub(run)
+	}
 }
 
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; switchedOff is
@@ -161,8 +170,7 @@ func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, swi
 	// check that cannot run holds back everything.
 	p.Rituals, p.RitualsErr = wl.Rituals(ctx)
 	if c.GitHubErr == nil {
-		gh := r.state.cache.Wrap(c.GitHub)
-		p.GitHub, p.Reviews = tracker.NewGitHub(gh), automerge.NewGitHub(gh)
+		p.GitHub, p.Reviews = tracker.NewGitHubAs(r.gh(r.state.cache, r.identity)), r.reviews()
 	}
 	// Without rex the unblock step leaves a running worker to the worklog's own guard.
 	if c.Rex.Run != nil {

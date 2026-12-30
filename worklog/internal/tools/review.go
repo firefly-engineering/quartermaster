@@ -30,12 +30,27 @@ func (d Deps) Review(ctx context.Context, date, id string, in io.Reader, out io.
 		Config: d.Config, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags,
 		Attach: d.Act, Capture: d.Capture, Fresh: d.dispatcher(), In: in, Out: out,
 	}
-	if d.Host.GH != nil {
+	host := d.Host
+	// A record that has no PR to read is Run's to refuse.
+	if rec, err := d.records().Get(id); err == nil {
+		if pr, err := review.ParsePR(rec.PR); err == nil {
+			host = host.For(pr.Ref.Repo)
+		}
+	}
+	if who := host.Identity; !who.Default() {
+		if err := host.LoggedIn(ctx); err != nil {
+			return review.Result{}, fmt.Errorf("review: %w", err)
+		}
+		// tuicr reads the PR through gh.
+		v.Attach = func(ctx context.Context, argv []string) error { return d.Act(ctx, who.Argv(argv)) }
+		v.Capture = func(ctx context.Context, argv []string) ([]byte, error) { return d.Capture(ctx, who.Argv(argv)) }
+	}
+	if host.GH != nil {
 		// Not through the ETag cache: a merge reads the PRs as they are now.
 		v.GH = ghstack.New(func(ctx context.Context, args ...string) ([]byte, error) {
-			b, err := d.Host.GH(ctx, "", args...)
+			b, err := host.GH(ctx, "", args...)
 			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-				return nil, fmt.Errorf("gh %s: %s", args[0], exit.Message())
+				return nil, fmt.Errorf("%s %s: %s", host.Identity.Called("gh"), args[0], exit.Message())
 			}
 			return b, err
 		})

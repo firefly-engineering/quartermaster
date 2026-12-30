@@ -25,6 +25,7 @@ import (
 func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string) (reason string) {
 	run := dispatch.PlacedOf(rec, ws)
 	repo := run.Repo
+	d = d.as(repo)
 	project := d.Projects.Project(repo).Path
 	if project == "" {
 		return fmt.Sprintf("removing checkout %s: neither projects.root nor projects.%q.path is set; retried next refresh", ws, repo)

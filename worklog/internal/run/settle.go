@@ -135,6 +135,7 @@ func alreadyDone(why string, did []string) string {
 // alone. members are a batch's, whose refs its PRs may close too. An error is a lock or a vault
 // that failed; anything about the run itself is in the Result.
 func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask) (Result, error) {
+	d = d.asRun(rec.WS)
 	var res Result
 	if ask.Probe {
 		// What is asleep is not woken only to look: a refresh does that.

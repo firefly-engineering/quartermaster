@@ -1,0 +1,71 @@
+package hosttools
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
+)
+
+// echo is a program that prints its arguments, then its environment.
+func echo(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "echo")
+	if err := exectest.WriteScript(p, `case "$*" in *fail) exit 3 ;; esac
+echo "args: $*"; /usr/bin/env`); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The default identity's programs run with the arguments and the environment they always had.
+func TestUnderDefault(t *testing.T) {
+	t.Parallel()
+	p, env := echo(t), []string{"GH_TOKEN=t", "A=b"}
+	got := Programs{JJ: p, Git: p, GH: p}.Under(identity.Identity{}, env, "o/r")
+	plain := Program(p, env)
+	want, err := plain(t.Context(), "", "x", "y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]Exec{"jj": got.JJ, "git": got.Git, "gh": got.GH} {
+		if out, err := run(t.Context(), "", "x", "y"); err != nil || string(out) != string(want) {
+			t.Errorf("%s: %s, %v, want %s", name, out, err, want)
+		}
+	}
+	if !slices.Equal(got.Env, env) || got.For("o/r").Identity.Name != "" {
+		t.Errorf("env %q, identity %+v", got.Env, got.Identity)
+	}
+}
+
+// Under an identity, gh has its directory and no token, jj its name, email and key, and neither says more in an
+// error than it did; with no login, gh does not run.
+func TestUnderIdentity(t *testing.T) {
+	t.Parallel()
+	p, who := echo(t), identitytest.LoggedIn(t, "work")
+	got := Programs{JJ: p, Git: p, GH: p}.Under(who, []string{"GH_TOKEN=t", "A=b"}, "o/r")
+	for name, run := range map[string]Exec{"jj": got.JJ, "git": got.Git, "gh": got.GH} {
+		out, err := run(t.Context(), "", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := string(out); !strings.Contains(s, "GH_CONFIG_DIR="+who.GHConfigDir+"\n") || strings.Contains(s, "GH_TOKEN") || !strings.Contains(s, "A=b") {
+			t.Errorf("%s ran with %s", name, s)
+		}
+	}
+	out, _ := got.JJ(t.Context(), "", "x")
+	if first, _, _ := strings.Cut(string(out), "\n"); first != `args: --config user.name="Octo work" --config user.email="octo@work.example" --config signing.key="key-work" x` {
+		t.Errorf("jj ran with %s", first)
+	}
+	if _, err := got.JJ(t.Context(), "", "fail"); err == nil || strings.Contains(err.Error(), "octo@") {
+		t.Errorf("error %v, want jj's own command alone", err)
+	}
+	who.GHConfigDir = filepath.Join(t.TempDir(), "gone")
+	if out, err := (Programs{GH: p}).Under(who, nil, "o/r").GH(t.Context(), "", "x"); err == nil || !strings.Contains(err.Error(), "identity work") || out != nil {
+		t.Errorf("gh with no login: %s, %v", out, err)
+	}
+}

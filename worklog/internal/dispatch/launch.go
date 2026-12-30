@@ -212,6 +212,9 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		if lacks := env.Preflight(ctx, on.HarnessName)[0].Failures; len(lacks) > 0 {
 			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
 		}
+		if why := PreflightIdentity(d.Host.Identity, d.Host.Env); why != "" && !l.review { // a reviewer is given no GitHub token
+			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, why)
+		}
 		// Before l.check, so before the cap (Dispatcher.admit): bosun takes a refusal at the cap to
 		// say that this one passed.
 		if err := env.ReadyFor(ctx, run.Checkout, on.HarnessName); err != nil {

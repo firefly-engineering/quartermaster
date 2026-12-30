@@ -22,6 +22,30 @@ type GitHub struct {
 // NewGitHub is a GitHub over run, polling a merge every 5 seconds for up to 5 minutes.
 func NewGitHub(run GH) *GitHub { return &GitHub{API: ghstack.New(run)} }
 
+// ByProject gives the GitHub that reads a project, owner/repo, under the identity its work is done under.
+// It reads what the dispatch pass asks of a PR.
+type ByProject func(repo string) *GitHub
+
+// OpenPRs is GitHub.OpenPRs under repo's identity.
+func (by ByProject) OpenPRs(ctx context.Context, repo string) ([]Open, error) {
+	return by(repo).OpenPRs(ctx, repo)
+}
+
+// Checks is GitHub.Checks under repo's identity.
+func (by ByProject) Checks(ctx context.Context, repo, sha string) ([]Check, error) {
+	return by(repo).Checks(ctx, repo, sha)
+}
+
+// Comments is GitHub.Comments under repo's identity.
+func (by ByProject) Comments(ctx context.Context, repo string, n int) ([]Comment, error) {
+	return by(repo).Comments(ctx, repo, n)
+}
+
+// Mergeable is GitHub.Mergeable under repo's identity.
+func (by ByProject) Mergeable(ctx context.Context, repo string, n int) (*bool, error) {
+	return by(repo).Mergeable(ctx, repo, n)
+}
+
 // Open is an open PR as the pull list reports it, and Stack PRs in merge order.
 type (
 	Open  = ghstack.Open

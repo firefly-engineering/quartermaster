@@ -162,9 +162,14 @@ func (d Deps) reconciler(date string) refresh.Reconciler {
 	}
 }
 
-// router sends each ref to its tracker: GitHub through gh, Linear and beadwork when built.
+// router sends each ref to its tracker: GitHub through gh, under the identity of the ref's project and
+// with that identity's own cached reads, Linear and beadwork when built.
 func (d Deps) router() tracker.Router {
-	trk := tracker.Router{GitHub: tracker.NewGitHub(d.GHCache.Wrap(refresh.Command("gh", d.Host.GH)))}
+	trk := tracker.Router{GitHub: tracker.NewGitHubAs(func(project string) (string, tracker.Runner) {
+		h := d.Host.For(project)
+		who := h.Identity
+		return who.Name, d.GHCache.WrapAs(who.GHConfigDir, refresh.Command(who.Called("gh"), h.GH))
+	})}
 	if d.Linear != nil {
 		trk.Linear = d.Linear
 	}

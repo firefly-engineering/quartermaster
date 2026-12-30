@@ -145,7 +145,7 @@ idle, whatever the activity, until a tick finds it above. A wake and a report ar
 
 ## The ETag cache
 
-The merge and dispatch passes read GitHub through `gh api` REST calls (the open PRs, a PR, its files, its check runs, its review comments, an issue). `tick` keeps the (ETag, body) of each plain GET in `gh-etag.json` in the state directory and sends the ETag back as `If-None-Match` (`internal/ghcache`, spec §7.1). An unchanged answer is a 304, which does not count against the rate limit, and the kept body is used. Entries not stored or served for 7 days are dropped; a missing or corrupt file is an empty cache. Mutations (`merge-async`) and paginated reads of more than one page are not cached.
+The merge and dispatch passes read GitHub through `gh api` REST calls (the open PRs, a PR, its files, its check runs, its review comments, an issue). `tick` keeps the (ETag, body) of each plain GET in `gh-etag.json` in the state directory and sends the ETag back as `If-None-Match` (`internal/ghcache`, spec §7.1). An unchanged answer is a 304, which does not count against the rate limit, and the kept body is used. Entries not stored or served for 7 days are dropped; a missing or corrupt file is an empty cache. Each GitHub identity has its own entries. Mutations (`merge-async`) and paginated reads of more than one page are not cached.
 
 ## Configuration
 
@@ -160,10 +160,10 @@ the cwd.
 ### Projects
 
 `[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues belong to it,
-and which accounts its **perimeter** admits ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)),
+which GitHub **identity** its work is done under, and which accounts its **perimeter** admits ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)),
 are not declared here: the worklog's config declares them once (`projects."<owner>/<repo>"`,
-`projects."<owner>/*"`, and `[account.<name>] reserved`, spec §3), and bosun reads them through
-`worklog note projects` at the start of a tick that runs the dispatch or the merge pass:
+`projects."<owner>/*"`, `[identity.<name>]`, and `[account.<name>] reserved`, spec §3), and bosun reads them through
+`worklog note projects` at the start of a tick that runs the dispatch or the merge pass, or lists the repos of an `<owner>/*` table:
 
 ```toml
 # worklog.toml
@@ -178,6 +178,11 @@ fails bosun's load, with a message that names `worklog.toml`: the two copies cou
 whose worklog cannot give the mapping (an older worklog with no `projects` verb, a failing
 command) fails both passes, which report each of their projects, instead of running with none.
 Load fails on a key that is not `owner/repo` or `<owner>/*`, or an unknown key.
+
+bosun lists, reads and merges each project with the `gh` configuration directory of its identity. One with no
+login there fails that project alone, in an event that names the identity; the others go on. The repos of an
+`<owner>/*` table are listed as the owner's identity, so when the worklog cannot say which that is, no owner is
+listed. The [rate-limit budget](#the-rate-limit-budget) is read for the default login only.
 
 #### Every repo of an owner
 
@@ -446,6 +451,9 @@ the machine gone from the config; while it does not answer, that event stays as 
 dispatch looks at each machine of the project's pool again and passes over one that lacks what the run needs, and with
 none left it answers with a [wait](#caps). For the same reason, a harness that fails its preflight here holds no run of a project whose pool has another machine.
 It still holds the project's triages, which always work here, and a run whose checkout is on this machine when that has no name in the config.
+
+The program of a GitHub identity's own `github_minter` is checked in the same call too, and bosun holds nothing for it: the
+worklog refuses each sandboxed dispatch of that identity's projects, whose events then name it, and the other projects go on.
 
 A preflight that cannot run fails the tick and holds nothing: a `fresh` dispatch runs the same
 check itself and is refused before any checkout. `worklog preflight` runs it by hand, with your

@@ -21,6 +21,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
@@ -1577,6 +1578,16 @@ func TestRenew(t *testing.T) {
 	check("a mint fails", true, "model_minter", map[string]bool{model: false, github: true})
 	minters(mint, mint)
 	check("the next time", true, "", map[string]bool{model: true, github: true})
+
+	// A GitHub identity with no login renews nothing of GitHub's, and the model's token all the same.
+	set(due, due)
+	host := env.p.Host
+	env.p.Host.ForProject = func(string) hosttools.Tools {
+		return hosttools.Tools{Identity: identity.Identity{Name: "work", GHConfigDir: filepath.Join(t.TempDir(), "gone")}}
+	}
+	check("no login", true, "identity work", map[string]bool{model: true, github: false})
+	env.p.Host = host
+	check("logged in again", true, "", map[string]bool{github: true})
 
 	set(due, fresh)
 	env.p.Machine = &stuck{m, func(cmd machine.Command) bool { return slices.Contains(cmd.Args, machine.ReplaceScript) }}

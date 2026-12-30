@@ -16,12 +16,14 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
-// configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
+// configVerb is `worklog config check [--config <file>] [--file-only]`: it loads the configuration as every
 // other verb does, prints nothing but a line per deprecated key, one for each
 // machine where a project's needs cost it the boundary it prefers, and one for a file that does not
 // state its surfaces, and exits 0 when it loads, and
 // prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
-// otherwise. It touches no vault, state directory, checkout or program on PATH.
+// otherwise. It touches no vault, state directory, checkout or program on PATH. It also looks, unless
+// --file-only is given, for the login of each identity a project names: the home-manager module
+// checks the file where it is built, which has none of the host's files.
 func configVerb(args []string, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "check" {
 		return usage(stderr)
@@ -29,6 +31,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgFile := fs.String("config", "", "the config file, instead of the default one")
+	fileOnly := fs.Bool("file-only", false, "check the file alone, and not the gh login of each identity")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
 	}
@@ -46,7 +49,11 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	// What a dispatch would refuse is refused here; only what an environment allows is asked of it,
 	// so its programs are not looked for.
 	envs := environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} }, vm.Paths{}, nil, "")
-	if errs := dispatch.CheckEnvironments(cfg, envs); len(errs) > 0 {
+	errs := dispatch.CheckEnvironments(cfg, envs)
+	if !*fileOnly {
+		errs = append(errs, cfg.CheckLogins()...)
+	}
+	if len(errs) > 0 {
 		for _, err := range errs {
 			_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
 		}

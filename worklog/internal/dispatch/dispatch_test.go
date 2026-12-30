@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -2995,5 +2997,45 @@ func TestRoleLabelPrefixes(t *testing.T) {
 				t.Errorf("triage: tab=%q pane=%q, want %q / iac-triage-glm-glm-5", tab, pane, tc.wantTri)
 			}
 		})
+	}
+}
+
+// A project whose identity has no gh login is not dispatched, and its record is left as it was.
+func TestFreshRefusesAnIdentityWithNoLogin(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	host := f.d.Host
+	f.d.Host.ForProject = func(repo string) hosttools.Tools {
+		h := host
+		h.Identity = identity.Identity{Name: "work", GHConfigDir: filepath.Join(t.TempDir(), "gone")}
+		return h
+	}
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "identity work: its gh_config_dir") {
+		t.Errorf("error = %v, want the identity named", err)
+	}
+	if got := f.records(t); got != f.initial {
+		t.Errorf("records changed: %s", got)
+	}
+}
+
+// A project whose identity's own github_minter is not there is refused before its checkout and its claim.
+func TestFreshRefusesAnIdentityWithNoMinter(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	host, who := f.d.Host, identitytest.LoggedIn(t, "work")
+	who.GitHubMinter = []string{"mint-tpyo"}
+	f.d.Host.ForProject = func(string) hosttools.Tools {
+		h := host
+		h.Identity = who
+		return h
+	}
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "identity work: github_minter mint-tpyo not found on PATH") {
+		t.Errorf("error = %v, want the minter named", err)
+	}
+	if got := f.records(t); got != f.initial || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
+		t.Errorf("records changed, or a checkout was made: %s", got)
 	}
 }

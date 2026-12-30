@@ -35,7 +35,7 @@ func (g *GitHub) UpdatedInOwner(ctx context.Context, owner string, since time.Ti
 		return nil, fmt.Errorf("changes: %q is not a GitHub owner", owner)
 	}
 	q := "user:" + owner + " (is:issue OR is:pull-request) " + sinceQuery("", since)
-	rows, total, err := g.search(ctx, q)
+	rows, total, err := g.search(ctx, owner, q)
 	if err != nil {
 		return nil, fmt.Errorf("changes of %s: %w", owner, err)
 	}
@@ -51,10 +51,10 @@ func (g *GitHub) UpdatedInOwner(ctx context.Context, owner string, since time.Ti
 	return refs, nil
 }
 
-// search runs one paginated REST search of issues and PRs. A search GitHub gave up on part way
+// search runs one paginated REST search of owner's issues and PRs. A search GitHub gave up on part way
 // (`incomplete_results: true` on any page) returns ErrIncomplete.
-func (g *GitHub) search(ctx context.Context, query string) (items []restSearchItem, total int, err error) {
-	out, err := g.gh(ctx, "api", "--paginate", "search/issues?advanced_search=true&per_page=100&q="+url.QueryEscape(query))
+func (g *GitHub) search(ctx context.Context, owner, query string) (items []restSearchItem, total int, err error) {
+	out, err := g.gh(ctx, ofOwner(owner), "api", "--paginate", "search/issues?advanced_search=true&per_page=100&q="+url.QueryEscape(query))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -154,7 +154,7 @@ func (g *GitHub) batch(ctx context.Context, refs []Ref) (map[Ref]Issue, error) {
 		q.WriteString(" i" + n + ": issueOrPullRequest(number: " + n + ") { ...f }")
 	}
 	q.WriteString(" } }\n" + batchFields)
-	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+q.String(), "-f", "owner="+owner, "-f", "name="+name)
+	out, err := g.gh(ctx, refs[0].Repo, "api", "graphql", "-f", "query="+q.String(), "-f", "owner="+owner, "-f", "name="+name)
 	if err != nil {
 		return nil, err
 	}

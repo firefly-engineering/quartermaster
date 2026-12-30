@@ -13,6 +13,7 @@ import (
 	ticker "github.com/firefly-engineering/quartermaster/bosun/internal/tick"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -35,6 +36,9 @@ func clients(cfg config.Config, h host) ticker.Clients {
 		c.GitHubErr = err
 	} else {
 		c.GitHub = runner(gh, h.environ)
+		c.GitHubAs = func(who identity.Identity) tracker.Runner {
+			return who.Runner(runner(gh, who.Environ(h.environ)))
+		}
 	}
 	if path, err := h.lookPath("rex"); err == nil {
 		c.Rex = rex.New(path, h.environ)

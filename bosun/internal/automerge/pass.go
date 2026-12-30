@@ -38,6 +38,8 @@ const (
 // Pass is one merge pass over the configured projects.
 type Pass struct {
 	GitHub *GitHub
+	// GitHubFor, when set, gives the GitHub that reads and merges each project, in place of GitHub.
+	GitHubFor ByProject
 	// Linear reads the issue of a Linear-dispatched branch; nil when no Linear workspace is
 	// configured, which leaves such a PR's issue unread and its stack held.
 	Linear tracker.Tracker
@@ -98,6 +100,9 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 func (p Pass) say(format string, args ...any) { _, _ = fmt.Fprintf(p.Out, format+"\n", args...) }
 
 func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project) error {
+	if p.GitHubFor != nil {
+		p.GitHub = p.GitHubFor(repo)
+	}
 	note, err := p.Notes.Project(ctx, repo)
 	if err != nil {
 		return err

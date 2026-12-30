@@ -61,7 +61,7 @@ func (r Run) credentials() []credential {
 	}
 	if r.Review == "" {
 		out = append(out, credential{route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter,
-			Delivery: delivery{Env: environment.GitHubToken}}, "github_minter", r.Account.GitHubMinter})
+			Delivery: delivery{Env: environment.GitHubToken}}, githubMinterKey, r.Account.GitHubMinter})
 	}
 	return out
 }
@@ -204,6 +204,9 @@ func (b boundary) handOver(ctx context.Context, c environment.Checkout, r Run) (
 	return undo, b.keep(c, kept)
 }
 
+// githubMinterKey is the key of the credential that a GitHub identity has a part in.
+const githubMinterKey = "github_minter"
+
 var _ environment.TokenRenewer = boundary{}
 
 // RenewTokens implements environment.TokenRenewer: each token of the run in c that has less than half its life left is
@@ -238,6 +241,12 @@ func (b boundary) RenewTokens(ctx context.Context, c environment.Checkout, harne
 	for _, cr := range r.credentials() {
 		if e, ok := kept[cr.file()]; ok && !e.due(time.Now()) {
 			continue
+		}
+		if cr.key == githubMinterKey {
+			if err := b.p.Host.For(c.Repo).LoggedIn(ctx); err != nil {
+				errs = append(errs, err) // it says why, as the minter's failure would not; the model's token is no part of it
+				continue
+			}
 		}
 		t, err := b.mint(ctx, cr)
 		if err != nil {

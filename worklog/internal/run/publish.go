@@ -26,7 +26,7 @@ import (
 
 // The publisher (spec §9.2, ADR 0025) publishes a sandboxed run's reported changes from outside
 // the sandbox: it fetches them, judges them with publish.Next, formats them with the project's
-// trunk formatter, signs them with the developer's jj config, pushes each under the name the
+// trunk formatter, signs them with the developer's jj config, or as the project's GitHub identity, pushes each under the name the
 // worker reported and opens or updates one PR each. No model runs in it (a decision, decide.go, may
 // only spare the run an agent before the gates judge it), and nothing of the
 // worker's runs: jj and git read the commits as data, from the project, never from the clone,

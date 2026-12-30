@@ -109,9 +109,23 @@ type Settings struct {
 	// Decisions is what a run may put to a cheap model (decide.go); the zero value asks nothing.
 	Decisions Decisions
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
-	// on GitHub through GH.
+	// on GitHub through gh, as the identity of the repo they are filed in.
 	Filer tracker.Filer
+	// Programs gives jj, git and gh for the work of a project, owner/repo, under its GitHub identity, in place
+	// of Deps' own; nil gives every project those.
+	Programs func(repo string) (jj, git, gh Runner)
 }
+
+// as is d with the programs that the work of project repo runs with.
+func (d Deps) as(repo string) Deps {
+	if d.Programs != nil {
+		d.JJ, d.Git, d.GH = d.Programs(repo)
+	}
+	return d
+}
+
+// asRun is d.as for the project of the run in ws, a checkout.
+func (d Deps) asRun(ws string) Deps { return d.as(dispatch.CheckoutAt(ws).Repo) }
 
 // server is the rex server that has rec's pane.
 func (d Deps) server(rec *record.Record) *machine.Server {

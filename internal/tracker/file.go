@@ -50,7 +50,7 @@ type filedIssue struct {
 // shortcut: only the newest 100 issues and PRs are searched for the marker, plenty for a retry;
 // page through them if a repository opens more than that between two refreshes.
 func (g *GitHub) File(ctx context.Context, project string, is NewIssue) (string, error) {
-	out, err := g.gh(ctx, "api", "repos/"+project+"/issues?state=all&sort=created&direction=desc&per_page=100")
+	out, err := g.gh(ctx, project, "api", "repos/"+project+"/issues?state=all&sort=created&direction=desc&per_page=100")
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +74,7 @@ func (g *GitHub) File(ctx context.Context, project string, is NewIssue) (string,
 	for _, l := range is.Labels {
 		args = append(args, "-f", "labels[]="+l)
 	}
-	out, err = g.gh(ctx, args...)
+	out, err = g.gh(ctx, project, args...)
 	if err != nil {
 		return "", err
 	}
@@ -102,16 +102,16 @@ func (g *GitHub) label(ctx context.Context, project string, is filedIssue, label
 	if len(args) == n {
 		return nil
 	}
-	_, err := g.gh(ctx, args...)
+	_, err := g.gh(ctx, project, args...)
 	return err
 }
 
 // ensureLabel creates project's label when it is missing.
 func (g *GitHub) ensureLabel(ctx context.Context, project, label string) error {
-	_, err := g.gh(ctx, "api", "repos/"+project+"/labels/"+url.PathEscape(label))
+	_, err := g.gh(ctx, project, "api", "repos/"+project+"/labels/"+url.PathEscape(label))
 	if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		return err
 	}
-	_, err = g.gh(ctx, "api", "--method", "POST", "repos/"+project+"/labels", "-f", "name="+label, "-f", "color=ededed")
+	_, err = g.gh(ctx, project, "api", "--method", "POST", "repos/"+project+"/labels", "-f", "name="+label, "-f", "color=ededed")
 	return err
 }

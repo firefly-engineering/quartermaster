@@ -1815,3 +1815,23 @@ func TestSendPublishAnyway(t *testing.T) {
 		t.Error("--confirm without --force ran")
 	}
 }
+
+// config check refuses an identity with no gh login, naming the project, and says nothing of it when it is
+// to check the file alone, as where the home-manager module builds it.
+func TestConfigCheckIdentity(t *testing.T) {
+	t.Parallel()
+	body := "[identity.work]\ngh_config_dir = " + strconv.Quote(filepath.Join(t.TempDir(), "gone")) +
+		"\nname = \"O\"\nemail = \"o@w.example\"\nsigning_key = \"k\"\n[projects.\"acme/*\"]\nidentity = \"work\"\n"
+	code, stderr := checkConfig(t, body)
+	if code != 1 || !strings.Contains(stderr, `projects."acme/*": identity work: its gh_config_dir `) || !strings.Contains(stderr, "does not exist") {
+		t.Errorf("code %d, stderr %q", code, stderr)
+	}
+	f := filepath.Join(t.TempDir(), "worklog.toml")
+	if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"config", "check", "--file-only", "--config", f}, &out, &errb, testHost(t)); code != 0 || strings.Contains(errb.String(), "identity") {
+		t.Errorf("--file-only: code %d, stderr %q", code, &errb)
+	}
+}

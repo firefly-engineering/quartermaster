@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -1556,5 +1558,77 @@ func TestPublishAwaitingIsNotSkipped(t *testing.T) {
 	}
 	if len(skipped) != 0 {
 		t.Errorf("published, and skipped too: %+v", skipped)
+	}
+}
+
+// A run of a project with an identity is published under it alone: its commits carry the identity's name and
+// email and verify against its key, and gh opens the PR with its configuration directory. The programs of the
+// default identity are not run.
+func TestPublishUnderAnIdentity(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+
+	who := identitytest.LoggedIn(t, "work")
+	who.SigningKey = filepath.Join(t.TempDir(), "work-key")
+	e.do("ssh-keygen", "", "-q", "-t", "ed25519", "-N", "", "-f", who.SigningKey)
+	dirs := filepath.Join(t.TempDir(), "dirs")
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := exectest.WriteScript(gh, `echo "$GH_CONFIG_DIR" >> `+dirs); err != nil {
+		t.Fatal(err)
+	}
+	e.rec.Programs = func(repo string) (jj, git, ghAs Runner) {
+		if repo != "o/r" {
+			t.Errorf("the programs of %s, want o/r's", repo)
+		}
+		h := hosttools.Programs{JJ: e.jj, Git: e.git, GH: gh}.Under(who, e.env, repo)
+		log := Command("gh", h.GH)
+		return Command("jj", h.JJ), Command("git", h.Git), func(ctx context.Context, args ...string) ([]byte, error) {
+			if _, err := log(ctx, args...); err != nil {
+				return nil, err
+			}
+			return e.gh.run(ctx, args...)
+		}
+	}
+	for name, run := range map[string]*Runner{"jj": &e.rec.JJ, "git": &e.rec.Git, "gh": &e.rec.GH} {
+		*run = func(_ context.Context, args ...string) ([]byte, error) {
+			t.Errorf("%s %q ran as the default identity", name, args)
+			return nil, errors.New("not this one")
+		}
+	}
+
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	c := e.originHas("feat")
+	header, _ := e.originCommit(c)
+	for _, role := range []string{"author", "committer"} {
+		if !strings.Contains(header, "\n"+role+" Octo work <octo@work.example> ") {
+			t.Errorf("the %s is not the identity:\n%s", role, header)
+		}
+	}
+	pub, err := os.ReadFile(who.SigningKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := filepath.Join(t.TempDir(), "allowed")
+	e.write(allowed, who.Email+" "+string(pub))
+	verify := exec.Command(e.git, "-c", "gpg.ssh.allowedSignersFile="+allowed, "--git-dir", e.origin, "verify-commit", c)
+	verify.Env = append(slices.Clone(e.env), "TMPDIR="+t.TempDir())
+	if out, err := verify.CombinedOutput(); err != nil {
+		t.Errorf("the commit is not signed with the identity's key: %v: %s", err, out)
+	}
+	if len(e.gh.prs) != 1 {
+		t.Errorf("PRs %+v, want one", e.gh.prs)
+	}
+	b, err := os.ReadFile(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir := range strings.Lines(string(b)) {
+		if strings.TrimSpace(dir) != who.GHConfigDir {
+			t.Errorf("gh ran with the directory %q, want %q", dir, who.GHConfigDir)
+		}
 	}
 }

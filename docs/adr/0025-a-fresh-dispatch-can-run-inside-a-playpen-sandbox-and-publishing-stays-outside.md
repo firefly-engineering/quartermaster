@@ -321,3 +321,12 @@ grants a sandboxed run its program and not what a wrapper execs, so a developer 
 `command` to the bare binary, which also stripped every unsandboxed agent of the plugins their
 wrapper loads, the worklog's MCP tools among them. `command` is what runs unsandboxed; absent
 `sandbox_command`, it runs in both.
+
+## Amendment: the project's identity (2026-12-30)
+
+A project or its owner may name a GitHub identity its work is done under
+([#783](https://github.com/firefly-engineering/quartermaster/issues/783), spec §3). Where this ADR has the
+publisher sign with the developer's jj config, make the developer the author, and push and open PRs with their
+login, a project with an identity has that identity's key, name, email and login, and the run's read-only GitHub token is
+minted under it. The signing backend is still that of the developer's jj config. The boundary does
+not change: the login and the key stay outside the sandbox. A project with none is as decided above.

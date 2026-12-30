@@ -178,8 +178,8 @@ func (is Issue) Blocked() bool {
 // Triager is what bosun's triage pass reads of a tracker: who it reads as, the open issues that
 // may want triage, and what was said on one. GitHub implements it.
 type Triager interface {
-	// Login is the login of the tracker key's own user.
-	Login(ctx context.Context) (string, error)
+	// Login is the login of the user project is read as.
+	Login(ctx context.Context, project string) (string, error)
 	// TriageCandidates lists every open issue of project that carries none of Label, LabelHuman and
 	// LabelWontfix: the unlabelled, the LabelTriage and the LabelNeedsInfo ones, oldest first.
 	// Each has Author, Labels, Created and SubIssues set, and no Comments.

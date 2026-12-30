@@ -179,3 +179,40 @@ func TestRefreshWatermarkWaitsForCommit(t *testing.T) {
 		t.Errorf("calls %q, want %q", got, want)
 	}
 }
+
+// The search of an owner is made as the owner's identity: the refs of a repo that has another are read every time, and
+// an owner with none but those is not searched.
+func TestRefreshReadsAnotherIdentitysRepo(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	for id, ref := range map[string]string{"r1": "a/one#1", "r2": "a/two#2", "r3": "b/three#3"} {
+		v.add(id, "state: TODO\nkind: issue\nref: "+ref+"\n")
+	}
+	gh := &watchGH{t: t, closed: map[tracker.Ref]bool{}}
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	trk := tracker.NewGitHubAs(func(project string) (string, tracker.Runner) {
+		if project == "a/two" || project == "b/three" {
+			return "other", gh.run
+		}
+		return "", gh.run
+	})
+	rec := Reconciler{Tracker: trk, Rex: rextest.New(t).Client(),
+		Watch: &Watch{GitHub: trk, Dir: t.TempDir(), Now: func() time.Time { return now }}}
+	for _, want := range [][]string{
+		{"batch a/one 1", "batch a/two 1", "batch b/three 1"},
+		{"search a", "batch a/two 1", "batch b/three 1"},
+		{"search a", "batch a/two 1", "batch b/three 1"},
+	} {
+		p := v.gather(rec)
+		if _, _, err := v.apply(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.KeepRead(); err != nil {
+			t.Fatal(err)
+		}
+		if got := gh.take(); !slices.Equal(got, want) {
+			t.Errorf("calls %q, want %q", got, want)
+		}
+		now = now.Add(10 * time.Minute)
+	}
+}

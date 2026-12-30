@@ -24,6 +24,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -35,8 +37,10 @@ import (
 // by each run for git and bw, by the zero Client for rex and by a nil Meter.Agy for agy.
 type Clients struct {
 	// GitHub runs gh, uncached: the ETag cache is in the state directory, so the tick puts it in
-	// front under the pass lock. GitHubErr is why there is no gh.
+	// front under the pass lock. GitHubErr is why there is no gh. GitHubAs is GitHub under an identity
+	// that is not the default one, its errors naming it.
 	GitHub    tracker.Runner
+	GitHubAs  func(identity.Identity) tracker.Runner
 	GitHubErr error
 	// Worklog is the one client of the worklog's CLI. WorklogErr is why there is none.
 	Worklog    *worklog.Client
@@ -67,12 +71,13 @@ func (t *Tick) worklog() (*worklog.Client, error) { return t.clients.Worklog, t.
 
 // sources are what [Projects] asks on this host.
 func (t *Tick) sources() Sources {
-	gh := t.clients.GitHub
-	if err := t.clients.GitHubErr; err != nil {
-		gh = func(context.Context, ...string) ([]byte, error) { return nil, err }
-	}
 	return Sources{
-		Repos:       tracker.NewGitHub(gh),
+		Repos: func(as identityOf) tracker.RepoLister {
+			if err := t.clients.GitHubErr; err != nil {
+				return unlistable{fmt.Errorf("gh: %w", err)}
+			}
+			return tracker.NewGitHubAs(t.gh(nil, as))
+		},
 		HasCheckout: t.clients.IsDir,
 		Git:         t.clients.Git,
 		Worklog: func() (ProjectReader, error) {
@@ -82,6 +87,21 @@ func (t *Tick) sources() Sources {
 			}
 			return wl, nil
 		},
+	}
+}
+
+// gh gives how gh runs for a project, and the name of the identity it runs under, each identity's reads
+// kept in cache apart; a nil cache keeps none.
+func (t *Tick) gh(cache *ghcache.Cache, as identityOf) func(project string) (string, tracker.Runner) {
+	return func(project string) (string, tracker.Runner) {
+		var who identity.Identity
+		if as != nil {
+			who = as(project)
+		}
+		if who.Default() {
+			return "", cache.Wrap(t.clients.GitHub)
+		}
+		return who.Name, cache.WrapAs(who.GHConfigDir, t.clients.GitHubAs(who))
 	}
 }
 
@@ -95,6 +115,7 @@ type run struct {
 	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
 	unlisted bool
 	profile  worklog.Profile // what the developer chose to have worked on
+	identity identityOf      // whom a project is read as
 	changed  func()          // told of what keeps bosun active
 	renewed  func() error    // ends the renewals that startRenewing started, for finish
 }
@@ -143,7 +164,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	if err != nil {
 		return errors.Join(err, r.finish(ctx))
 	}
-	r.cfg, r.unlisted, r.profile = set.Config, set.Unlisted != nil, set.Profile
+	r.cfg, r.unlisted, r.profile, r.identity = set.Config, set.Unlisted != nil, set.Profile, set.Identity
 	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before

@@ -18,7 +18,8 @@ import (
 // Watch keeps what refresh read of each GitHub issue and PR, so that a refresh reads only what
 // changed (spec §7.2). For each owner that open records name, one search asks what was updated
 // since the owner's watermark; those refs, and those it keeps nothing of, are read in batches,
-// and every other one is judged from what was last read of it. So the evidence, and what is
+// and every other one is judged from what was last read of it. The search is made as the owner's GitHub
+// identity: the refs of a repo that has another are read every time, and an owner with none but those is not searched. So the evidence, and what is
 // decided from it, is that of a read of each.
 
 const (
@@ -120,7 +121,11 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 			was.Watermark.After(start) || was.Full.After(start)
 		next := watchedOwner{Watermark: start, Full: was.Full}
 		updated := map[string]bool{}
-		if !full {
+		// The search is one identity's: the refs of a repo read as another are read every time.
+		seen := func(key string) bool { return tracker.AsOwner(w.GitHub, refs[key].Repo, owner) }
+		if !full && !slices.ContainsFunc(slices.Collect(maps.Keys(refs)), seen) {
+			next.Full = start
+		} else if !full {
 			changed, err := w.GitHub.UpdatedInOwner(ctx, owner, was.Watermark.Add(-tracker.ChangesOverlap))
 			if err != nil {
 				failed = append(failed, err.Error())
@@ -135,7 +140,7 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 		out.state.Owners[owner] = next
 		for _, key := range slices.Sorted(maps.Keys(refs)) {
 			is, kept := old.Issues[key]
-			if full || updated[key] || !kept {
+			if full || updated[key] || !kept || !seen(key) {
 				ask = append(ask, refs[key])
 				continue
 			}

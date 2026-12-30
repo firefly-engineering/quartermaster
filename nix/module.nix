@@ -58,7 +58,8 @@ in
         in
         pkgs.runCommand "worklog.toml" { } ''
           # Give the loader a home directory so `~` in paths expands as on the host.
-          HOME="$TMPDIR" "${lib.getExe cfg.package}" config check --config "${raw}"
+          # The build sees none of the host's files, so no identity's gh login.
+          HOME="$TMPDIR" "${lib.getExe cfg.package}" config check --file-only --config "${raw}"
           cp "${raw}" "$out"
         '';
     };

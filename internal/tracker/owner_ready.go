@@ -131,7 +131,7 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	default:
 		logins = slices.Clone(f.Assignees)
 		if i := slices.Index(logins, Me); i >= 0 {
-			out, err := g.gh(ctx, "api", "user", "--jq", ".login")
+			out, err := g.gh(ctx, ofOwner(q.Owner), "api", "user", "--jq", ".login")
 			if err != nil {
 				return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
 			}
@@ -144,7 +144,7 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	case s != "":
 		terms = append(terms, narrowed(s))
 	}
-	rows, total, err := g.search(ctx, strings.Join(terms, " "))
+	rows, total, err := g.search(ctx, q.Owner, strings.Join(terms, " "))
 	if err != nil {
 		return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
 	}
@@ -255,7 +255,7 @@ func refFromAPIURL(raw string) (Ref, bool) {
 // repos/<repo>/issues/<n>/dependencies/blocked_by`, which a ghcache in front of gh makes free
 // while nothing changed. shortcut: the first page (30 blockers) only.
 func (g *GitHub) blockers(ctx context.Context, ref Ref) ([]Blocker, error) {
-	out, err := g.gh(ctx, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N)+"/dependencies/blocked_by")
+	out, err := g.gh(ctx, ref.Repo, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N)+"/dependencies/blocked_by")
 	if err != nil {
 		return nil, fmt.Errorf("%s: blockers: %w", ref, err)
 	}

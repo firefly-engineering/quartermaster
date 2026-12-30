@@ -105,7 +105,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 		return none, err
 	}
 	// Before a guest is made for nothing.
-	secret, err := v.mint(ctx, h.AccountName())
+	secret, err := v.mint(ctx, h.AccountName(), r.Repo)
 	if err != nil {
 		return none, err
 	}
@@ -250,7 +250,7 @@ const inDevshell = `nix develop "$HOME/` + devshell + `" -c `
 // which claude never ran, so its .claude.json is seeded with onboarding done and its checkout trusted.
 func (v VM) give(ctx context.Context, g Guest, r environment.Run, made bool) error {
 	isJJ := checkout.IsJJ(v.cfg.Projects.Project(r.Repo).Path)
-	name, email, err := checkout.Identity(ctx, v.at.Host, v.cfg.Projects.Project(r.Repo).Path, v.at.Dir, isJJ)
+	name, email, err := checkout.Identity(ctx, v.at.Host.For(r.Repo), v.cfg.Projects.Project(r.Repo).Path, v.at.Dir, isJJ)
 	if err != nil {
 		return err
 	}
@@ -493,16 +493,16 @@ type (
 // maxMinted bounds what a minter writes.
 const maxMinted = 64 << 10
 
-// mint is the token file of a launch on account: the model's token, then GitHub's, a line each. A
+// mint is the token file of a launch of repo's on account: the model's token, then GitHub's, a line each. A
 // minter's answer is in no error, only what it wrote to standard error. Nothing renews a token in a guest: a playpen's broker mints again as one
 // expires, and a run here has what it started with.
-func (v VM) mint(ctx context.Context, account string) ([]byte, error) {
+func (v VM) mint(ctx context.Context, account, repo string) ([]byte, error) {
 	a := v.cfg.Account[account]
 	var out []byte
 	for _, m := range []struct {
 		what, host string
 		argv       []string
-	}{{"model_minter", environment.ModelHost, a.ModelMinter}, {"github_minter", environment.GitHubHost, a.GitHubMinter}} {
+	}{{"model_minter", environment.ModelHost, a.ModelMinter}, {"github_minter", environment.GitHubHost, v.at.Host.For(repo).Minter(a.GitHubMinter)}} {
 		token, err := v.mintOne(ctx, m.host, m.argv)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of account %s: %w", m.what, account, err)

@@ -67,7 +67,7 @@ func (d Deps) fileFollowup(ctx context.Context, id, run string, fu record.Follow
 	}
 	filer := d.Filer
 	if filer == nil {
-		filer = tracker.NewGitHub(d.GH.tracker())
+		filer = tracker.NewGitHub(d.as(fu.Repo).GH.tracker())
 	}
 	label := tracker.LabelFromAgent
 	if d.Publish != nil {
@@ -195,7 +195,7 @@ func (d Deps) linkFollowups(ctx context.Context, pr string, list []record.Follow
 			return err
 		}
 	}
-	if d.GH == nil {
+	if d = d.as(ref.Repo); d.GH == nil {
 		return errors.New("gh is not available")
 	}
 	path := "repos/" + ref.Repo + "/pulls/" + strconv.Itoa(ref.N)

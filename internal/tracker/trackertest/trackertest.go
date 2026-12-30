@@ -244,7 +244,7 @@ func (f *Fake) Triages() []string {
 }
 
 // Login is the login SetMe gave.
-func (f *Fake) Login(context.Context) (string, error) {
+func (f *Fake) Login(context.Context, string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.me, nil

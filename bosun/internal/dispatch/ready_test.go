@@ -151,3 +151,23 @@ func TestWildcardOwnerWatermark(t *testing.T) {
 		t.Errorf("per-repo lists ran %d times, want none", len(got))
 	}
 }
+
+// asIdentity reads GitHub as the identity named.
+type asIdentity struct {
+	tracker.Tracker
+	name string
+}
+
+func (a asIdentity) Identity(string) string { return a.name }
+
+// A listing kept as one identity is not built on as another, and the default one's signature is what it was.
+func TestReadyListingIsOfItsIdentity(t *testing.T) {
+	t.Parallel()
+	sig := func(gh tracker.Tracker) string {
+		return (&run{Pass: Pass{GitHub: gh}}).filterSig("o/r", tracker.Filter{GitHub: "q"})
+	}
+	def := sig(asIdentity{})
+	if plain := sig(nil); def != plain || def == sig(asIdentity{name: "work"}) {
+		t.Errorf("signatures: default %q, plain %q, work %q", def, plain, sig(asIdentity{name: "work"}))
+	}
+}

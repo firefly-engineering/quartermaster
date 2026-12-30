@@ -19,12 +19,45 @@ type Runner = func(ctx context.Context, args ...string) ([]byte, error)
 
 // GitHub is a Tracker over the gh CLI.
 type GitHub struct {
-	run Runner
+	as func(project string) (identity string, run Runner)
 }
 
 // NewGitHub is a GitHub that runs gh through run. A nil run is a gh that is not available,
 // which every call reports.
-func NewGitHub(run Runner) *GitHub { return &GitHub{run: run} }
+func NewGitHub(run Runner) *GitHub {
+	return &GitHub{as: func(string) (string, Runner) { return "", run }}
+}
+
+// NewGitHubAs is a GitHub that makes each call as the identity of the project it is about: as gives the
+// identity's name, "" for the default one, and how gh runs under it, for an owner/repo, or for the
+// `<owner>/*` of a call about all of an owner's repos.
+func NewGitHubAs(as func(project string) (identity string, run Runner)) *GitHub {
+	return &GitHub{as: as}
+}
+
+// Identified is a tracker that does not read every project as the same identity. GitHub implements it.
+type Identified interface {
+	// Identity names the identity project, an owner/repo or `<owner>/*`, is read as.
+	Identity(project string) string
+}
+
+var _ Identified = (*GitHub)(nil)
+
+// Identity implements Identified.
+func (g *GitHub) Identity(project string) string {
+	name, _ := g.as(project)
+	return name
+}
+
+// AsOwner reports whether t, a tracker, reads repo as it does owner's repos at large: a read of
+// all of the owner's repos may not see one that it reads as another identity.
+func AsOwner(t any, repo, owner string) bool {
+	i, ok := t.(Identified)
+	return !ok || i.Identity(repo) == i.Identity(ofOwner(owner))
+}
+
+// ofOwner is the project of a call about all of owner's repos.
+func ofOwner(owner string) string { return owner + "/*" }
 
 var _ Tracker = (*GitHub)(nil)
 
@@ -105,11 +138,13 @@ func github(ref Ref) error {
 	return nil
 }
 
-func (g *GitHub) gh(ctx context.Context, args ...string) ([]byte, error) {
-	if g.run == nil {
+// gh runs gh as the identity of project, an owner/repo or ofOwner's.
+func (g *GitHub) gh(ctx context.Context, project string, args ...string) ([]byte, error) {
+	_, run := g.as(project)
+	if run == nil {
 		return nil, errors.New("gh: not available")
 	}
-	out, err := g.run(ctx, args...)
+	out, err := run(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("gh: %w", err)
 	}
@@ -123,7 +158,7 @@ func (g *GitHub) Issue(ctx context.Context, ref Ref) (Issue, error) {
 	if err := github(ref); err != nil {
 		return Issue{}, err
 	}
-	out, err := g.gh(ctx, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N))
+	out, err := g.gh(ctx, ref.Repo, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N))
 	if err != nil {
 		if strings.Contains(err.Error(), "HTTP 404") {
 			return Issue{}, fmt.Errorf("%s is not on GitHub: %w", ref, ErrNotFound)
@@ -160,7 +195,7 @@ func (g *GitHub) Issue(ctx context.Context, ref Ref) (Issue, error) {
 // closedBy is the URL of the commit or PR that closed issue ref, "" when none is recorded.
 func (g *GitHub) closedBy(ctx context.Context, ref Ref) (string, error) {
 	owner, name, _ := strings.Cut(ref.Repo, "/")
-	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+closerQuery, "-f", "owner="+owner, "-f", "name="+name,
+	out, err := g.gh(ctx, ref.Repo, "api", "graphql", "-f", "query="+closerQuery, "-f", "owner="+owner, "-f", "name="+name,
 		"-F", "number="+strconv.Itoa(ref.N))
 	if err != nil {
 		return "", err
@@ -312,7 +347,7 @@ func (g *GitHub) list(ctx context.Context, project string, changes bool, extra .
 			"--limit", strconv.Itoa(readyLimit), "--json", readyFields + ",state"}
 	}
 	args = append(args, extra...)
-	out, err := g.gh(ctx, args...)
+	out, err := g.gh(ctx, project, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +429,7 @@ func (g *GitHub) Triage(ctx context.Context, project string) ([]Issue, error) {
 // hasIssues reports whether project's GitHub repo has issues enabled, read with one REST read
 // (`gh api repos/<project>`), which a ghcache turns into a 304 when unchanged.
 func (g *GitHub) hasIssues(ctx context.Context, project string) (bool, error) {
-	out, err := g.gh(ctx, "api", "repos/"+project)
+	out, err := g.gh(ctx, project, "api", "repos/"+project)
 	if err != nil {
 		return false, err
 	}
@@ -414,7 +449,7 @@ func (g *GitHub) hasIssues(ctx context.Context, project string) (bool, error) {
 func (g *GitHub) triageList(ctx context.Context, project string, extra ...string) ([]Issue, error) {
 	args := append([]string{"issue", "list", "-R", project, "--state", "open", "--limit", "200",
 		"--json", "number,title,body,url,labels,author,comments,subIssuesSummary"}, extra...)
-	out, err := g.gh(ctx, args...)
+	out, err := g.gh(ctx, project, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +484,7 @@ func (g *GitHub) Comment(ctx context.Context, ref Ref, body string) error {
 	if err := github(ref); err != nil {
 		return err
 	}
-	_, err := g.gh(ctx, "issue", "comment", strconv.Itoa(ref.N), "-R", ref.Repo, "--body", body)
+	_, err := g.gh(ctx, ref.Repo, "issue", "comment", strconv.Itoa(ref.N), "-R", ref.Repo, "--body", body)
 	return err
 }
 
@@ -462,7 +497,7 @@ func (g *GitHub) SetLabel(ctx context.Context, ref Ref, label string, on bool) e
 	if on {
 		flag = "--add-label"
 	}
-	_, err := g.gh(ctx, "issue", "edit", strconv.Itoa(ref.N), "-R", ref.Repo, flag, label)
+	_, err := g.gh(ctx, ref.Repo, "issue", "edit", strconv.Itoa(ref.N), "-R", ref.Repo, flag, label)
 	return err
 }
 
@@ -474,7 +509,7 @@ func (g *GitHub) SetState(ctx context.Context, ref Ref, state State, reason Reas
 	n := strconv.Itoa(ref.N)
 	switch state {
 	case Open:
-		_, err := g.gh(ctx, "issue", "reopen", n, "-R", ref.Repo)
+		_, err := g.gh(ctx, ref.Repo, "issue", "reopen", n, "-R", ref.Repo)
 		return err
 	case Closed:
 		args := []string{"issue", "close", n, "-R", ref.Repo}
@@ -489,7 +524,7 @@ func (g *GitHub) SetState(ctx context.Context, ref Ref, state State, reason Reas
 		default:
 			return fmt.Errorf("gh: %s: cannot close as %q", ref, reason)
 		}
-		_, err := g.gh(ctx, args...)
+		_, err := g.gh(ctx, ref.Repo, args...)
 		return err
 	}
 	return fmt.Errorf("gh: %s: cannot set state %s", ref, state)

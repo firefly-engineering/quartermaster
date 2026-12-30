@@ -73,6 +73,10 @@ type Doc struct {
 // it, so its tab is labelled as an unattended dispatch's. It returns the reviewer's pane; it writes
 // no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
+	d, err := d.as(ctx, r.Repo)
+	if err != nil {
+		return "", err
+	}
 	l := &launch{
 		id: r.ID, repo: r.Repo, ws: cmp.Or(r.Tree, r.WS), claimed: r.Environment, pane: r.Pane, paneOn: r.PaneMachine, prevWS: r.WS, workers: r.Machine,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,

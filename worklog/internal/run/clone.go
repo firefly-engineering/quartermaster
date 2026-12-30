@@ -257,6 +257,7 @@ func (d Deps) SweepBookmarks(ctx context.Context, recs []*record.Record, removed
 
 // sweepProject is dropProjectBookmarks under the run lock, taken only when there is one to drop.
 func (d Deps) sweepProject(ctx context.Context, project, repo string, drop func(string) bool) error {
+	d = d.as(repo)
 	if has, err := d.hasProjectBookmark(ctx, project, repo, drop); err != nil || !has {
 		return err
 	}

@@ -97,13 +97,13 @@ type Playpen struct {
 
 // Run is one sandboxed run.
 type Run struct {
-	Repo     string   // the project, owner/repo
-	Project  string   // the project's main checkout, on the main machine, whose trunk the policy is generated from
-	Checkout string   // the run's checkout, granted read-write, where the tab starts
-	Name     string   // the checkout's name, which keys the run's directory
-	Program  string   // the harness's program, a path or a name looked up on PATH
-	Args     []string // the harness's arguments, then its sandbox_args, then the channel's
-	Account  config.Account
+	Repo     string         // the project, owner/repo
+	Project  string         // the project's main checkout, on the main machine, whose trunk the policy is generated from
+	Checkout string         // the run's checkout, granted read-write, where the tab starts
+	Name     string         // the checkout's name, which keys the run's directory
+	Program  string         // the harness's program, a path or a name looked up on PATH
+	Args     []string       // the harness's arguments, then its sandbox_args, then the channel's
+	Account  config.Account // its github_minter runs under the project's GitHub identity already
 	// Kind is the harness's kind: quota.KindAntigravity runs agy, under playpen's agy kind and a
 	// profile of its own (AgyProfile); any other runs claude.
 	Kind string
@@ -247,7 +247,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		if cl, err = p.toolchain(ctx, r, run, jjRepo, clone); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
-		name, email, err := p.identity(ctx, r.Project, run, jjRepo)
+		name, email, err := p.identity(ctx, r, run, jjRepo)
 		if err != nil {
 			return nil, err
 		}
@@ -766,15 +766,17 @@ func hostSystem() string {
 	return cmp.Or(arch, runtime.GOARCH) + "-" + runtime.GOOS
 }
 
-// identity is the developer's on the main machine, as the run's commits bear it (checkout.Identity).
-func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bool) (name, email string, err error) {
+// identity is whose name and email the run's commits bear (checkout.Identity), as the main machine has them.
+func (p Playpen) identity(ctx context.Context, r Run, runDir string, jjRepo bool) (name, email string, err error) {
 	if p.Machine != nil {
 		runDir = p.Local // that one is not here
 		if err := os.MkdirAll(runDir, 0o755); err != nil {
 			return "", "", err
 		}
 	}
-	return checkout.Identity(ctx, p.tools(), project, runDir, jjRepo)
+	host := p.tools()
+	host.Identity = p.Host.For(r.Repo).Identity
+	return checkout.Identity(ctx, host, r.Project, runDir, jjRepo)
 }
 
 // writeJJConfig writes the run's read-only jj config at path.
