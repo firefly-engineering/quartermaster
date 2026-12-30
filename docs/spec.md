@@ -179,7 +179,7 @@ projects = ["acme/*", "me/tool"] # owner/repo, or <owner>/*
 # [harness.agy-boxed]
 # kind = "antigravity"
 # command = "agy"
-# sandbox = "playpen"           # deprecated: every fresh dispatch on the harness runs in playpen, unless its project names an environment
+# sandbox = "playpen"           # deprecated: every fresh dispatch on the harness runs in playpen, unless its project has an environment, named or by default
 # sandbox_toolchain = ["/opt/agy/libexec"]  # read-only roots beside the program, for a launcher that execs another binary
 # account = "agy"
 #
@@ -230,6 +230,7 @@ grace = 0.05                    # optional: usage up to this always has headroom
 
 [projects]
 root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<repo>
+environment = "box"             # optional: the default environment, of every project that neither names one nor has an owner that does
 
 # Optional: an owner table applies to every repo of that owner; a repo's own entry overrides it key by key.
 # [projects."arbora-partners/*"]
@@ -241,7 +242,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # devenv = true                 # its flake's devshell is made with devenv: a `vm` guest evaluates it impurely; false by default
 
 [projects."firefly-engineering/*"]
-environment = "box"             # where its runs work; without one, each harness's `sandbox` says
+environment = "box"             # where its runs work; the default above when absent, and with none, each harness's `sandbox` says
 
 [projects."firefly-engineering/toolbox"]
 environment = "open"            # the repo's replaces its owner's
@@ -328,9 +329,9 @@ it draws on, `kind` when absent, so the quota of every harness of an account is 
 its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]); it has no default,
 and unset, agy asks about each new checkout and its agent waits on the answer. `sandbox =
 "playpen"`, deprecated, runs inside playpen ([ADR 0025], [§9.2]) every `fresh` dispatch on the harness
-whose project names no environment (below); only
+whose project names no environment, with no default one (below); only
 kinds `claude` and `antigravity` may set it, nothing is sandboxed by default, and a session's agents
-are never wrapped. `worklog config check` and `refresh` warn of it, in one line that names every harness that sets it. A sandboxed antigravity harness runs on playpen's session phantom ([§9.2]);
+are never wrapped. `worklog config check` and `refresh` warn of it, in one line that names every harness that sets it, and `[projects] environment` as what takes its place for every project. A sandboxed antigravity harness runs on playpen's session phantom ([§9.2]);
 its account needs a `model_minter` and a `github_minter`, as a claude one does, and
 quartermaster names no minter itself. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
 the checkout is trusted in the profile's own settings file ([§9.2]).
@@ -353,7 +354,11 @@ for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has n
 
 An **environment** ([ADR 0032](adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)) is
 `[environment.<name>]`, a place a run's agent works, which a project or an owner names with
-`environment = "<name>"`, the repo's replacing its owner's. None is configured or named by default.
+`environment = "<name>"`, the repo's replacing its owner's. `[projects] environment = "<name>"` is the
+**default environment**: that of every project that neither names one nor has an owner that does, a repo no
+table covers included, so none is left on the host by being left out. All that is said below of the
+environment a project names holds for one it takes by default, but for one thing: an owner's `isolation`
+is not dropped for it. None is configured or named by default.
 Its `kind` is one of three:
 
 - `playpen`: the sandbox above. Its one key, `command`, is its playpen executable, `[playpen] command`
@@ -400,7 +405,7 @@ The environment a project names decides for all its `fresh` dispatches, whatever
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
 (kind `claude` or `antigravity`, its account with both minters) and no other; under `vm` likewise, on
 those of kind `claude`, as `antigravity`'s token lasts an hour and nothing renews one in a guest; under `host` none is, not
-even on a harness that sets `sandbox`. A project that names none has each run follow its harness's
+even on a harness that sets `sandbox`. A project that names none, with no default environment, has each run follow its harness's
 `sandbox`. A session's agent is in no environment, and records none.
 
 **An open run keeps the environment it was claimed in**, whatever the config says later. Every `fresh` claim
@@ -658,7 +663,7 @@ After merging, each of these is a load error:
   of the three, a negative `max`, a `command` and another kind than `playpen`, or a key of kind `vm`'s
   and another kind; a `vm`'s `base` is not `<flake>#<name>` or names a flake by a relative or `~` path, its `ssh_key` not absolute, its `ssh_user`
   no login, or its `memory_gb` or `disk_gb` negative;
-- a project's or owner's `environment` names no `[environment.<name>]`, or its `needs` has one that is
+- a project's or owner's `environment`, or `[projects] environment`, names no `[environment.<name>]`, or its `needs` has one that is
   no capability;
 - a `[machine.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `rex` with whitespace or that starts
   with `-`, an unknown or repeated capability, or a negative `max`; two have the same `rex`, or none; or, with a machine
@@ -669,7 +674,7 @@ After merging, each of these is a load error:
   unknown or repeated kind, has `vm` with no `environment` of that kind, or has `host` for runs with a `rework` or a
   `review` stage when this machine is in the pool and offers `host` (with no `[machine.<name>]` of its own, it does);
 - a project's or owner's runs may be isolated by `playpen`, by its environment or its `isolation`, which leaves a tier with no channel in its
-  perimeter that playpen can run, or its environment is of kind `host` and its runs have a `rework` or a `review`
+  perimeter that playpen can run (the default perimeter too, when the default environment is a `playpen`), or its environment, its own or the default, is of kind `host` and its runs have a `rework` or a `review`
   stage (`stages = {}` turns off an owner's, but not its deprecated `publish.review`);
 - `dispatch.needs_label_prefix`, `dispatch.unattended_label_prefix` or any value in `dispatch.unattended_label_prefixes` holds a control character or a newline, or `dispatch.unattended_label_prefixes` has an unknown role key;
 - `playpen.command` is empty;
@@ -696,7 +701,7 @@ After merging, each of these is a load error:
   any tier (`default` or any tier in the worklog skill's `## Tiers` table) with no model at or above
   its minimum that has a channel inside it; the error names the project (or default perimeter) and
   the tier;
-- a `[projects]` key is neither `root`, `owner/repo` nor `<owner>/*`.
+- a `[projects]` key is neither `root`, `environment`, `owner/repo` nor `<owner>/*`.
 
 An `[account.<name>]` table sets properties of an account a harness draws on ([ADR 0024]):
 `reserved = true` restricts the account to projects whose `accounts` lists it, so a held personal
@@ -1669,7 +1674,7 @@ tool's fields.
 | `preflight` | What each sandboxed harness's launch lacks on the process's `PATH` ([§9.2]): `{}` returns `{harnesses: [{harness, environment?, review_only?, failures?, warnings?}], machines?: [{machine, unanswered?, failures?}], identities?: [{identity, failures}]}`, every configured harness by name, as its own `sandbox` has it run, then, when a `vm` environment is configured, each harness playpen can run that sets no `sandbox`, in the default playpen, which reviews the runs of a `vm`, with `review_only` true and no `environment`: it says what a reviewer on the harness would lack, and nothing of a dispatch on it; then the default playpen, as `+sandbox`, when some project's `isolation` alone puts its runs there, and each `playpen` or `vm` environment (§3), with every harness playpen can run, whatever its `sandbox`, named in `environment`; `failures` one line each naming the harness, what is missing and the `PATH`'s entry count or the path tried. For a sandboxed harness, its sandboxed program (`sandbox_command`, else `command`) must resolve (symlinks followed) to an executable file, and `nix`, `playpen.command` (or the environment's `command`) and the program of each of its account's minters must resolve; the worklog's state directory must be known (`HOME` or `XDG_STATE_HOME`). A program that starts with `#!` is one line of `warnings`, not a failure: what it runs must lie under the harness's `sandbox_toolchain` or the launch is refused. For a `vm` environment, the same for each harness: `tart` and `ssh` must resolve, its keys be set and its base be installed, a `tart` that does not list its machines within ten seconds being one failure; and the program of each minter of the harness's account must resolve. Whether a project's guests have the harness's program is not asked here but as an agent is started ([§3]). `machines` has each configured machine by name, and what it lacks of what its table declares ([ADR 0033]), one line each: a harness's program, `nix`, `playpen.command` for `playpen` and `tart` for `vm` must be found on its `PATH` (a program named by an absolute path must be a file there), as the shell that runs its commands has it. On another machine its rex server must answer first, within ten seconds, or `unanswered` is true and nothing else is looked at; its `workspace_root` must be a directory; and a harness must be one that can run there in each isolation the machine declares that it can start in (`playpen`, `host`, and `host` alone for a machine that declares neither), by its sandboxed program in a playpen, the minters of its account resolving here. `identities` has each GitHub identity (§3) that a project names and whose own `github_minter` does not resolve here: it is no harness's failure, as it refuses the sandboxed runs of its projects alone, before their checkout. What says only what a machine is, its system or architecture, and `host`, is not checked. It starts nothing, mints nothing and calls no network but the other machines; it needs no journal. `worklog preflight [--config <file>]` is the same check for a terminal, which also asks the builder of a `vm` environment's missing base to build one line within a minute (the tool does not, as bosun runs it every tick): one line per failure, a machine's starting `machine <name>:` and an identity's `identity <name>:`, exit 1, else exit 0; each warning is a line starting `warning:`; a line of a named environment names it first, and one of a `review_only` entry starts `a review in the default playpen:`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Refused with Obsidian's surface off. Returns `{files: [{path, result}], warnings?, committed, skipped?}`, `warnings` one line per file that holds edits or lacks a part, each `result` `written` (new, overwritten by `force`, or brought up to date, [§4.6]), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
-| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear`, `jira` and `environment`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, jira?: {project, trusted_authors?}, accounts, environment?, elsewhere?, identity?: {name, gh_config_dir}}], followup_label?, needs_label_prefix?}`, `accounts` without those playpen cannot run on when a machine of its pool would give its runs that isolation, `environment` the one its runs would be claimed in (a name, or `+sandbox` or `+none` by its `isolation`) when every machine of its pool that can take them gives the same, else the one it names, if of a kind it accepts, `elsewhere` true when its pool has another machine than this one, `identity` the GitHub identity its work is done under, absent for the default one, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. `jira.trusted_authors` is the site's list (§3). bosun takes each project's Linear team or Jira project, its trusted authors, perimeter, environment and identity from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
+| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear`, `jira` and `environment`, plus, for a project not listed, `default_accounts` (every non-reserved account, less those that cannot run in the default environment) and `default_environment` (the one `[projects] environment` names, absent for none), and `account_kinds` (each configured account name to its harness kind): `{default_accounts, default_environment?, account_kinds?, projects: [{repo, linear?: {team, project?}, jira?: {project, trusted_authors?}, accounts, environment?, elsewhere?, identity?: {name, gh_config_dir}}], followup_label?, needs_label_prefix?}`, `accounts` without those playpen cannot run on when a machine of its pool would give its runs that isolation, `environment` the one its runs would be claimed in (a name, or `+sandbox` or `+none` by its `isolation`) when every machine of its pool that can take them gives the same, else the one it names, if of a kind it accepts, `elsewhere` true when its pool has another machine than this one, `identity` the GitHub identity its work is done under, absent for the default one, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. `jira.trusted_authors` is the site's list (§3). bosun takes each project's Linear team or Jira project, its trusted authors, perimeter, environment and identity from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`) and `profile`. | — |
 | `profile` | What the developer chose that bosun works on, the `profile` property of `Projects.md` ([§4.6]): `{set?}`. Returns `{profile, projects, choices, unknown?, committed, skipped?}`: `profile` the choice in force, `projects` its list, `choices` every one there is, `unknown` a name the config lacks, for which `profile` is `none`. With `set` it writes the choice, and the pulse's line about it, in one commit, and refuses one not in `choices`; without, it writes nothing. bosun reads the choice only through this tool; an agent sets it only when the developer asks. | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
@@ -3008,7 +3013,7 @@ is in one. Each change of trunk's `flake.lock` needs one preparation on each mac
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
 starts from is made ahead, by `worklog environment prepare <name> [<owner/repo>]`, as it takes
 minutes. With no project it prepares every one the config lists that names the environment, one's failure stopping
-no other's, and names each owner's table (`<owner>/*`) that does too, whose other projects it cannot list. A
+no other's, and names each owner's table (`<owner>/*`) that does too, and `[projects] environment` when it does, whose other projects it cannot list. A
 project that does not name the environment is refused, as no run would use its template, unless an open run of
 it was claimed there before the project moved ([§3]): that run's later agents still start from it. Such a
 project is prepared only when it is named, as the wait's line does. It prints

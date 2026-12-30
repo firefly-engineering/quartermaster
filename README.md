@@ -202,8 +202,8 @@ cannot be written, the error names the agent's pane.
 
 ## Sandboxed harnesses
 
-A project that names an [environment](docs/spec.md#3-configuration) of kind `playpen`, or, with none
-named, a harness with the deprecated `sandbox = "playpen"`, has its `fresh` dispatches start inside
+A project that names an [environment](docs/spec.md#3-configuration) of kind `playpen`, or takes one as
+the default (`[projects] environment`), or, with neither, a harness with the deprecated `sandbox = "playpen"`, has its `fresh` dispatches start inside
 [playpen](docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)
 ([spec §9.2](docs/spec.md#92-task_dispatch)). Whatever process dispatches needs these on its own
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:

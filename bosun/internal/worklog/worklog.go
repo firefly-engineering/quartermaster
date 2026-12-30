@@ -849,7 +849,7 @@ type ProjectInfo struct {
 	Linear   *Linear
 	Jira     *Jira
 	Accounts []string // effective perimeter; nil when omitted (older worklog)
-	// Environment is the environment its runs work in (ADR 0032); "" when it names none.
+	// Environment is the environment its runs work in (ADR 0032), named or by default; "" for none.
 	Environment string
 	// Elsewhere is whether its runs may go to another machine than the worklog's (ADR 0033).
 	Elsewhere bool
@@ -859,14 +859,16 @@ type ProjectInfo struct {
 }
 
 // ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
-// owner table, plus the default non-reserved accounts for any project not listed and each
+// owner table, plus the default accounts and environment for any project not listed and each
 // configured account's harness kind.
 type ProjectConfigs struct {
-	DefaultAccounts []string               // non-reserved accounts; nil when omitted (older worklog)
-	AccountKinds    map[string]string      // account name to harness kind; nil when omitted (older worklog)
-	Repos           map[string]ProjectInfo // by owner/repo
-	Wildcards       map[string]ProjectInfo // by owner, from `<owner>/*`
-	FollowupLabel   string                 // the label of filed follow-ups; "" from an older worklog
+	DefaultAccounts []string // those of any project not listed; nil when omitted (older worklog)
+	// DefaultEnvironment is the environment the runs of any project not listed work in; "" for none.
+	DefaultEnvironment string
+	AccountKinds       map[string]string      // account name to harness kind; nil when omitted (older worklog)
+	Repos              map[string]ProjectInfo // by owner/repo
+	Wildcards          map[string]ProjectInfo // by owner, from `<owner>/*`
+	FollowupLabel      string                 // the label of filed follow-ups; "" from an older worklog
 	// NeedsLabelPrefix starts an issue's label that adds a need (vocab.Needs); "" for none.
 	NeedsLabelPrefix string
 }
@@ -909,7 +911,7 @@ func (p ProjectConfigs) AccountsFor(repo string) []string {
 }
 
 // EnvironmentFor returns the environment repo's runs work in: its explicit entry's, which the
-// worklog has merged with its owner's, else its owner's `<owner>/*` one; "" for none.
+// worklog has merged with its owner's, else its owner's `<owner>/*` one, else the default; "" for none.
 func (p ProjectConfigs) EnvironmentFor(repo string) string { return p.infoFor(repo).Environment }
 
 // ElsewhereFor returns whether repo's runs may go to another machine, from the entry EnvironmentFor reads.
@@ -934,8 +936,10 @@ func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 		return r
 	}
 	owner, _, _ := strings.Cut(repo, "/")
-	w, _ := lookupFold(p.Wildcards, owner)
-	return w
+	if w, ok := lookupFold(p.Wildcards, owner); ok {
+		return w
+	}
+	return ProjectInfo{Environment: p.DefaultEnvironment}
 }
 
 func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
@@ -951,16 +955,17 @@ func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
 }
 
 // Projects reads each declared project's (and `<owner>/*` table's) Linear or Jira source and effective
-// perimeter, and the default non-reserved accounts (`projects`).
+// perimeter, and the default accounts and environment (`projects`).
 func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	out, err := c.call(ctx, "projects", map[string]any{})
 	if err != nil {
 		return ProjectConfigs{}, err
 	}
 	var v struct {
-		DefaultAccounts []string          `json:"default_accounts"`
-		AccountKinds    map[string]string `json:"account_kinds"`
-		Projects        []struct {
+		DefaultAccounts    []string          `json:"default_accounts"`
+		DefaultEnvironment string            `json:"default_environment"`
+		AccountKinds       map[string]string `json:"account_kinds"`
+		Projects           []struct {
 			Repo        string   `json:"repo"`
 			Linear      *Linear  `json:"linear"`
 			Jira        *Jira    `json:"jira"`
@@ -979,12 +984,13 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		return ProjectConfigs{}, fmt.Errorf("worklog note projects: %w", err)
 	}
 	pcs := ProjectConfigs{
-		DefaultAccounts:  v.DefaultAccounts,
-		AccountKinds:     v.AccountKinds,
-		Repos:            map[string]ProjectInfo{},
-		Wildcards:        map[string]ProjectInfo{},
-		FollowupLabel:    v.FollowupLabel,
-		NeedsLabelPrefix: v.NeedsLabelPrefix,
+		DefaultAccounts:    v.DefaultAccounts,
+		DefaultEnvironment: v.DefaultEnvironment,
+		AccountKinds:       v.AccountKinds,
+		Repos:              map[string]ProjectInfo{},
+		Wildcards:          map[string]ProjectInfo{},
+		FollowupLabel:      v.FollowupLabel,
+		NeedsLabelPrefix:   v.NeedsLabelPrefix,
 	}
 	for _, p := range v.Projects {
 		info := ProjectInfo{Linear: p.Linear, Jira: p.Jira, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}

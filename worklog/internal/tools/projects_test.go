@@ -146,6 +146,23 @@ func TestProjectsReadNone(t *testing.T) {
 	}
 }
 
+// The default environment is told, for bosun's projects that are not listed, with the accounts that can
+// work in it, and is that of a listed one that names none.
+func TestProjectsReadDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}, "pi": {Kind: "omp"}}
+	d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
+	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+	d.Config.Projects.Environment = "box"
+	d.Config.Projects.Repos = map[string]config.Project{"o/r": {Workspace: "r"}}
+	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
+	if err != nil || out.DefaultEnvironment != "box" || !slices.Equal(out.DefaultAccounts, []string{"claude"}) ||
+		len(out.Projects) != 1 || out.Projects[0].Environment != "box" {
+		t.Errorf("%+v, %v", out, err)
+	}
+}
+
 // A project whose pool has another machine says so, and one that stays on this one does not.
 func TestProjectsReadElsewhere(t *testing.T) {
 	t.Parallel()

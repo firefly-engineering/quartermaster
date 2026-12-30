@@ -470,7 +470,7 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
   included, in the environment the project names, if any. The pass says so once per tick. The harness's siblings are not tried in its place,
   and work that resolves to another harness goes on.
 
-A harness is checked once for the projects that name no environment, by its `sandbox` key, and once in each
+A harness is checked once for the projects with no environment, named or by default, by its `sandbox` key, and once in each
 `playpen` or `vm` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
 `preflight-<harness>-in-<environment>` and holds that environment's projects alone. The default playpen is
 checked the same way when a project's `isolation` alone puts its runs there: its event is
@@ -484,7 +484,7 @@ harness playpen can run that sets no `sandbox` is checked there too, for a revie
 `review_only` entries of [spec §6](spec.md)). One that fails raises a `review-preflight-<harness>` event,
 closed by the first tick whose check passes or, for a harness still configured, no longer has the entry
 (no `vm` environment is left, say, or the harness sets `sandbox`). A harness's `sandbox_command`,
-`sandbox_toolchain` and `sandbox_args`, which such a reviewer runs with, need no `sandbox` key then. It holds no work: a project that names no environment runs on that harness on the host, and the harness of a
+`sandbox_toolchain` and `sandbox_args`, which such a reviewer runs with, need no `sandbox` key then. It holds no work: a project with no environment, named or by default, runs on that harness on the host, and the harness of a
 `vm` project's reviewer is only known once the review starts.
 
 A program that is a `#!` script is a warning, not a failure: it raises no event and holds

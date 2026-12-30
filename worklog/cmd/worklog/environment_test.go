@@ -168,6 +168,28 @@ environment = "open"
 	templates("good", "last", "unlisted")
 }
 
+// The default environment's projects are prepared as those that name it, and it is told that the unlisted
+// ones are not.
+func TestEnvironmentPrepareDefault(t *testing.T) {
+	t.Parallel()
+	h, _, cfg := guestHost(t, "environment = \"guest\"\n[projects.\"p/listed\"]\n")
+	for _, repo := range []string{"p/listed", "x/unlisted"} {
+		if err := os.MkdirAll(filepath.Join(h.cwd, repo), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(h.cwd, repo, "flake.lock"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const unlisted = "projects.environment is guest: "
+	if stdout, _ := runHost(t, h, 0, "environment", "prepare", "--config", cfg, "guest"); strings.Count(stdout, unlisted) != 1 || !strings.Contains(stdout, "-listed") {
+		t.Errorf("stdout %q", stdout)
+	}
+	if stdout, _ := runHost(t, h, 0, "environment", "prepare", "--config", cfg, "guest", "x/unlisted"); strings.Contains(stdout, unlisted) || !strings.Contains(stdout, "-unlisted") {
+		t.Errorf("stdout %q", stdout)
+	}
+}
+
 // A project that moved to another environment is still prepared in the one an open run of it was claimed
 // in, as that run's later agents start there; a finished run, another project's or one claimed elsewhere
 // does not count, and a record that does not read is told of.

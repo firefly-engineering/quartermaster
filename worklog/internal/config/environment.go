@@ -21,7 +21,7 @@ const (
 )
 
 // Environment is an [environment.<name>] table (ADR 0032): a place a project's runs work in, which
-// the project or its owner names. None by default.
+// the project or its owner names, else `[projects] environment` for them all. None by default.
 type Environment struct {
 	Kind string `toml:"kind"` // KindPlaypen, KindVM or KindHost
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring
@@ -117,8 +117,8 @@ func anywhere(ref string) bool {
 	return true
 }
 
-// EnvironmentOf is the environment repo's project or its owner names, with its name; "" when
-// neither does, and each run's harness then says where it works (Boxed), or when it is of a kind the
+// EnvironmentOf is the environment repo's project or its owner names, else the default one, with its
+// name; "" when there is none, and each run's harness then says where it works (Boxed), or when it is of a kind the
 // project's `isolation` does not accept.
 func (c Config) EnvironmentOf(repo string) (string, Environment) {
 	p := c.Projects.Project(repo)
@@ -130,7 +130,7 @@ func (c Config) EnvironmentOf(repo string) (string, Environment) {
 }
 
 // Boxed reports whether a fresh dispatch of repo on harness works inside a boundary: the
-// environment its project names decides, whatever the harness's sandbox says, and with none named
+// environment of its project (EnvironmentOf) decides, whatever the harness's sandbox says, and with none
 // that key does.
 func (c Config) Boxed(repo, harness string) bool { return c.Place(repo, "").Boxed(harness) }
 
@@ -258,7 +258,7 @@ func (c Config) RunAccounts(repo string, isolations []string) []string {
 	return accounts
 }
 
-// Keys is every key of the projects table but root: each `<owner>/*`, then each owner/repo,
+// Keys is every key of the projects table but root and environment: each `<owner>/*`, then each owner/repo,
 // sorted. Project resolves either.
 func (p Projects) Keys() []string {
 	var out []string
@@ -304,6 +304,11 @@ func validateEnvironments(cfg Config) error {
 			return err
 		}
 	}
+	if name := cfg.Projects.Environment; name != "" {
+		if _, ok := cfg.Environment[name]; !ok {
+			return fmt.Errorf("projects.environment: %q names no [environment.%s] table", name, name)
+		}
+	}
 	for _, key := range cfg.Projects.Keys() {
 		p := cfg.Projects.Project(key)
 		at := "projects." + strconv.Quote(key)
@@ -336,7 +341,7 @@ func deprecatedSandbox(cfg Config) string {
 		return ""
 	}
 	return fmt.Sprintf("sandbox is deprecated (%s): it is read as a playpen environment for every project that names none; "+
-		"configure an [environment.<name>] with kind = %q and set environment = \"<name>\" on each project or owner instead",
+		"configure an [environment.<name>] with kind = %q and set `environment = \"<name>\"` in [projects] instead, the default for every project that names none, or on a project or owner for its own",
 		strings.Join(keys, ", "), KindPlaypen)
 }
 

@@ -96,30 +96,87 @@ environment = "far"
 	}
 }
 
+// The default environment is that of every project that neither names one nor has an owner that does, one
+// no table covers included, and leaves each `isolation` in force.
+func TestDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, strings.Replace(boxes, "kind = \"omp\"\n", "kind = \"claude\"\naccount = \"claude\"\nsandbox = \"playpen\"\n", 1)+`
+[projects]
+environment = "box"
+[projects."o/*"]
+environment = "far"
+[projects."o/open"]
+environment = "open"
+[projects."h/*"]
+isolation = ["host"]
+[projects."h/own"]
+environment = "box"
+[projects."h/bare"]
+needs = []
+[projects."p/both"]
+isolation = ["host", "playpen"]
+[projects."p/boxed"]
+isolation = ["playpen"]
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ repo, name, claim string }{
+		{"x/y", "box", "box"},
+		{AnyRepo, "box", "box"},
+		{"o/r", "far", "far"},
+		{"o/open", "open", "open"},
+		{"h/r", "", environment.None},
+		{"h/bare", "", environment.None},
+		{"h/own", "box", "box"},
+		{"p/both", "box", environment.None},
+		{"p/boxed", "box", "box"},
+	} {
+		if name, _ := cfg.EnvironmentOf(c.repo); name != c.name {
+			t.Errorf("%s: environment %q, want %q", c.repo, name, c.name)
+		}
+		// pi sets sandbox, which the default wins over as a named one does.
+		for _, harness := range []string{"claude", "pi"} {
+			if got := cfg.Place(c.repo, "").Claim(harness); got != c.claim {
+				t.Errorf("%s on %s: claims %q, want %q", c.repo, harness, got, c.claim)
+			}
+		}
+	}
+	if keys := cfg.Projects.Keys(); slices.Contains(keys, "environment") || slices.Contains(keys, AnyRepo) {
+		t.Errorf("the default is a project table: %q", keys)
+	}
+}
+
 func TestEnvironmentErrors(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ body, want string }{
-		"no kind":       {boxes + "[environment.x]\n", `environment."x".kind ""`},
-		"unknown kind":  {boxes + "[environment.x]\nkind = \"docker\"\n", `want "playpen", "vm" or "host"`},
-		"unknown key":   {boxes + "[environment.x]\nkind = \"vm\"\nimage = \"i\"\n", "image"},
-		"vm key":        {boxes + "[environment.x]\nkind = \"playpen\"\nmemory_gb = 8\n", `memory_gb is for an environment of kind "vm"`},
-		"empty vm key":  {boxes + "[environment.x]\nkind = \"host\"\nbuilders = \"\"\n", `builders is for an environment of kind "vm"`},
-		"base, no name": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g\"\n", "want <flake>#<name>"},
-		"base, a path":  {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g#a.b\"\n", "want <flake>#<name>"},
-		"base, ./":      {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"./g#a\"\n", "its absolute path"},
-		"base, ~":       {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"~/g#a\"\n", "its absolute path"},
-		"base, path:":   {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:g#a\"\n", "its absolute path"},
-		"base, file:":   {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"git+file:g?ref=a:b#a\"\n", "its absolute path"},
-		"base, no path": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"?dir=g#a\"\n", "its absolute path"},
-		"relative key":  {boxes + "[environment.x]\nkind = \"vm\"\nssh_key = \"key\"\n", "environment.x.ssh_key"},
-		"ssh user":      {boxes + "[environment.x]\nkind = \"vm\"\nssh_user = \"-oX\"\n", "want a login"},
-		"no memory":     {boxes + "[environment.x]\nkind = \"vm\"\nmemory_gb = -1\n", "memory_gb is -1"},
-		"no disk":       {boxes + "[environment.x]\nkind = \"vm\"\ndisk_gb = -1\n", "disk_gb is -1"},
-		"bad name":      {boxes + "[environment.X]\nkind = \"host\"\n", "environment name"},
-		"negative max":  {boxes + "[environment.x]\nkind = \"host\"\nmax = -1\n", "max is -1"},
-		"host command":  {boxes + "[environment.x]\nkind = \"host\"\ncommand = \"p\"\n", "is for a playpen environment"},
-		"no such table": {boxes + "[projects.\"o/r\"]\nenvironment = \"nope\"\n", `projects."o/r".environment: "nope" names no`},
-		"unknown need":  {boxes + "[projects.\"o/*\"]\nneeds = [\"gpu\"]\n", `projects."o/*".needs: "gpu"`},
+		"no kind":              {boxes + "[environment.x]\n", `environment."x".kind ""`},
+		"unknown kind":         {boxes + "[environment.x]\nkind = \"docker\"\n", `want "playpen", "vm" or "host"`},
+		"unknown key":          {boxes + "[environment.x]\nkind = \"vm\"\nimage = \"i\"\n", "image"},
+		"vm key":               {boxes + "[environment.x]\nkind = \"playpen\"\nmemory_gb = 8\n", `memory_gb is for an environment of kind "vm"`},
+		"empty vm key":         {boxes + "[environment.x]\nkind = \"host\"\nbuilders = \"\"\n", `builders is for an environment of kind "vm"`},
+		"base, no name":        {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g\"\n", "want <flake>#<name>"},
+		"base, a path":         {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g#a.b\"\n", "want <flake>#<name>"},
+		"base, ./":             {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"./g#a\"\n", "its absolute path"},
+		"base, ~":              {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"~/g#a\"\n", "its absolute path"},
+		"base, path:":          {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:g#a\"\n", "its absolute path"},
+		"base, file:":          {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"git+file:g?ref=a:b#a\"\n", "its absolute path"},
+		"base, no path":        {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"?dir=g#a\"\n", "its absolute path"},
+		"relative key":         {boxes + "[environment.x]\nkind = \"vm\"\nssh_key = \"key\"\n", "environment.x.ssh_key"},
+		"ssh user":             {boxes + "[environment.x]\nkind = \"vm\"\nssh_user = \"-oX\"\n", "want a login"},
+		"no memory":            {boxes + "[environment.x]\nkind = \"vm\"\nmemory_gb = -1\n", "memory_gb is -1"},
+		"no disk":              {boxes + "[environment.x]\nkind = \"vm\"\ndisk_gb = -1\n", "disk_gb is -1"},
+		"bad name":             {boxes + "[environment.X]\nkind = \"host\"\n", "environment name"},
+		"negative max":         {boxes + "[environment.x]\nkind = \"host\"\nmax = -1\n", "max is -1"},
+		"host command":         {boxes + "[environment.x]\nkind = \"host\"\ncommand = \"p\"\n", "is for a playpen environment"},
+		"no such table":        {boxes + "[projects.\"o/r\"]\nenvironment = \"nope\"\n", `projects."o/r".environment: "nope" names no`},
+		"no such default":      {boxes + "[projects]\nenvironment = \"nope\"\n", `projects.environment: "nope" names no [environment.nope] table`},
+		"default not a string": {boxes + "[projects.environment]\nkind = \"host\"\n", "projects.environment"},
+		"stages on the default host": {boxes + "[projects]\nenvironment = \"open\"\n[projects.\"o/*\"]\nstages = { review = { rounds = 2 } }\n",
+			`projects."o/*": its runs have stages`},
+		"no channel the default can run": {strings.Replace(boxes, `github_minter = ["mint"]`, "", 1) +
+			"[projects]\nenvironment = \"box\"\n", `the default environment "box" can run`},
+		"unknown need": {boxes + "[projects.\"o/*\"]\nneeds = [\"gpu\"]\n", `projects."o/*".needs: "gpu"`},
 		"stages on the host": {boxes + "[projects.\"o/*\"]\nenvironment = \"box\"\nstages = { review = { rounds = 2 } }\n" +
 			"[projects.\"o/r\"]\nenvironment = \"open\"\n", `projects."o/r": its runs have stages`},
 		"no channel playpen can run": {strings.Replace(boxes, `github_minter = ["mint"]`, "", 1) +
@@ -197,7 +254,8 @@ func TestSandboxDeprecated(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], "harness.agy.sandbox, harness.claude.sandbox") ||
-		!strings.Contains(cfg.Warnings[0], "[environment.<name>]") {
+		!strings.Contains(cfg.Warnings[0], "[environment.<name>]") ||
+		!strings.Contains(cfg.Warnings[0], "`environment = \"<name>\"` in [projects]") {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}
 	if !cfg.Boxed("o/r", "claude") || cfg.Boxed("o/r", "pi") {

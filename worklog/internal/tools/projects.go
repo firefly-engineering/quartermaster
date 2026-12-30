@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
 
@@ -48,15 +49,17 @@ type ProjectIdentity struct {
 
 // ProjectsReadOutput is projects_read's result.
 type ProjectsReadOutput struct {
-	DefaultAccounts  []string          `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
-	AccountKinds     map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
-	Projects         []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
-	NeedsLabelPrefix string            `json:"needs_label_prefix,omitempty" jsonschema:"[dispatch] needs_label_prefix: an issue's label that starts with it adds the capability after it to its project's needs (ADR 0033); absent: no label does"`
-	FollowupLabel    string            `json:"followup_label,omitempty" jsonschema:"[publish] followup_label, the label of the issues filed from a sandboxed worker's follow-ups; absent: from-agent"`
+	DefaultAccounts []string `json:"default_accounts" jsonschema:"the accounts a fresh dispatch of a project not listed may use, sorted: every configured account that is not reserved, less, with a default_environment that has a boundary, those that cannot run in it"`
+	// DefaultEnvironment is dispatch.RunEnvironment for a project that is not listed.
+	DefaultEnvironment string            `json:"default_environment,omitempty" jsonschema:"the environment the runs of a project not listed work in, [projects] environment (ADR 0032). Absent for none: each harness's sandbox key then decides"`
+	AccountKinds       map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
+	Projects           []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
+	NeedsLabelPrefix   string            `json:"needs_label_prefix,omitempty" jsonschema:"[dispatch] needs_label_prefix: an issue's label that starts with it adds the capability after it to its project's needs (ADR 0033); absent: no label does"`
+	FollowupLabel      string            `json:"followup_label,omitempty" jsonschema:"[publish] followup_label, the label of the issues filed from a sandboxed worker's follow-ups; absent: from-agent"`
 }
 
 // projectsRead returns the projects and `<owner>/*` tables the config declares, with their
-// effective Linear or Jira mapping and accounts, and the default non-reserved accounts for any project
+// effective Linear or Jira mapping and accounts, and the default accounts and environment for any project
 // not listed. bosun takes each project's Linear team or Jira project and perimeter from here instead of
 // declaring its own. It reads no note and writes nothing.
 func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsReadOutput, error) {
@@ -68,6 +71,10 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		NeedsLabelPrefix: d.Config.Dispatch.NeedsLabelPrefix,
 	}
 	environment := func(repo string) string { return dispatch.RunEnvironment(d.Config, d.Environment, repo) }
+	if d.Config.Projects.Environment != "" {
+		out.DefaultEnvironment = environment(config.AnyRepo)
+		out.DefaultAccounts = nonNil(dispatch.RunAccounts(d.Config, d.Environment, config.AnyRepo))
+	}
 	elsewhere := func(repo string) bool { return slices.ContainsFunc(d.Config.Pool(repo), d.Config.Elsewhere) }
 	identity := func(repo string) *ProjectIdentity {
 		who := d.Config.IdentityOf(repo)
