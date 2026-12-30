@@ -1861,9 +1861,19 @@ func githubLogin(s string) bool {
 }
 
 // sandboxedTier reports whether a model that may run tier, its minimum or one ranked above it,
-// has a channel a run of the project or owner table key is sandboxed on.
+// has a channel a run of the project or owner table key is sandboxed on. It does for a project whose new
+// runs are all refused (NewRuns.None): no stage of theirs comes to need one.
 func (c Config) sandboxedTier(key, tier string) bool {
-	return c.tierOn(tier, func(h string) bool { return c.CanBox(key, h) })
+	runs := c.NewRuns(key)
+	if runs.None() {
+		return true
+	}
+	return c.tierOn(tier, func(h string) bool {
+		if runs.Bounded && runs.Isolations != nil {
+			return runs.On(runs.Isolations[0], h)
+		}
+		return c.CanBox(key, h)
+	})
 }
 
 // tierOn reports whether a model that may run tier has a channel on a harness that can.

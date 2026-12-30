@@ -110,6 +110,21 @@ func TestFreshIdentityTakesTheSandboxedMachine(t *testing.T) {
 	}
 }
 
+// The refusal of an unsandboxed run is said only when the bare host would have done.
+func TestFreshIdentityRefusalSaysWhatWouldHelp(t *testing.T) {
+	t.Parallel()
+	for label, said := range map[string]bool{"needs:linux": true, "needs:x86_64": false} {
+		f := newFixture(t)
+		f.pooled(t, label)
+		f.isolated([]string{"shirka", "ash"}, config.KindPlaypen, config.KindHost)
+		f.identified(t)
+		_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+		if err == nil || !strings.Contains(err.Error(), "no machine of its pool can take it") || strings.Contains(err.Error(), "unsandboxed agent") != said {
+			t.Errorf("%s: err %v, want the identity said: %v", label, err, said)
+		}
+	}
+}
+
 // stocked gives m nix and the directory root.
 func stocked(t *testing.T, m *machinetest.Fake, root string) {
 	t.Helper()

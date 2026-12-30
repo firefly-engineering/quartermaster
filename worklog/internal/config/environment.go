@@ -317,7 +317,7 @@ func validateEnvironments(cfg Config) error {
 		if !ok {
 			return fmt.Errorf("%s.environment: %q names no [environment.%s] table", at, p.Environment, p.Environment)
 		}
-		if st := cfg.StagesFor(key); p.Isolation == nil && e.Kind == KindHost && (st.Rework != nil || st.Review != nil) {
+		if st := cfg.StagesFor(key); p.Isolation == nil && e.Kind == KindHost && !cfg.NewRuns(key).Bounded && (st.Rework != nil || st.Review != nil) {
 			return fmt.Errorf("%s: its runs have stages, which only a run inside a boundary goes through, and its environment %q is the host: set stages = {} (and no publish.review, its deprecated form) or another environment", at, p.Environment)
 		}
 	}

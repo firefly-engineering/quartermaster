@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,7 +19,8 @@ import (
 
 // configVerb is `worklog config check [--config <file>] [--file-only]`: it loads the configuration as every
 // other verb does, prints nothing but a line per deprecated key, one for each
-// machine where a project's needs cost it the boundary it prefers, and one for a file that does not
+// machine where a project's needs cost it the boundary it prefers, one for each project whose identity has its
+// fresh dispatches refused, and one for a file that does not
 // state its surfaces, and exits 0 when it loads, and
 // prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
 // otherwise. It touches no vault, state directory, checkout or program on PATH. It also looks, unless
@@ -59,7 +61,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 		}
 		return 1
 	}
-	for _, w := range append(cfg.Warnings, dispatch.Bare(cfg, envs)...) {
+	for _, w := range slices.Concat(cfg.Warnings, dispatch.Bare(cfg, envs), dispatch.Refused(cfg, envs)) {
 		_, _ = fmt.Fprintln(stderr, "worklog config check: warning:", w)
 	}
 	if cfg.Dashboard.Surfaces == nil {

@@ -98,7 +98,7 @@ func (u *unprompted) Error() string {
 
 func (u *unprompted) Unwrap() error { return u.err }
 
-// launch starts l's agent. In order: whether a new run of a project with an identity would be unsandboxed, what its machine lacks, when that was not asked, the channel, whether its environment can take it (Unfit), its
+// launch starts l's agent. In order: what its machine lacks, when that was not asked, the channel, whether its environment can take it (Unfit), its
 // preflight, whether it is ready for the project (environment.NotReadyError) and l.check, which refuse
 // before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
@@ -154,14 +154,8 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	// An environment that is known decides for every harness, so none need be known yet.
 	// A later stage on another machine's bare host is in no boundary all the same.
 	inside := place.Name != "" && place.Boxed("")
-	mustBox := !l.sandboxed && !d.Host.Identity.Default() // a new run under an identity
-	if mustBox && !inside {
-		// With no harness the run may start on at all, the channel's resolution says what is wrong.
-		may := startable(cfg, l.repo, l.tier, nil)[""]
-		if place.Name != "" || len(may) > 0 && !slices.ContainsFunc(may, can) {
-			return none, fmt.Errorf("%s: not dispatched: %w", l.id, refuseUnsandboxed(l.repo, d.Host.Identity))
-		}
-	}
+	// A new run of a project with an identity, which place refused if it could only be unsandboxed.
+	mustBox := !l.sandboxed && d.Config.NewRuns(l.repo).Bounded
 	if inside || mustBox || l.sandboxed && !at.away {
 		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
 	}

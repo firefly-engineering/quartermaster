@@ -137,6 +137,51 @@ func TestStagesOnAnotherHost(t *testing.T) {
 	}
 }
 
+// The new runs of a project with an identity get no bare host, so stages go with a project that accepts it,
+// whatever would run them there; and its rework's tier is held to a boundary, not to another machine's host.
+func TestNewRunsOfAnIdentity(t *testing.T) {
+	t.Parallel()
+	const work = `[identity.work]
+gh_config_dir = "/gh/work"
+name = "W"
+email = "w@example.com"
+signing_key = "key"
+`
+	const stages = "stages = { rework = { tier = \"design\" }, review = {} }\n"
+	for name, c := range map[string]struct {
+		project    string
+		isolations []string
+		none       bool
+	}{
+		"the host here, too":    {"[projects.\"o/r\"]\nisolation = [\"playpen\", \"host\"]\n", []string{"playpen"}, false},
+		"the host here, first":  {"[projects.\"o/r\"]\nisolation = [\"host\", \"playpen\"]\n", []string{"playpen"}, false},
+		"the host there, first": {"[projects.\"o/r\"]\npool = [\"shirka\"]\nisolation = [\"host\", \"playpen\"]\n", []string{"playpen"}, false},
+		"its owner's host":      {"[projects.\"o/*\"]\nisolation = [\"host\"]\n[projects.\"o/r\"]\n", []string{}, true},
+		"the host there alone":  {"[projects.\"o/r\"]\npool = [\"shirka\"]\nisolation = [\"host\"]\n", []string{}, true},
+		"a host environment":    {"[projects.\"o/r\"]\nenvironment = \"open\"\n", []string{}, true},
+		"a playpen environment": {"[projects.\"o/r\"]\nenvironment = \"box\"\n", []string{"playpen"}, false},
+	} {
+		cfg, err := Load(Options{Home: home, Config: write(t, pools+work+c.project+"identity = \"work\"\n"+stages)})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		runs := cfg.NewRuns("o/r")
+		if !runs.Bounded || !slices.Equal(runs.Isolations, c.isolations) || runs.None() != c.none || runs.On(KindHost, "claude") || !runs.On(KindPlaypen, "claude") {
+			t.Errorf("%s: %q, bounded %v, none %v", name, runs.Isolations, runs.Bounded, runs.None())
+		}
+		if all := runs.Accepted(); !slices.Equal(all.Isolations, cfg.Isolations("o/r")) || !all.On(KindHost, "claude") {
+			t.Errorf("%s: accepted %q", name, all.Isolations)
+		}
+	}
+	// Its rework goes to a playpen, which the harness must be able to run in.
+	body := strings.Replace(pools, "github_minter = [\"mint\"]\n", "", 1) + work +
+		"[projects.\"o/r\"]\npool = [\"shirka\"]\nisolation = [\"host\", \"vm\"]\nenvironment = \"far\"\nidentity = \"work\"\n" + stages
+	if _, err := Load(Options{Home: home, Config: write(t, body)}); err == nil || !strings.Contains(err.Error(), "stages.rework: no model that may run tier design has a channel on a harness that is sandboxed there") {
+		t.Errorf("err %v, want its rework held to a boundary", err)
+	}
+}
+
 func TestMachineErrors(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ body, want string }{

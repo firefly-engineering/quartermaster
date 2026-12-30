@@ -104,6 +104,19 @@ the developer decided ([#785](https://github.com/firefly-engineering/quartermast
 a project that names an identity is never given `host`, though the project accepts or prefers it: it goes to
 a machine that gives it a boundary, waits for one that is busy, and with none is refused.
 
+- **This takes back what [#783](https://github.com/firefly-engineering/quartermaster/issues/783) allowed**: another
+  machine's bare host. A run there is handed the identity's minted token and is published from here, so its
+  push and its PR are the identity's. But nothing keeps its agent from the `gh` login, the ssh keys and the git
+  settings of that machine's user, and a command that uses those acts as another login without a sign. The
+  decision was to refuse on any machine.
+- **A run already there finishes its claim**: its send-backs and stages go on there. A new dispatch of its record, an
+  unblock included, is refused, since letting it go on would start one more agent on the bare host. The
+  error gives the way out: have that machine offer a playpen and the project accept it, and the run goes on in the
+  same checkout; or drop the record and reopen it, to start over.
+- **The config's checks follow the rule.** Such a project may have stages and accept `host` on any machine, as no
+  new run gets it, and its stages' tiers are checked against the boundaries it accepts. When nothing it accepts would sandbox its runs the
+  config still loads, as sessions work, and `config check` warns.
+
 ## Amendment: an agent runs in a vm (2026-12-28)
 
 "A `vm` that is accepted and offered is chosen, and refused" ends with
