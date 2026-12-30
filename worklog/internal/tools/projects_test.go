@@ -117,6 +117,21 @@ func TestProjectsRead(t *testing.T) {
 	}
 }
 
+// A Jira project comes with its site's trusted accounts, which bosun has no list of its own of.
+func TestProjectsReadJira(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.Config.Jira = map[string]config.Jira{"acme": {TrustedAuthors: []string{"jira:acc-ann"}}, "other": {TrustedAuthors: []string{"jira:acc-bo"}}}
+	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {Jira: &config.JiraProject{Project: "acme/ENG"}}}
+	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
+	if err != nil || len(out.Projects) != 1 {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if j := out.Projects[0].Jira; j == nil || j.Project != "acme/ENG" || !slices.Equal(j.TrustedAuthors, []string{"jira:acc-ann"}) {
+		t.Errorf("jira %+v", j)
+	}
+}
+
 func TestProjectsReadNone(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer

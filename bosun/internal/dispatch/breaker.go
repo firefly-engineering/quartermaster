@@ -32,7 +32,7 @@ func triageComments(comments []tracker.Comment, trusted func(string) bool) int {
 // triageComment reports whether c is a triage agent's: the developer's login, and the disclaimer
 // first.
 func triageComment(c tracker.Comment, trusted func(string) bool) bool {
-	return trusted(c.Author) && strings.HasPrefix(strings.TrimSpace(c.Text), tracker.TriageDisclaimer)
+	return c.By(trusted) && strings.HasPrefix(strings.TrimSpace(c.Text), tracker.TriageDisclaimer)
 }
 
 // breakerState settles repo's triages that have ended since the last pass, then raises, or lets

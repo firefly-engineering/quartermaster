@@ -47,3 +47,7 @@ earlier ones' context. Now each triage starts an agent, which stays while its re
 developer and is sent the answer; `refresh` closes its tab once the triage is over, or once the
 record no longer uses it ([#610](https://github.com/firefly-engineering/quartermaster/issues/610))
 ([spec §9.1](../spec.md#91-the-button-and-worklog-send)).
+
+Amended by [ADR 0034](0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md): bosun triages Jira tickets
+too. There the developer is a Jira account, told by its id, and the agent brief is a comment that code
+chooses by who wrote it.

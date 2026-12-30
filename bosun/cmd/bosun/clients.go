@@ -47,6 +47,9 @@ func clients(cfg config.Config, h host) ticker.Clients {
 	if len(cfg.Linear) > 0 {
 		c.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
 	}
+	if len(cfg.Jira) > 0 {
+		c.Jira = tracker.NewJira(&http.Client{Timeout: time.Minute}, jiraSites(cfg, h))
+	}
 	return c
 }
 
@@ -110,6 +113,23 @@ func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
 		})
 	}
 	return keys
+}
+
+// jiraSites are how the Jira sites in cfg are reached: each runs its api_token_command at most once,
+// when a Jira call first needs the token (tracker.JiraToken), as the worklog's does.
+func jiraSites(cfg config.Config, h host) map[string]tracker.JiraSite {
+	sites := make(map[string]tracker.JiraSite, len(cfg.Jira))
+	for name, s := range cfg.Jira {
+		argv := s.APITokenCommand
+		sites[name] = tracker.JiraSite{URL: h.jira(name), Email: s.Email, Token: tracker.JiraToken(name, func(ctx context.Context) ([]byte, error) {
+			path, err := h.lookPath(argv[0])
+			if err != nil {
+				return nil, err
+			}
+			return command.Run(ctx, path, "", h.environ, argv[1:])
+		})}
+	}
+	return sites
 }
 
 // agyTimeout bounds `agy usage --json`, which makes no model call.

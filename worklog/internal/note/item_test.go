@@ -191,6 +191,7 @@ func TestTitleRef(t *testing.T) {
 		{"[#768](https://github.com/o/r/issues/768): ", "o/r#768", "", true},
 		{"[#768](https://github.com/o/r/issues/768) — ", "o/r#768", "", true},
 		{"[ENG-412](https://linear.app/acme/issue/ENG-412/slug): linear fix", "acme/ENG-412", "linear fix", true},
+		{"[ENG-412](https://acme.atlassian.net/browse/ENG-412): jira fix", "jira:acme/ENG-412", "jira fix", true},
 		{"[bw-a1b2](beadwork:o/r/bw-a1b2) — private fix", "beadwork:o/r/bw-a1b2", "private fix", true},
 		{"plain title", "", "", false},
 		{"[docs](https://example.com): not a ref", "", "", false},

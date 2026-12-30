@@ -159,6 +159,20 @@ func TestSendUnattendedSkipsAgentsStartedByHand(t *testing.T) {
 	}
 }
 
+// In a project tracked in Jira even the developer's own send skips an agent started by hand: nothing tells
+// which account it is logged in to (ADR 0034).
+func TestSendInAJiraProjectSkipsAgentsStartedByHand(t *testing.T) {
+	t.Parallel()
+	for name, reused := range map[string]bool{"": false, "mine": false, "trunk-claude-haiku": true} {
+		_, s, _ := twoClaudes(t, rex.Agent{Kind: "claude", Name: name, Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle})
+		s.Config.Models[1].Channels[0].Args = nil
+		s.Config.Projects.Repos = map[string]config.Project{"o/trunk": {Path: "/src/trunk", Jira: &config.JiraProject{Project: "acme/ENG"}}}
+		if got := deliver(t, s, ""); (got.Pane == "wZ/p6") != reused {
+			t.Errorf("agent %q: sent to pane %s, reused want %t", name, got.Pane, reused)
+		}
+	}
+}
+
 // The harness and model are read from the agent's name, so a later send, in a new process, finds
 // the agent it spawned for them and no other's.
 func TestSendFindsItsSpawnedAgentAgain(t *testing.T) {

@@ -55,6 +55,7 @@ var testRecords = []struct{ id, fm, to, prompt string }{
 // fixture is a vault holding testNote, a jj project o/r and a git project o/g, a workspace
 // root, and a Dispatcher on them with a fake rex, whose new tab is w1/t9, its pane w1/p9.
 type fixture struct {
+	gh        *trackertest.Fake // jiraFixture's GitHub, which says what is private
 	d         Dispatcher
 	rex       *rextest.Fake
 	jjRepo    string

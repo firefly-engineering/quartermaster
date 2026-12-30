@@ -39,9 +39,12 @@ type Refs struct {
 	Members []tracker.Ref
 }
 
+// all is every ref of refs, Own first.
+func (r Refs) all() []tracker.Ref { return append([]tracker.Ref{r.Own}, r.Members...) }
+
 // allows reports whether core, a closing keyword's issue, is one of refs.
 func (r Refs) allows(core string) bool {
-	return names(core, r.Own) || slices.ContainsFunc(r.Members, func(m tracker.Ref) bool { return names(core, m) })
+	return slices.ContainsFunc(r.all(), func(m tracker.Ref) bool { return names(core, m) })
 }
 
 // closer scans words for closing keywords and mentions: a keyword's issue refs does not allow,
@@ -49,9 +52,12 @@ func (r Refs) allows(core string) bool {
 type closer struct {
 	refs    Refs
 	pending bool // the last word was a closing keyword
-	own     bool // a closing keyword named refs.Own
+	found   found
 	edits   []edit
 }
+
+// found is the refs that a text names: those of a closing keyword, and those that a link leads to.
+type found struct{ closed, linked []tracker.Ref }
 
 func (c *closer) scan(src []byte, start, stop int) {
 	for _, w := range words(src, start, stop) {
@@ -59,10 +65,10 @@ func (c *closer) scan(src []byte, start, stop int) {
 		if c.pending {
 			c.pending = false
 			if core := refCore(word); core != "" {
-				switch {
-				case names(core, c.refs.Own):
-					c.own = true
-				case !c.refs.allows(core):
+				refs := c.refs.all()
+				if i := slices.IndexFunc(refs, func(r tracker.Ref) bool { return names(core, r) }); i >= 0 {
+					c.found.closed = append(c.found.closed, refs[i])
+				} else {
 					c.edits = append(c.edits, edit{w.start, w.start + len(core), "`" + core + "`"})
 				}
 				continue
@@ -81,11 +87,12 @@ func (c *closer) scan(src []byte, start, stop int) {
 // forced is non-empty, one sentence naming every gate `--force` passed and its neutralised
 // reason; every `@name` put in a code span, so nobody is notified; a closing keyword's issue put
 // in one too unless refs allows it; raw HTML escaped, so it shows as text and hides nothing;
-// and, when no closing keyword names refs.Own, a last line closing it. A private task's ref gets
+// and, when no closing keyword names refs.Own, a last line closing it. A Jira ticket of refs
+// that a keyword names and nothing links gets such a line too, as its key alone leads nowhere. A private task's ref gets
 // none: the PR is public.
 func Body(body, id string, refs Refs, forced ...Refusal) string {
 	ref := refs.Own
-	bodyText, own := neutralise(body, refs)
+	bodyText, in := neutralise(body, refs)
 	var b strings.Builder
 	b.WriteString("*A sandboxed agent wrote this change")
 	if !ref.Beadwork() && id != "" {
@@ -97,16 +104,19 @@ func Body(body, id string, refs Refs, forced ...Refusal) string {
 	}
 	b.WriteString("\n\n")
 	b.WriteString(strings.TrimRight(bodyText, "\n"))
-	if line := closingLine(ref); line != "" && !own {
-		b.WriteString("\n\n" + line)
+	for _, r := range refs.all() {
+		closed := slices.Contains(in.closed, r)
+		if line := closingLine(r); line != "" && (!closed && r == ref || closed && r.Jira() && !slices.Contains(in.linked, r)) {
+			b.WriteString("\n\n" + line)
+		}
 	}
 	b.WriteString("\n")
 	return b.String()
 }
 
 // neutralise parses s as markdown with goldmark and splices neutralised mentions, disallowed
-// closing keywords and escaped raw HTML, also reporting whether a closing keyword named refs.Own.
-func neutralise(s string, refs Refs) (string, bool) {
+// closing keywords and escaped raw HTML, also reporting which of refs it names.
+func neutralise(s string, refs Refs) (string, found) {
 	src := []byte(s)
 	root := markdown.Parser().Parse(text.NewReader(src))
 	c := &closer{refs: refs}
@@ -122,6 +132,11 @@ func neutralise(s string, refs Refs) (string, bool) {
 			if src[i] == '<' {
 				c.edits = append(c.edits, edit{i, i + 1, "&lt;"})
 			}
+		}
+	}
+	links := func(to string) {
+		if r, ok := tracker.RefFromURL(to); ok {
+			c.found.linked = append(c.found.linked, r)
 		}
 	}
 	// A backtick the parser left as text closes no span where it is, but would pair with one the
@@ -142,7 +157,12 @@ func neutralise(s string, refs Refs) (string, bool) {
 			return ast.WalkContinue, nil
 		}
 		switch n := n.(type) {
-		case *ast.CodeSpan, *ast.FencedCodeBlock, *ast.CodeBlock, *ast.AutoLink:
+		case *ast.Link:
+			links(string(n.Destination))
+		case *ast.AutoLink:
+			links(string(n.URL(src)))
+			return ast.WalkSkipChildren, nil
+		case *ast.CodeSpan, *ast.FencedCodeBlock, *ast.CodeBlock:
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
 			literal(n.Segment.Start, n.Segment.Stop)
@@ -171,7 +191,13 @@ func neutralise(s string, refs Refs) (string, bool) {
 		}
 		return ast.WalkContinue, nil
 	})
-	return string(splice(src, c.edits)), c.own
+	return string(splice(src, c.edits)), c.found
+}
+
+// Closes reports whether a closing keyword of body, a PR's, names ref.
+func Closes(body string, ref tracker.Ref) bool {
+	_, in := neutralise(body, Refs{Own: ref})
+	return slices.Contains(in.closed, ref)
 }
 
 // forcedLine is the header sentence naming every gate `--force` passed and its neutralised reason.
@@ -198,10 +224,16 @@ func closingLine(ref tracker.Ref) string {
 	case ref.Beadwork(), ref == (tracker.Ref{}):
 		return ""
 	case ref.Linear():
-		return "Fixes " + ref.Team + "-" + strconv.Itoa(ref.N)
+		return "Fixes " + ref.Key()
+	case ref.Jira():
+		return JiraLine(ref)
 	}
 	return "Fixes " + ref.Repo + "#" + strconv.Itoa(ref.N)
 }
+
+// JiraLine is the line of a pull request that names the Jira ticket ref and links it (ADR 0034).
+// GitHub closes nothing by it: refresh moves the ticket once the pull request merges.
+func JiraLine(ref tracker.Ref) string { return "Fixes [" + ref.Key() + "](" + ref.URL() + ")" }
 
 // names reports whether core, a closing keyword's issue, is ref.
 func names(core string, ref tracker.Ref) bool {
@@ -209,7 +241,11 @@ func names(core string, ref tracker.Ref) bool {
 		return false
 	}
 	if ref.Linear() {
-		return core == ref.Team+"-"+strconv.Itoa(ref.N)
+		return core == ref.Key()
+	}
+	if ref.Jira() {
+		r, ok := tracker.RefFromURL(core)
+		return core == ref.Key() || ok && r == ref
 	}
 	if ref.Beadwork() {
 		return false
@@ -221,12 +257,12 @@ func names(core string, ref tracker.Ref) bool {
 			return false
 		}
 	}
-	return strings.EqualFold(r.Repo, ref.Repo) && r.N == ref.N && !r.Linear() && !r.Beadwork()
+	return strings.EqualFold(r.Repo, ref.Repo) && r.N == ref.N && r.GitHub()
 }
 
 // refCore is the issue a word after a closing keyword names, the word cut at the first
 // character no ref holds and stripped of trailing punctuation: `#N`, `o/r#N`, an issue's URL,
-// or a Linear identifier. "" when it names none.
+// a Linear identifier or a Jira key. "" when it names none.
 func refCore(w string) string {
 	if i := strings.IndexAny(w, "()[]{},;!?\"'`*_"); i >= 0 {
 		w = w[:i]
@@ -243,7 +279,7 @@ func refCore(w string) string {
 			return w
 		}
 	default:
-		// A Linear identifier: a team key, uppercase letters and digits from a letter, `-`, a number.
+		// A Linear identifier or a Jira key: a team's or project's key, uppercase letters and digits from a letter, `-`, a number.
 		team, n, ok := strings.Cut(w, "-")
 		if ok && team != "" && unicode.IsUpper(rune(team[0])) && strings.Trim(team, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" &&
 			n != "" && strings.Trim(n, "0123456789") == "" {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
@@ -18,10 +19,18 @@ type ProjectLinear struct {
 	Project *string `json:"project,omitempty" jsonschema:"the Linear project's name that narrows the team; absent: every project of the team"`
 }
 
+// ProjectJira is the Jira project a project's tickets live in.
+type ProjectJira struct {
+	Project string `json:"project" jsonschema:"<site>/<KEY>, such as acme/ENG"`
+	// TrustedAuthors is the site's, declared there alone: bosun judges by it too.
+	TrustedAuthors []string `json:"trusted_authors,omitempty" jsonschema:"[jira.<site>] trusted_authors, each jira:<accountId>: the accounts whose words are the developer's besides the site's own account"`
+}
+
 // ProjectConfig is one configured project or `<owner>/*` owner table.
 type ProjectConfig struct {
 	Repo     string         `json:"repo" jsonschema:"owner/repo, or <owner>/* for an owner table"`
 	Linear   *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
+	Jira     *ProjectJira   `json:"jira,omitempty" jsonschema:"the project's Jira project (ADR 0034), absent when its issues are not Jira's"`
 	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less, when its runs may be isolated by playpen, those playpen cannot run on"`
 	// Environment is where the project's runs work (dispatch.RunEnvironment).
 	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032), or +sandbox, the default playpen, or +none, the host, when its isolation gives one of those; when its machines would not all give the same, the one the project names. Absent for none: each harness's sandbox key then decides"`
@@ -47,8 +56,8 @@ type ProjectsReadOutput struct {
 }
 
 // projectsRead returns the projects and `<owner>/*` tables the config declares, with their
-// effective Linear mapping and accounts, and the default non-reserved accounts for any project
-// not listed. bosun takes each project's Linear team and perimeter from here instead of
+// effective Linear or Jira mapping and accounts, and the default non-reserved accounts for any project
+// not listed. bosun takes each project's Linear team or Jira project and perimeter from here instead of
 // declaring its own. It reads no note and writes nothing.
 func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsReadOutput, error) {
 	out := ProjectsReadOutput{
@@ -80,6 +89,10 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		v := ProjectConfig{Repo: repo, Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, repo)), Environment: environment(repo), Elsewhere: elsewhere(repo), Identity: identity(repo)}
 		if l := pr.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
+		}
+		if j := pr.Jira; j != nil {
+			site, _, _ := strings.Cut(j.Project, "/")
+			v.Jira = &ProjectJira{Project: j.Project, TrustedAuthors: d.Config.Jira[site].TrustedAuthors}
 		}
 		out.Projects = append(out.Projects, v)
 	}

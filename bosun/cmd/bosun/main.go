@@ -32,6 +32,7 @@ type host struct {
 	environ  []string                     // the whole environment, which gh and the worklog run with
 	lookPath func(string) (string, error) // finds an executable on PATH
 	linear   string                       // Linear's GraphQL endpoint
+	jira     func(site string) string     // a Jira site's address
 	usage    string                       // Claude's usage endpoint
 	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
 	now      func() time.Time             // the clock; nil is time.Now
@@ -39,7 +40,7 @@ type host struct {
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, usage: quota.UsageEndpoint, isDir: isDir, now: time.Now}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, jira: tracker.JiraURL, usage: quota.UsageEndpoint, isDir: isDir, now: time.Now}
 }
 
 func isDir(p string) bool {

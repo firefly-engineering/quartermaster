@@ -183,10 +183,10 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 }
 
 // RefBranch is the dispatch branch name (vocab.Branch) for rawRef in repo. Returns "" for a ref
-// that does not belong to repo or fails to parse; a Linear ref names no repo.
+// that does not belong to repo or fails to parse; a Linear or a Jira ref names no repo.
 func RefBranch(rawRef, repo string) string {
 	ref, err := tracker.ParseRef(rawRef, "")
-	if err != nil || !ref.Linear() && !strings.EqualFold(ref.Repo, repo) {
+	if err != nil || ref.Repo != "" && !strings.EqualFold(ref.Repo, repo) {
 		return ""
 	}
 	return vocab.Branch(ref)
@@ -832,10 +832,17 @@ type Linear struct {
 	Project *string `json:"project,omitempty"` // the Linear project's name that narrows the team; nil: every project
 }
 
-// ProjectInfo is one configured project's (or `<owner>/*` owner table's) Linear source and
+// Jira is the Jira source of a project, as the worklog's config declares it (`projects."o/r".jira`).
+type Jira struct {
+	Project        string   `json:"project"`         // <site>/<KEY>, such as acme/ENG
+	TrustedAuthors []string `json:"trusted_authors"` // the site's, each jira:<accountId>
+}
+
+// ProjectInfo is one configured project's (or `<owner>/*` owner table's) Linear or Jira source and
 // effective allowed accounts, as `worklog note projects` returns them.
 type ProjectInfo struct {
 	Linear   *Linear
+	Jira     *Jira
 	Accounts []string // effective perimeter; nil when omitted (older worklog)
 	// Environment is the environment its runs work in (ADR 0032); "" when it names none.
 	Environment string
@@ -865,12 +872,21 @@ func (p ProjectConfigs) LinearFor(repo string) (Linear, bool) {
 	if r, ok := lookupFold(p.Repos, repo); ok && r.Linear != nil {
 		return *r.Linear, true
 	}
-	if owner, _, ok := strings.Cut(repo, "/"); ok {
+	if owner, _, ok := strings.Cut(repo, "/"); ok && p.infoFor(repo).Jira == nil {
 		if w, ok := lookupFold(p.Wildcards, owner); ok && w.Linear != nil {
 			return *w.Linear, true
 		}
 	}
 	return Linear{}, false
+}
+
+// JiraFor returns the Jira mapping of repo, which only its explicit entry has: a Jira project is one
+// repository's (ADR 0034).
+func (p ProjectConfigs) JiraFor(repo string) (Jira, bool) {
+	if r, ok := lookupFold(p.Repos, repo); ok && r.Jira != nil {
+		return *r.Jira, true
+	}
+	return Jira{}, false
 }
 
 // AccountsFor returns the effective perimeter of repo: its explicit entry's accounts, else its
@@ -919,7 +935,7 @@ func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
 	return ProjectInfo{}, false
 }
 
-// Projects reads each declared project's (and `<owner>/*` table's) Linear source and effective
+// Projects reads each declared project's (and `<owner>/*` table's) Linear or Jira source and effective
 // perimeter, and the default non-reserved accounts (`projects`).
 func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	out, err := c.call(ctx, "projects", map[string]any{})
@@ -932,6 +948,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		Projects        []struct {
 			Repo        string   `json:"repo"`
 			Linear      *Linear  `json:"linear"`
+			Jira        *Jira    `json:"jira"`
 			Accounts    []string `json:"accounts"`
 			Environment string   `json:"environment"`
 			Elsewhere   bool     `json:"elsewhere"`
@@ -955,7 +972,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		NeedsLabelPrefix: v.NeedsLabelPrefix,
 	}
 	for _, p := range v.Projects {
-		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}
+		info := ProjectInfo{Linear: p.Linear, Jira: p.Jira, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}
 		if i := p.Identity; i != nil {
 			info.Identity = identity.Identity{Name: i.Name, GHConfigDir: i.GHConfigDir}
 		}

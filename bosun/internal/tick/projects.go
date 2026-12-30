@@ -66,7 +66,7 @@ type Set struct {
 //     is refused;
 //  3. the projects the developer switched off in Projects.md are left out, of every pass, the
 //     refresh excepted (it reconciles records, whatever their project);
-//  4. each gets its Linear team and accounts perimeter from the worklog's config, so an expanded
+//  4. each gets its Linear team or Jira project and accounts perimeter from the worklog's config, so an expanded
 //     project does too.
 //
 // Beside them it reads the profile in force, which leaves no project out.
@@ -243,7 +243,7 @@ func readProjects(ctx context.Context, src Sources) (worklog.ProjectConfigs, err
 	return wl.Projects(ctx)
 }
 
-// resolve sets each project's Linear source, accounts perimeter and environment in cfg from pcs, the worklog's
+// resolve sets each project's Linear or Jira source, accounts perimeter and environment in cfg from pcs, the worklog's
 // config (spec §3, ADR 0024).
 func resolve(cfg *config.Config, pcs worklog.ProjectConfigs) error {
 	cfg.ResolveAccounts(pcs.AccountsFor)
@@ -256,5 +256,11 @@ func resolve(cfg *config.Config, pcs worklog.ProjectConfigs) error {
 			byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
 		}
 	}
-	return errors.Join(cfg.ResolveLinear(byRepo), cfg.ResolveAccountKinds(pcs.AccountKinds))
+	jira := map[string]config.JiraSource{}
+	for repo := range cfg.Projects {
+		if j, ok := pcs.JiraFor(repo); ok {
+			jira[repo] = config.JiraSource{Project: j.Project, TrustedAuthors: j.TrustedAuthors}
+		}
+	}
+	return errors.Join(cfg.ResolveLinear(byRepo), cfg.ResolveJira(jira), cfg.ResolveAccountKinds(pcs.AccountKinds))
 }

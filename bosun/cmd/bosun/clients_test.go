@@ -114,3 +114,25 @@ func TestQuotaMeter(t *testing.T) {
 		t.Errorf("Margin, Grace = %v, %v, want 0.25, 0.5", m.Margin, m.Grace)
 	}
 }
+
+// TestJiraSitesKeepTheTokenOut: a failing api_token_command names its site, and nothing it printed on
+// either stream, which may hold the token.
+func TestJiraSitesKeepTheTokenOut(t *testing.T) {
+	t.Parallel()
+	h := testHost("")
+	fails := script(t, "token", "echo ATATT_SECRET; echo ATATT_SECRET >&2; exit 3")
+	works := script(t, "works", "echo ATATT_OK")
+	h.lookPath = func(name string) (string, error) {
+		return map[string]string{"fails": fails, "works": works}[name], nil
+	}
+	sites := jiraSites(config.Config{Jira: map[string]config.JiraSite{
+		"acme":  {Email: "ann@example.com", APITokenCommand: []string{"fails"}},
+		"other": {Email: "ann@example.com", APITokenCommand: []string{"works"}},
+	}}, h)
+	if _, err := sites["acme"].Token(t.Context()); err == nil || !strings.Contains(err.Error(), "jira.acme") || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("err = %v, want the site named and none of the output", err)
+	}
+	if token, err := sites["other"].Token(t.Context()); err != nil || token != "ATATT_OK" || sites["other"].URL != "https://other.atlassian.net" {
+		t.Errorf("token %q, %v, at %s", token, err, sites["other"].URL)
+	}
+}

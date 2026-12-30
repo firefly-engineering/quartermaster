@@ -118,12 +118,12 @@ func isLink(s string) bool {
 	return false
 }
 
-// short is what stands in prose for the URL u: `<repo>#<n>` or `<TEAM>-<n>` for a tracker's,
+// short is what stands in prose for the URL u: `<repo>#<n>` or `<KEY>-<n>` for a tracker's,
 // `<repo>@<sha>` for a GitHub commit, else its host without `www.`, which would read as a link again.
 func short(u string) string {
 	if ref, ok := tracker.RefFromURL(u); ok && !ref.Beadwork() {
-		if ref.Linear() {
-			return ref.Team + "-" + strconv.Itoa(ref.N)
+		if key := ref.Key(); key != "" {
+			return key
 		}
 		_, repo, _ := strings.Cut(ref.Repo, "/")
 		return repo + "#" + strconv.Itoa(ref.N)

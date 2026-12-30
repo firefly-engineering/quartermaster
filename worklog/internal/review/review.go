@@ -115,7 +115,7 @@ func ParsePR(s string) (PR, error) {
 	} else {
 		ref, err = tracker.ParseRef(s, "")
 	}
-	if err == nil && (ref.Linear() || ref.Beadwork() || ref.N <= 0 || !tracker.ValidRepo(ref.Repo)) {
+	if err == nil && (!ref.GitHub() || ref.N <= 0 || !tracker.ValidRepo(ref.Repo)) {
 		err = fmt.Errorf("pr %q: want a GitHub pull request, as a URL or owner/repo#N", s)
 	}
 	return PR{Ref: ref}, err

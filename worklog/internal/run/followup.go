@@ -25,12 +25,13 @@ import (
 func (d Deps) followUps(ctx context.Context, rec *record.Record, rep publish.Report) (out []record.Followup, warnings []string) {
 	owner, name, _ := dispatch.SplitCheckout(rec.WS)
 	run := owner + "/" + name
-	// Linear's issues are not filed, nor a private task's run's: its text may be private.
-	unfiled := d.Projects.Project(run).Linear != nil || rec.Ref.Linear() || rec.Ref.Beadwork()
+	// Linear's and Jira's issues are not filed, nor a private task's run's: its text may be private.
+	elsewhere := func(repo string) bool { pr := d.Projects.Project(repo); return pr.Linear != nil || pr.Jira != nil }
+	unfiled := elsewhere(run) || rec.Ref != (tracker.Ref{}) && !rec.Ref.GitHub()
 	for i, f := range rep.Followups {
 		repo, meant := run, ""
 		if f.Repo != "" && !strings.EqualFold(f.Repo, run) {
-			if !unfiled && d.Projects.Reaches(f.Repo) && d.Projects.Project(f.Repo).Linear == nil {
+			if !unfiled && d.Projects.Reaches(f.Repo) && !elsewhere(f.Repo) {
 				repo = f.Repo
 			} else {
 				meant = f.Repo

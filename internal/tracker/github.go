@@ -67,7 +67,29 @@ func OwnerIdentity(t any, owner string) string {
 // ofOwner is the project of a call about all of owner's repos.
 func ofOwner(owner string) string { return owner + "/*" }
 
-var _ Tracker = (*GitHub)(nil)
+var (
+	_ Tracker       = (*GitHub)(nil)
+	_ PrivacyReader = (*GitHub)(nil)
+)
+
+// Private reports whether repo, owner/repo, is not public, as repo's identity reads it.
+// An organization's internal one is private too.
+func (g *GitHub) Private(ctx context.Context, repo string) (bool, error) {
+	out, err := g.gh(ctx, repo, "api", "repos/"+repo)
+	if err != nil {
+		return false, err
+	}
+	var r struct {
+		Private *bool `json:"private"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		return false, fmt.Errorf("gh: %s: %w", repo, err)
+	}
+	if r.Private == nil {
+		return false, fmt.Errorf("gh: %s: whether it is private is not said", repo)
+	}
+	return *r.Private, nil
+}
 
 // closedByFields is what says what closed an issue, a commit or a PR, and closedEvents reads it.
 const closedByFields = `timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
@@ -135,11 +157,13 @@ type closerReply struct {
 	} `json:"data"`
 }
 
-// github refuses a Linear or beadwork ref, which gh cannot name.
+// github refuses a Linear, Jira or beadwork ref, which gh cannot name.
 func github(ref Ref) error {
 	switch {
 	case ref.Linear():
 		return fmt.Errorf("gh: %s is a Linear ref", ref)
+	case ref.Jira():
+		return fmt.Errorf("gh: %s is a Jira ref", ref)
 	case ref.Beadwork():
 		return fmt.Errorf("gh: %s is a beadwork ref", ref)
 	}

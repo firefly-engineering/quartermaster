@@ -38,5 +38,7 @@ burying real decisions.
 - Amends ADR 0014: `attention` gains the triage, stuck and event kinds.
 - Amended by [#761](https://github.com/firefly-engineering/quartermaster/issues/761): a GitHub
   issue with sub-issues and no state label, an epic parent, is not a candidate.
+- Amended by [ADR 0034](0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md): a Jira ticket is a
+  candidate only when it is labelled `needs-triage` or `needs-info`.
 - Amended by [ADR 0019](0019-rituals-keep-agents-unblocked.md): `attention` also lists
   due rituals, from the note's *Rituals* section.

@@ -241,7 +241,7 @@ func TestDecisionIsPaidOnce(t *testing.T) {
 }
 
 // Nothing is asked with no threshold for it, about a run --force publishes, nor of a project with a
-// private tracker, on or turned off, or a private task: the rework runs as the config says.
+// private tracker, on or turned off, a private task, a Jira ticket or a project of Jira tickets: the rework runs as the config says.
 func TestNotAsked(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -262,6 +262,16 @@ func TestNotAsked(t *testing.T) {
 			trk := trackertest.New(e.t)
 			trk.Add(tracker.Issue{Ref: ref, Title: "secret", Body: "secret"})
 			e.rec.Tracker = trk
+		}},
+		"jira ticket": {set: func(e *reworkEnv) {
+			e.set(func(r *record.Record) { r.Ref = tracker.Ref{Site: trackertest.JiraSite, Team: "ENG", N: 7} })
+			srv := trackertest.NewJira(e.t, trackertest.JiraTicket{Key: "ENG-7", Title: "secret", Body: "secret"})
+			e.rec.Tracker = tracker.Router{Jira: srv.Tracker()}
+		}},
+		"jira project": {set: func(e *reworkEnv) {
+			p := e.rec.Projects.Repos["o/r"]
+			p.Jira = &config.JiraProject{Project: "acme/ENG"}
+			e.rec.Projects.Repos = map[string]config.Project{"o/r": p}
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

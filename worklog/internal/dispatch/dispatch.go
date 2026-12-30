@@ -164,7 +164,7 @@ func (d Dispatcher) Dispatch(ctx context.Context, date string, ref note.Ref, mod
 		if err != nil {
 			return job{}, err
 		}
-		repo, err := projectOf(ref, rec)
+		repo, err := d.projectOf(ref, rec)
 		return job{ref: &ref, repo: repo, rec: rec}, err
 	})
 }
@@ -209,7 +209,7 @@ func (d Dispatcher) itemJob(s *record.Store, id, mode string) (job, error) {
 		return job{}, fmt.Errorf("not dispatched: %s is %s: %w", id, rec.State, record.ErrClaimed)
 	}
 	if rec.Ref != (note.Ref{}) {
-		repo, err := projectOf(rec.Ref, rec)
+		repo, err := d.projectOf(rec.Ref, rec)
 		return job{ref: &rec.Ref, repo: repo, rec: rec}, err
 	}
 	p, err := rec.Prompt()
@@ -296,8 +296,16 @@ func (j job) name() string {
 // projectOf is the project ref's work is done in: a GitHub ref's repo, a Linear ref's the repo
 // of its record, which a Linear ref must have (ADR 0013). A beadwork ref names its repo, and its
 // record, if it has one, must name that project: a private task is dispatched where it lives
-// (ADR 0017).
-func projectOf(ref note.Ref, rec *record.Record) (string, error) {
+// (ADR 0017). A Jira ref's is the project that tracks its Jira project, which its record must name
+// (ADR 0034).
+func (d Dispatcher) projectOf(ref note.Ref, rec *record.Record) (string, error) {
+	if ref.Jira() {
+		repo := d.Config.Projects.JiraRepo(ref)
+		if rec != nil {
+			repo = rec.Repo
+		}
+		return repo, d.Config.Projects.CheckRepo(ref, repo)
+	}
 	if ref.Beadwork() {
 		if rec != nil && rec.Repo != ref.Repo {
 			return "", fmt.Errorf("%s, the record of %s, is in the project %q: set its repo to %s", rec.ID, ref, rec.Repo, ref.Repo)
@@ -324,17 +332,28 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string, sandb
 		return d.privatePrompt(ctx, *j.ref, instruction, sandboxed)
 	}
 	if j.ref != nil {
-		publish := j.publish(*j.ref)
+		tail := j.publish(*j.ref)
 		if sandboxed {
-			publish = bookmark(j.name())
+			tail = bookmark(j.name())
 		}
-		return implement(*j.ref, publish+instructionTail(instruction)), nil
+		if j.ref.Jira() {
+			ticket, err := d.jiraText(ctx, *j.ref, j.repo)
+			if err != nil {
+				return "", err
+			}
+			tail = "\n\n" + ticket + tail
+		}
+		return implement(*j.ref, tail+instructionTail(instruction)), nil
 	}
 	p, err := j.rec.Prompt()
 	if err != nil {
 		return "", err
 	}
-	text := send.Text(p)
+	tickets, err := d.memberTickets(ctx, j)
+	if err != nil {
+		return "", err
+	}
+	text := send.Text(p) + tickets
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
 		text += "\n\n" + instruction
 	}
@@ -357,8 +376,22 @@ func (d Dispatcher) session(ctx context.Context, date string, j job, instruction
 		}
 	}
 	if p != nil {
-		sent, err = s.Claim(ctx, filepath.Join(d.Engine.Repo, d.Engine.Dir), date, rec.ID, instruction, sessionSummary)
+		tickets, err := d.sessionTickets(ctx, j)
+		if err != nil {
+			return Result{}, err
+		}
+		instruction = strings.TrimSpace(tickets + "\n\n" + instruction)
+		if sent, err = s.Claim(ctx, filepath.Join(d.Engine.Repo, d.Engine.Dir), date, rec.ID, instruction, sessionSummary); err != nil {
+			return Result{}, err
+		}
 	} else {
+		if ref.Jira() {
+			ticket, err := d.jiraText(ctx, *ref, j.repo)
+			if err != nil {
+				return Result{}, err
+			}
+			instruction = ticket + instructionTail(instruction)
+		}
 		pr := send.Prompt{
 			Repo: j.repo, Checkout: d.Config.Projects.Project(j.repo).Path,
 			Text: implement(*ref, instruction), Date: date, Ref: ref.String(),
@@ -624,7 +657,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		// A resumed session has the work already.
 		if a.session.resume {
-			if l.prompt, err = d.followUp(j, instruction); err != nil {
+			if l.prompt, err = d.followUp(ctx, j, instruction); err != nil {
 				return err
 			}
 		}
@@ -800,6 +833,9 @@ func (j job) publish(ref note.Ref) string {
 	closes := fmt.Sprintf("a line `Fixes #%d`", ref.N)
 	if ref.Linear() {
 		closes = "the Linear issue " + vocab.Branch(ref) + " (" + ref.URL() + ")"
+	}
+	if ref.Jira() {
+		closes = "a line `" + publish.JiraLine(ref) + "`"
 	}
 	return fmt.Sprintf("\n\nWhen the work is committed, publish it: create the bookmark `%[1]s` on its commit, push it with `jj git push -b %[1]s`, "+
 		"open a pull request from `%[1]s` on the default branch whose body carries %[2]s, "+

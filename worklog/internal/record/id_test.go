@@ -26,6 +26,7 @@ func TestCheckIDOfARefsID(t *testing.T) {
 		{"b/web#12", "web-12", "b-web-12"}, // the collision with a/web#12: the store gives b's the qualified id
 		{"o/my.repo_x#7", "my-repo-x-7", "o-my-repo-x-7"},
 		{"acme/ENG-412", "acme-eng-412", "acme-eng-412"},
+		{"jira:acme/ENG-412", "jira-acme-eng-412", "jira-acme-eng-412"},
 		{"my-space/ENG-1", "my-space-eng-1", "my-space-eng-1"},
 		{"beadwork:acme/web/bw-a1b2", "beadwork-bw-a1b2", "beadwork-acme-web-bw-a1b2"},
 		{"beadwork:acme/web/bw-a1b2.3", "beadwork-bw-a1b2-3", "beadwork-acme-web-bw-a1b2-3"},

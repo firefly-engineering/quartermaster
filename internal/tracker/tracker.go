@@ -3,8 +3,8 @@
 // `ready-for-agent` issues or those awaiting triage (ADR 0018), comment, and set a label or a
 // state.
 //
-// GitHub (over gh), Linear (over Linear's GraphQL API with net/http) and beadwork (ADR 0017)
-// implement [Tracker], each refusing the others' refs. Beadwork is a project's private tracker,
+// GitHub (over gh), Linear (over Linear's GraphQL API with net/http), Jira Cloud (over its REST API,
+// ADR 0034) and beadwork (ADR 0017) implement [Tracker], each refusing the others' refs. Beadwork is a project's private tracker,
 // over the bw CLI run in the project's main checkout. PR state (CI, review, merge) is not here:
 // code always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
 // Issue.PullRequest and Merged, because a note links an issue and a PR alike as `/issues/<n>`,
@@ -14,12 +14,14 @@
 // unarchived repos, [OwnerReader] lists an owner's ready issues in one search, and [OwnerTriager]
 // its triage candidates (all three implemented by GitHub alone); [ChangeReader] finds refs updated
 // in an owner since a time and reads issues in one GraphQL query per repo, for refresh; and
-// [ReopenReader] reports when an issue was last reopened (GitHub's, Linear's and beadwork's).
+// [ReopenReader] reports when an issue was last reopened (all four); [Triager] is what bosun's
+// triage pass reads (GitHub's and Jira's); and [StatusMover] moves a ticket to a named workflow
+// status (Jira's).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the
 // GitHub implementation runs gh through a Runner its caller builds, the Beadwork one runs bw
-// through a BeadworkRunner and a Checkout its caller builds, and the Linear one gets its HTTP
-// client, endpoint and API keys from its caller.
+// through a BeadworkRunner and a Checkout its caller builds, and the Linear and Jira ones get their
+// HTTP client, addresses and keys from their caller.
 package tracker
 
 import (
@@ -80,13 +82,15 @@ func CheckLabel(l string) error {
 var ErrNotFound = errors.New("not found")
 
 // Ref names one issue, PR or task: `owner/repo#N` on GitHub, `<workspace>/<TEAM>-<N>` on Linear
-// (ADR 0013), or `beadwork:owner/repo/<task>` on beadwork (ADR 0017). Workspace is set only on a
-// Linear ref, Task only on a beadwork one, whose N is 0. The zero Ref is no ref.
+// (ADR 0013), `jira:<site>/<KEY>-<N>` on Jira (ADR 0034), or `beadwork:owner/repo/<task>` on
+// beadwork (ADR 0017). Workspace is set only on a Linear ref, Site only on a Jira one, Task only on
+// a beadwork one, whose N is 0. The zero Ref is no ref.
 type Ref struct {
 	Repo      string // owner/repo: a GitHub ref, or the repo a beadwork ref's tasks live in
 	Task      string // a beadwork task id, such as bw-a1b2: a beadwork ref
 	Workspace string // a Linear workspace's URL key: a Linear ref
-	Team      string // a Linear team's key, such as ENG
+	Site      string // a Jira Cloud site's name, the acme of acme.atlassian.net: a Jira ref
+	Team      string // a Linear team's key or a Jira project's, such as ENG
 	N         int
 }
 
@@ -96,14 +100,32 @@ func (r Ref) Linear() bool { return r.Workspace != "" }
 // Beadwork reports whether r is a beadwork ref.
 func (r Ref) Beadwork() bool { return r.Task != "" }
 
-// String is the ref as `owner/repo#N`, `<workspace>/<TEAM>-<N>` for a Linear ref, or
+// Jira reports whether r is a Jira ref.
+func (r Ref) Jira() bool { return r.Site != "" }
+
+// GitHub reports whether r is a GitHub ref: of no other tracker, and not the zero Ref.
+func (r Ref) GitHub() bool { return r.Repo != "" && !r.Beadwork() }
+
+// Key is a Linear issue's identifier or a Jira ticket's key, `ENG-412`; "" for another ref.
+func (r Ref) Key() string {
+	if !r.Linear() && !r.Jira() {
+		return ""
+	}
+	return r.Team + "-" + strconv.Itoa(r.N)
+}
+
+// String is the ref as `owner/repo#N`, `<workspace>/<TEAM>-<N>` for a Linear ref,
+// `jira:<site>/<KEY>-<N>` for a Jira one, or
 // `beadwork:owner/repo/<task>` for a beadwork one.
 func (r Ref) String() string {
 	if r.Beadwork() {
 		return r.URL()
 	}
 	if r.Linear() {
-		return r.Workspace + "/" + r.Team + "-" + strconv.Itoa(r.N)
+		return r.Workspace + "/" + r.Key()
+	}
+	if r.Jira() {
+		return jiraScheme + r.Site + "/" + r.Key()
 	}
 	return r.Repo + "#" + strconv.Itoa(r.N)
 }
@@ -151,19 +173,20 @@ type Issue struct {
 	Assignees   []string  // the logins it is assigned to; Ready fills it, an Issue read need not
 	PullRequest bool      // GitHub: the ref names a PR, not an issue
 	Priority    int       // Linear's scale: 1 (urgent) to 4 (low), 0 for none; Ready and Issue fill it. GitHub has none: 0. Beadwork's P0 to P4 map onto it (see Beadwork)
-	Comments    []Comment // the comments, oldest first: beadwork's Issue and Ready fill it; Triage fills it for a LabelNeedsInfo issue on GitHub and Linear. Otherwise empty
+	Comments    []Comment // the comments, oldest first: beadwork's Issue and Ready fill it; Triage fills it for a LabelNeedsInfo issue on GitHub, Linear and Jira. Otherwise empty
 	Project     string    // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
 	StateType   string    // Linear: the type of its workflow state, such as "started" or TriageType; Issue and Triage fill it
-	BlockedBy   []Blocker // the issues that block it, open or closed as the listing saw them: GitHub's and Linear's Ready fill it, ReadyInOwner for the blocked ones. See Blocked
+	Status      string    // Jira: the name of its workflow status, such as "In Progress"
+	BlockedBy   []Blocker // the issues that block it, open or closed as the listing saw them: GitHub's, Linear's and Jira's Ready fill it, ReadyInOwner for the blocked ones. See Blocked
 	Parent      Ref       // the issue's direct parent epic, zero when none: GitHub's Ready and ReadyInOwner and Linear's Ready fill it
-	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, and TriageCandidates for every one; "" for beadwork, which records none
+	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, and TriageCandidates for every one; "" for beadwork, which records none. Jira's is an account id: the reporter's, but the creator's from TriageCandidates, since a reporter can be changed and says nothing of who wrote the ticket
 	Created     time.Time // when it was opened; TriageCandidates fills it
 	SubIssues   int       // how many sub-issues it has, which an epic parent has; GitHub's Issue, Issues, Triage, TriageCandidates and TriageCandidatesInOwner fill it
 	Updated     time.Time // when it last changed; TriageCandidates fills it
 }
 
 // Blocker is an issue that blocks another (a native GitHub dependency, or a Linear `blocks`
-// relation), with the state it had when it was read.
+// relation, or a Jira "is blocked by" link), with the state it had when it was read.
 type Blocker struct {
 	Ref   Ref
 	State State
@@ -176,9 +199,9 @@ func (is Issue) Blocked() bool {
 }
 
 // Triager is what bosun's triage pass reads of a tracker: who it reads as, the open issues that
-// may want triage, and what was said on one. GitHub implements it.
+// may want triage, and what was said on one. GitHub and Jira implement it.
 type Triager interface {
-	// Login is the login of the user project is read as.
+	// Login is the login of the user project is read as: of a Jira project, the id of its site's account.
 	Login(ctx context.Context, project string) (string, error)
 	// TriageCandidates lists every open issue of project that carries none of Label, LabelHuman and
 	// LabelWontfix: the unlabelled, the LabelTriage and the LabelNeedsInfo ones, oldest first.
@@ -190,9 +213,33 @@ type Triager interface {
 
 // Comment is one comment on an issue or task.
 type Comment struct {
-	Author, Text string    // Author is "" when none was recorded
+	Author, Text string    // Author is "" when none was recorded; Jira's is an account id
+	Name         string    // the author's name to show, where Author does not say it: Jira's
 	At           time.Time // when it was written; zero when none was recorded. Triage fills it, with Text, for a LabelNeedsInfo issue's comments only
 	URL          string    // its permalink; a Triager's Comments fills it
+	Editor       string    // Jira: the account id of who last edited it, "" when that is its author: a site may let others edit it
+	Trusted      bool      // Jira: its words are the site's own account's or a trusted author's; Discussion alone fills it
+}
+
+// By reports whether the comment's words are those of accounts that trusted passes: who wrote it, and who
+// last edited it.
+func (c Comment) By(trusted func(who string) bool) bool {
+	return trusted(c.Author) && (c.Editor == "" || trusted(c.Editor))
+}
+
+// JiraAuthor starts the entry of a list of trusted authors that names a Jira account, by its id. A login
+// is GitHub's, so that no Jira account is trusted by an id that reads like one.
+const JiraAuthor = "jira:"
+
+// Discusser reads what was said on an issue with whose word it is: Jira, and a Router for it.
+type Discusser interface {
+	// Discussion is the issue's comments, oldest first, each with Trusted set.
+	Discussion(ctx context.Context, ref Ref) ([]Comment, error)
+}
+
+// PrivacyReader tells whether a repository is closed to the public: GitHub, and a Router for it.
+type PrivacyReader interface {
+	Private(ctx context.Context, repo string) (bool, error)
 }
 
 // NeedsTriage reports whether the open issue is a triage candidate (ADR 0018): it carries
@@ -200,7 +247,8 @@ type Comment struct {
 // triage of its own), or sits in a Linear workflow state of type TriageType, or carries
 // LabelNeedsInfo and its reporter commented after the last comment starting with
 // TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an issue with no
-// Author, as every beadwork task, never passes it. A closed issue is never one.
+// Author, as every beadwork task, never passes it. A closed issue is never one, nor is a Jira ticket
+// with no state label (ADR 0034): a Jira project is shared with people who label nothing for us.
 func NeedsTriage(is Issue) bool {
 	if is.State != Open {
 		return false
@@ -215,7 +263,7 @@ func NeedsTriage(is Issue) bool {
 		return true
 	}
 	if !slices.ContainsFunc(StateLabels, has) {
-		return is.SubIssues == 0
+		return is.SubIssues == 0 && !is.Ref.Jira()
 	}
 	return has(LabelNeedsInfo) && ReporterReplied(is)
 }
@@ -235,14 +283,23 @@ func ReporterReplied(is Issue) bool {
 	return slices.ContainsFunc(is.Comments[last+1:], func(c Comment) bool { return strings.EqualFold(c.Author, is.Author) })
 }
 
+// ErrTransition is wrapped by MoveTo's error when the ticket's workflow does not allow the move from
+// where the ticket is: trying again does not help until somebody moves it.
+var ErrTransition = errors.New("its workflow does not allow it")
+
+// StatusMover moves a ticket to a workflow status by its name. Jira implements it.
+type StatusMover interface {
+	MoveTo(ctx context.Context, ref Ref, status string) error
+}
+
 // Me is the login a Filter names the tracker key's own user by: GitHub's `@me`, Linear's
-// viewer.
+// viewer, Jira's `currentUser()`.
 const Me = "me"
 
 // Filter narrows the issues Ready lists. The zero Filter lists them all.
 type Filter struct {
 	// Assignees passes an issue assigned to any of these logins, Me among them; empty is no
-	// assignee filter. A login is a GitHub login, or a Linear user's display name.
+	// assignee filter. A login is a GitHub login, a Linear user's display name, or a Jira account id.
 	Assignees []string
 	// GitHub is a query in GitHub's issue search syntax, such as `label:backend -milestone:Q1`.
 	// Only GitHub reads it. Empty is none.
@@ -250,6 +307,9 @@ type Filter struct {
 	// Linear is a Linear IssueFilter as a generic map (what a TOML table decodes to). Only
 	// Linear reads it. Empty is none.
 	Linear map[string]any
+	// Jira is a fragment of JQL, such as `component = Backend`. Only Jira reads it, ANDed with
+	// Ready's own conditions. Empty is none.
+	Jira string
 	// Beadwork is a list of `bw list` flags and their values, such as `--label backend`
 	// `--priority 1`: only --type, --label, --priority and --grep (see CheckBeadworkFilter). Only
 	// beadwork reads it, which keeps the tasks `bw list` lists too, so it only narrows. Empty is none.
@@ -267,7 +327,8 @@ type Filter struct {
 var ErrTruncated = errors.New("listing truncated")
 
 // Tracker is one issue tracker. Every method but Ready takes the issue's Ref; Ready takes a
-// project: `owner/repo` on GitHub, a team as `<workspace>/<TEAM>` on Linear.
+// project: `owner/repo` on GitHub, a team as `<workspace>/<TEAM>` on Linear, a project as
+// `<site>/<KEY>` on Jira.
 type Tracker interface {
 	// Issue reads one issue. A ref the tracker has none for returns an error wrapping
 	// ErrNotFound.

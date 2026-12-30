@@ -48,6 +48,7 @@ type Clients struct {
 	Git        private.Git            // reports a git that was not found at each run
 	Beadwork   tracker.BeadworkRunner // runs bw, as Git; the tick knows which checkouts have a private tracker
 	Linear     tracker.Tracker        // nil when the config has no Linear workspace
+	Jira       tracker.Tracker        // nil when the config has no Jira site
 	Rex        rex.Client             // the zero Client when rex was not found
 	Meter      quota.Meter            // reads the accounts' usage
 	IsDir      func(string) bool      // whether a directory exists, for the checkouts of a wildcard's repos

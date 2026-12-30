@@ -23,9 +23,10 @@ func TestParseRef(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]Ref{
-		"acme/ENG-412": {Workspace: "acme", Team: "ENG", N: 412},
-		"my-co/A2-7":   {Workspace: "my-co", Team: "A2", N: 7},
-		"acme/web#12":  {Repo: "acme/web", N: 12},
+		"jira:acme/ENG-412": {Site: "acme", Team: "ENG", N: 412},
+		"acme/ENG-412":      {Workspace: "acme", Team: "ENG", N: 412},
+		"my-co/A2-7":        {Workspace: "my-co", Team: "A2", N: 7},
+		"acme/web#12":       {Repo: "acme/web", N: 12},
 	} {
 		if got, err := ParseRef(in, ""); err != nil || got != want || got.String() != in {
 			t.Errorf("%s: %+v %v, want %+v", in, got, err, want)
@@ -33,7 +34,7 @@ func TestParseRef(t *testing.T) {
 	}
 	for _, in := range []string{
 		"acme/eng-412", "acme/ENG-0", "acme/ENG-012", "acme/2NG-1", "Acme/ENG-1", "acme/ENG-", "acme/ENG", "/ENG-1",
-		"acme/ENG-1/x", "acme/ENG-1 ", "ENG-412-1",
+		"acme/ENG-1/x", "acme/ENG-1 ", "ENG-412-1", "jira:ENG-412", "jira:acme/eng-412", "jira:acme/ENG",
 	} {
 		if got, err := ParseRef(in, ""); err == nil {
 			t.Errorf("%q: %+v, want an error", in, got)

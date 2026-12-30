@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -480,5 +481,34 @@ func TestReadyParent(t *testing.T) {
 	}
 	if len(r.calls) != 1 {
 		t.Errorf("gh ran %d times, want 1: %q", len(r.calls), r.calls)
+	}
+}
+
+func TestGitHubPrivate(t *testing.T) {
+	t.Parallel()
+	for reply, want := range map[string]struct{ private, fails bool }{
+		`{"private":true,"visibility":"internal"}`: {private: true}, `{"private":false}`: {}, `{}`: {fails: true}, `x`: {fails: true},
+	} {
+		gh := NewGitHub(func(_ context.Context, args ...string) ([]byte, error) {
+			if !slices.Equal(args, []string{"api", "repos/o/r"}) {
+				t.Errorf("gh %q", args)
+			}
+			return []byte(reply), nil
+		})
+		if got, err := (Router{GitHub: gh}).Private(t.Context(), "o/r"); got != want.private || (err != nil) != want.fails {
+			t.Errorf("%s: %v, %v", reply, got, err)
+		}
+	}
+	// It is asked as the identity of the repository's project: another login may not see that it is there.
+	as := NewGitHubAs(func(project string) (string, Runner) {
+		return "work", func(context.Context, ...string) ([]byte, error) {
+			return []byte(`{"private":` + strconv.FormatBool(project == "o/r") + `}`), nil
+		}
+	})
+	if got, err := as.Private(t.Context(), "o/r"); err != nil || !got {
+		t.Errorf("as an identity: %v, %v", got, err)
+	}
+	if _, err := (Router{}).Private(t.Context(), "o/r"); err == nil {
+		t.Error("no gh, and the repository is private")
 	}
 }

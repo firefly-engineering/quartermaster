@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +17,7 @@ import (
 // LinearEndpoint is Linear's GraphQL API.
 const LinearEndpoint = "https://api.linear.app/graphql"
 
-// Key returns a Linear workspace's personal API key.
+// Key returns a Linear workspace's personal API key, or a Jira site's API token.
 type Key = func(ctx context.Context) (string, error)
 
 // OnceKey is a Key that calls read, which prints the key, at most once: the first call's key,
@@ -142,7 +141,7 @@ func identifier(ref Ref) (string, error) {
 	if !ref.Linear() {
 		return "", fmt.Errorf("linear: %s is not a Linear ref", ref)
 	}
-	return ref.Team + "-" + strconv.Itoa(ref.N), nil
+	return ref.Key(), nil
 }
 
 // linearIssue is the fields of an issue every read asks for.

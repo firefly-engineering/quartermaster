@@ -594,18 +594,18 @@ func (r Renderer) title(u ItemUnit) (what, title string, err error) {
 
 // refLink renders a ref as a full link (ADR 0007, ADR 0013): `[<repo>#N](<url>)` as the skill
 // writes `[IaC#564](…)`, the label naming the repo even in its own project, as one note spans
-// several; `[ENG-412](<url>)` for a Linear ref, whose key names its team; or
+// several; `[ENG-412](<url>)` for a Linear or a Jira ref, whose key names its team or project; or
 // `[bw-a1b2](beadwork:owner/repo/bw-a1b2)` for a beadwork task, whose id names it (ADR 0017).
 func refLink(f Ref) (string, error) {
 	if !f.Valid() {
-		return "", fmt.Errorf("ref %+v: want owner/repo#N, <workspace>/<TEAM>-<N> or beadwork:owner/repo/<task>", f)
+		return "", fmt.Errorf("ref %+v: want owner/repo#N, <workspace>/<TEAM>-<N>, jira:<site>/<KEY>-<N> or beadwork:owner/repo/<task>", f)
 	}
 	var label string
 	switch {
 	case f.Beadwork():
 		label = f.Task
-	case f.Linear():
-		label = f.Team + "-" + strconv.Itoa(f.N)
+	case f.Linear(), f.Jira():
+		label = f.Key()
 	default:
 		_, repo, _ := strings.Cut(f.Repo, "/")
 		label = repo + "#" + strconv.Itoa(f.N)

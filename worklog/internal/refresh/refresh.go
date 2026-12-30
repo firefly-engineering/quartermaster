@@ -1,4 +1,4 @@
-// Package refresh reconciles the work-item records with GitHub, Linear, beadwork and rex (ADR 0003,
+// Package refresh reconciles the work-item records with GitHub, Linear, Jira, beadwork and rex (ADR 0003,
 // ADR 0011, ADR 0021, spec §6, §7.2 and §11): it moves a record only where the evidence proves
 // the move, and says why it left every other record it checked as it was.
 //
@@ -33,6 +33,10 @@
 //     workflow state of type completed is DONE, canceled or duplicate DROPPED, the summary
 //     naming that Linear state; any other state proves nothing. A Linear failure, or a
 //     workspace with no key, skips the item with why.
+//   - Jira, for a record whose ref is a ticket (ADR 0034): a ticket in a done status is DONE, or
+//     DROPPED when it was resolved as not done. An open one whose pull request merged is DONE too,
+//     since nothing on GitHub closes a ticket. Refresh also moves the ticket on Jira to the status its
+//     project names for that point of the work (jira.go).
 //   - beadwork, for a record whose ref is a private task (ADR 0017): a task
 //     closed is DONE, the summary naming beadwork's state; an open one proves nothing. The other
 //     way round, Gather closes a DONE item's task when it is still open, once (the next refresh
@@ -141,7 +145,7 @@ type Reconciler struct {
 	Harnesses map[string]config.Harness
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
-	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
+	// Router used for its sides only, as its own Triage refuses. A nil side is a tracker
 	// that is not available.
 	Sources tracker.Router
 	// Watch reads the records' GitHub issues by what changed (watch.go); nil reads each through
@@ -163,6 +167,7 @@ type Applied struct {
 	Status string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links  []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
 	Task   string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
+	Ticket string   `json:"ticket,omitempty" jsonschema:"a Jira ticket: the status it was moved to, which its project's config names for this point of the work"`
 	Pane   string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker, or from its old panes"`
 	Tab    string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch or triage: the tab closed with it; absent when it was gone already or is kept"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
@@ -175,7 +180,7 @@ type Applied struct {
 // Skipped is a work item refresh checked and left as it was.
 type Skipped struct {
 	Item   string `json:"item" jsonschema:"the record's id"`
-	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N, <workspace>/<TEAM>-<N> or jira:<site>/<KEY>-<N>"`
 	Reason string `json:"reason" jsonschema:"why it was left as it is: what each check found"`
 }
 
@@ -183,7 +188,7 @@ type Skipped struct {
 // was pushed and the next refresh tries again.
 type Held struct {
 	Item   string `json:"item" jsonschema:"the record's id"`
-	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N, <workspace>/<TEAM>-<N> or jira:<site>/<KEY>-<N>"`
 	Reason string `json:"reason" jsonschema:"why the publish was held: the signing agent's own line"`
 }
 
@@ -191,7 +196,7 @@ type Held struct {
 // project (spec §9.2), which only the developer does: each refresh tries again.
 type Wait struct {
 	Item        string `json:"item" jsonschema:"the record's id"`
-	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N, <workspace>/<TEAM>-<N> or jira:<site>/<KEY>-<N>"`
 	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
 	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, to prepare with worklog environment prepare <environment> <repo>, unless machine is there"`
 	Machine     string `json:"machine,omitempty" jsonschema:"the machine the run is on, when that is another than the worklog's: it is what to prepare, with worklog environment prepare --machine <machine> <repo>"`
@@ -201,7 +206,7 @@ type Wait struct {
 // environment that its record names, which is so prepared for the project (spec §3).
 type Started struct {
 	Item        string `json:"item" jsonschema:"the record's id"`
-	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N, <workspace>/<TEAM>-<N> or jira:<site>/<KEY>-<N>"`
 	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
 	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, where its agent now works"`
 	Machine     string `json:"machine,omitempty" jsonschema:"the machine the run was claimed on, as its record names it, unless it is on the bare host there"`
@@ -221,6 +226,7 @@ type Plan struct {
 	panes        []paneOp             // what records say of their panes (panes.go), changed after the moves
 	oldPanes     []oldPaneOp          // triage agents' old panes to drop (rex.go), after the panes
 	triage       []triageOp           // the triage records' changes (triage.go), made after the moves
+	tickets      []ticketOp           // the Jira tickets moved (jira.go), noted on their records after the moves
 	followed     []Applied            // follow-ups retried, written already (run.go), reported after the moves
 	spares       []spare              // runs' spare checkouts removed (spare.go), made after the moves
 	watch        watched              // what was read of GitHub, kept by KeepRead (watch.go)
@@ -312,6 +318,7 @@ type gatherer struct {
 	Reconciler
 	refs        map[note.Ref]evidence
 	members     map[string][]*record.Record // a batch's members, by the batch's id
+	records     map[string]*record.Record   // every record, by id
 	servers     *machine.Servers            // each machine's rex, its agents read once
 	watched     watched
 	keptRunning []keptObservation
@@ -321,7 +328,7 @@ type gatherer struct {
 
 // gatherer is a gatherer that has asked nothing yet.
 func (r Reconciler) gatherer() *gatherer {
-	return &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, left: map[string]bool{}, members: map[string][]*record.Record{},
+	return &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, left: map[string]bool{}, members: map[string][]*record.Record{}, records: map[string]*record.Record{},
 		servers: machine.NewServers(r.Rex, r.Machines)}
 }
 
@@ -343,6 +350,9 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	var p Plan
 	g.servers.Ask(ctx)
 	recs = g.retryFollowups(ctx, &p, recs)
+	for _, rec := range recs {
+		g.records[rec.ID] = rec
+	}
 	if p.err != nil {
 		return p
 	}
@@ -508,6 +518,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	if from == note.Done || from == note.Dropped {
 		if from == note.Done {
 			g.closeTask(ctx, p, rec)
+			g.lateTicket(ctx, p, rec)
 		}
 		g.finished(ctx, p, rec)
 		return
@@ -518,7 +529,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	checked := len(extraReasons) > 0
 	if rec.Ref != (note.Ref{}) {
 		checked = true
-		e := g.github(ctx, rec.Ref)
+		e := g.ticket(ctx, p, rec, g.github(ctx, rec.Ref))
 		if e.to != 0 { // DONE or DROPPED, both legal from any open state with a summary
 			m = m.transition(e.to, e.summary)
 			if e.to == note.Done && status != "" {
@@ -787,7 +798,10 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 	if err != nil {
 		return applied, skipped, err
 	}
-	applied = append(applied, p.followed...)
+	if a, err = p.applyTickets(tx); err != nil {
+		return applied, skipped, err
+	}
+	applied = append(append(applied, a...), p.followed...)
 	a, s, err = p.applyTriage(tx, date)
 	return append(applied, a...), append(skipped, s...), err
 }

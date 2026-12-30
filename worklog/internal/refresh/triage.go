@@ -19,7 +19,7 @@ import (
 
 // Triage keeps each configured project's triage candidates (ADR 0018) as records of kind
 // `triage`, the kind `attention` lists. For every project of the configuration, Gather lists its
-// shared tracker (its Linear team when config names one, else its GitHub repo) and its private
+// shared tracker (its Linear team or Jira project when config names one, else its GitHub repo) and its private
 // tracker (ADR 0017) when it has one, through [tracker.Tracker.Triage]. GitHub repos are listed
 // by owner instead, with one search for all of an owner's projects (listOwners):
 //
@@ -31,7 +31,8 @@ import (
 //     reply puts a needs-info issue back;
 //   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
-//     closed, labelled into a state past triage, or an epic parent with no state label. A
+//     closed, labelled into a state past triage, an epic parent with no state label, or a Jira
+//     ticket with none (ADR 0034), unless its triage runs. A
 //     needs-info one stays while its triage runs or waits on an answer (see left);
 //   - a triage record's labels are replaced by its issue's whenever the issue is listed or read;
 //   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
@@ -60,7 +61,7 @@ type triageOp struct {
 // source is one tracker a project's candidates are listed from.
 type source struct {
 	t       tracker.Tracker
-	project string // what Triage takes: owner/repo, or <workspace>/<TEAM>
+	project string // what Triage takes: owner/repo, <workspace>/<TEAM> or <site>/<KEY>
 	name    string // names the tracker in a warning
 	covers  func(tracker.Ref) bool
 }
@@ -68,19 +69,25 @@ type source struct {
 // key names s's listing among a refresh's.
 func (s source) key() string { return s.name + " " + s.project }
 
-// sources are the trackers repo's candidates come from: its Linear team or its GitHub repo, then
+// sources are the trackers repo's candidates come from: its Linear team, its Jira project or its GitHub repo, then
 // its private tracker. An absent tracker is a source with a nil t, whose listing fails.
 func (g *gatherer) sources(repo string) []source {
 	pr := g.Projects.Project(repo)
 	var out []source
-	if pr.Linear != nil {
+	switch {
+	case pr.Jira != nil:
+		project := pr.Jira.Project
+		out = append(out, source{t: g.Sources.Jira, project: project, name: "jira", covers: func(r tracker.Ref) bool {
+			return r.Jira() && r.Site+"/"+r.Team == project
+		}})
+	case pr.Linear != nil:
 		team := pr.Linear.Team
 		out = append(out, source{t: g.Sources.Linear, project: team, name: "linear", covers: func(r tracker.Ref) bool {
 			return r.Linear() && r.Workspace+"/"+r.Team == team
 		}})
-	} else {
+	default:
 		out = append(out, source{t: g.Sources.GitHub, project: repo, name: "gh", covers: func(r tracker.Ref) bool {
-			return !r.Linear() && !r.Beadwork() && strings.EqualFold(r.Repo, repo)
+			return r.GitHub() && strings.EqualFold(r.Repo, repo)
 		}})
 	}
 	if pr.Private != nil {
@@ -293,6 +300,9 @@ func left(is tracker.Issue, rec *record.Record) string {
 		}
 		return record.LeftTriagePrefix + "waiting on the reporter (needs-info)"
 	}
+	if is.Ref.Jira() && rec.State == note.InProgress {
+		return "" // its agent is between taking one label off and putting the next on
+	}
 	if is.SubIssues > 0 {
 		return record.LeftTriagePrefix + "an epic parent"
 	}
@@ -418,5 +428,5 @@ func (o triageOp) relabelRecord(tx *record.Tx, r *record.Record) (a *Applied, wh
 
 // triaged reports whether the triage step runs: the Reconciler has a tracker to list from.
 func (g *gatherer) triaged() bool {
-	return g.Sources.GitHub != nil || g.Sources.Linear != nil || g.Sources.Beadwork != nil
+	return g.Sources.GitHub != nil || g.Sources.Linear != nil || g.Sources.Jira != nil || g.Sources.Beadwork != nil
 }

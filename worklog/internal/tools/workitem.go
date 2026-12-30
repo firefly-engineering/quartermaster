@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -33,8 +35,8 @@ type PromptInput struct {
 type ItemUpsertInput struct {
 	Date   string       `json:"date,omitempty" jsonschema:"the journal's date, YYYY-MM-DD, which names the commit and a new record's created date; today (UTC) when absent"`
 	ID     string       `json:"id,omitempty" jsonschema:"the record's id: lowercase letters, digits and -, a slug. Needed for a record with no ref; with a ref it is derived (quartermaster-268), and when given must be that one"`
-	Repo   string       `json:"repo,omitempty" jsonschema:"the project the work is in, owner/repo; a GitHub or beadwork ref's own repo when absent on create; unchanged when absent"`
-	Ref    *string      `json:"ref,omitempty" jsonschema:"the issue it is about, owner/repo#N, or #N in repo, or a Linear issue, <workspace>/<TEAM>-<N>, or beadwork:owner/repo/<task>. It names the record, so it cannot change; null clears it, keeping the id"`
+	Repo   string       `json:"repo,omitempty" jsonschema:"the project the work is in, owner/repo; a GitHub or beadwork ref's own repo, or the project that tracks a Jira ref's, when absent on create; unchanged when absent"`
+	Ref    *string      `json:"ref,omitempty" jsonschema:"the issue it is about, owner/repo#N, or #N in repo, or a Linear issue, <workspace>/<TEAM>-<N>, or a Jira ticket, jira:<site>/<KEY>-<N>, or beadwork:owner/repo/<task>. It names the record, so it cannot change; null clears it, keeping the id"`
 	Title  string       `json:"title,omitempty" jsonschema:"one line; needed to create"`
 	Tier   *string      `json:"tier,omitempty" jsonschema:"the class of its work, from the worklog skill's tier table, as: design; picks the harness its prompts go to. null clears it"`
 	Route  *string      `json:"route,omitempty" jsonschema:"the next skill that moves it, as: /implement. null clears it"`
@@ -149,7 +151,7 @@ func (d Deps) itemUpsertWith(ctx context.Context, in ItemUpsertInput, trk tracke
 		verb := "update "
 		if out.Created {
 			verb = "create "
-			if r, err = newRecord(in, ref, state, kind, date); err != nil {
+			if r, err = newRecord(d.Config.Projects, in, ref, state, kind, date); err != nil {
 				return "", err
 			}
 		} else if in.State != "" {
@@ -170,12 +172,25 @@ func (d Deps) itemUpsertWith(ctx context.Context, in ItemUpsertInput, trk tracke
 			if err := r.Reopen(by, prOpen); err != nil {
 				return "", err
 			}
+			// The batch's pull request, merged, would finish the ticket again.
+			if r.Ref.Jira() && r.Batch != "" {
+				if b, err := tx.Get(r.Batch); err == nil && !b.Open() {
+					r.Batch = ""
+				} else if err != nil && !errors.Is(err, record.ErrNotFound) {
+					return "", err
+				}
+			}
 			if in.Reopened != "" {
 				r.Reopened = in.Reopened
 			}
 		}
 		if err := applyFields(r, in, ref); err != nil {
 			return "", err
+		}
+		if out.Created || in.Repo != "" {
+			if err := d.Config.Projects.CheckRepo(r.Ref, r.Repo); err != nil {
+				return "", err
+			}
 		}
 		if out.Created {
 			err = tx.Create(r)
@@ -269,7 +284,7 @@ func findForUpsert(tx *record.Tx, in ItemUpsertInput, ref tracker.Ref) (*record.
 }
 
 // newRecord is the record in describes, which does not exist yet.
-func newRecord(in ItemUpsertInput, ref tracker.Ref, state note.State, kind record.Kind, date string) (*record.Record, error) {
+func newRecord(projects config.Projects, in ItemUpsertInput, ref tracker.Ref, state note.State, kind record.Kind, date string) (*record.Record, error) {
 	if strings.TrimSpace(in.Title) == "" {
 		return nil, errors.New("a new record needs a title")
 	}
@@ -283,8 +298,8 @@ func newRecord(in ItemUpsertInput, ref tracker.Ref, state note.State, kind recor
 		}
 	}
 	r.Ref = ref
-	if in.Repo == "" && ref.Repo != "" {
-		r.Repo = ref.Repo
+	if in.Repo == "" {
+		r.Repo = cmp.Or(ref.Repo, projects.JiraRepo(ref))
 	}
 	return r, nil
 }

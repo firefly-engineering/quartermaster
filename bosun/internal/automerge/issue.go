@@ -76,6 +76,26 @@ func linearMatches(ref tracker.Ref, src *config.LinearSource) bool {
 	return err == nil && strings.EqualFold(ref.Workspace, ws) && strings.EqualFold(ref.Team, team)
 }
 
+// jiraMatches reports whether ref is a ticket of src's Jira project.
+func jiraMatches(ref tracker.Ref, src *config.JiraSource) bool {
+	if src == nil || !ref.Jira() {
+		return false
+	}
+	site, key, err := tracker.ParseJiraProject(src.Project)
+	return err == nil && ref.Site == site && ref.Team == key
+}
+
+// keyed is the issue or ticket that branch names by its key, `eng-412`, on the project's Linear team
+// or Jira project, of which it has one at most, with the tracker that reads it.
+func (p Pass) keyed(branch string, proj config.Project) (tracker.Ref, tracker.Tracker, string, error) {
+	if proj.Jira != nil {
+		ref, err := JiraRef(branch, proj.Jira)
+		return ref, p.Jira, "Jira", err
+	}
+	ref, err := LinearRef(branch, proj.Linear)
+	return ref, p.Linear, "Linear", err
+}
+
 // readIssue fills pr's issue labels from the issue its non-GitHub branch names, or says in
 // IssueUnread why they could not be read: the label gates fail closed on that.
 //
@@ -84,12 +104,13 @@ func linearMatches(ref tracker.Ref, src *config.LinearSource) bool {
 // Linear goes first because its test is the narrower, and its team key is configured. A branch
 // that is both (a beadwork prefix equal to the team key, with a numeric suffix) is therefore
 // read as Linear. The choice is made on the branch's shape alone, never on whether the issue
-// exists, so a missing issue does not fall through to the other tracker.
+// exists, so a missing issue does not fall through to the other tracker. A Jira ticket is told as a
+// Linear issue is, for a project that names a Jira project in place of a team.
 //
 // Before all that, noteRef (from the watched record's ref, "" for none) resolves the issue when
 // it belongs to this project: a beadwork child task via NoteTaskRef, a GitHub issue of repo, or
-// a Linear issue of proj.Linear. A branch from a batch checkout (batches) then checks its suffix
-// as a GitHub or Linear issue, or else reads every member ref of the batch so any member label
+// a Linear issue of proj.Linear, or a ticket of proj.Jira. A branch from a batch checkout (batches) then checks its suffix
+// as a GitHub, Linear or Jira issue, or else reads every member ref of the batch so any member label
 // holds the stack.
 func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, pr *PR, noteRef string, batches map[string][]string) {
 	if noteRef != "" {
@@ -100,11 +121,14 @@ func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, p
 					pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Beadwork, "private tracker", ref)
 					return
 				}
-			case !ref.Linear() && strings.EqualFold(ref.Repo, repo):
+			case ref.GitHub() && strings.EqualFold(ref.Repo, repo):
 				pr.IssueLabels, pr.IssueUnread = p.readGitHub(ctx, repo, ref.N)
 				return
 			case linearMatches(ref, proj.Linear):
 				pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
+				return
+			case jiraMatches(ref, proj.Jira):
+				pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Jira, "Jira", ref)
 				return
 			}
 		}
@@ -114,8 +138,8 @@ func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, p
 			pr.IssueLabels, pr.IssueUnread = p.readGitHub(ctx, repo, n)
 			return
 		}
-		if ref, err := LinearRef(rest, proj.Linear); err == nil {
-			pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
+		if ref, trk, what, err := p.keyed(rest, proj); err == nil {
+			pr.IssueLabels, pr.IssueUnread = p.read(ctx, trk, what, ref)
 			return
 		}
 		if members := batches[batch]; len(members) > 0 {
@@ -123,9 +147,9 @@ func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, p
 			return
 		}
 	}
-	ref, lerr := LinearRef(pr.Head, proj.Linear)
+	ref, trk, what, lerr := p.keyed(pr.Head, proj)
 	if lerr == nil {
-		pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
+		pr.IssueLabels, pr.IssueUnread = p.read(ctx, trk, what, ref)
 		return
 	}
 	if proj.Private == nil && !tracker.ValidTask(pr.Head) {
@@ -154,6 +178,11 @@ func (p Pass) readRef(ctx context.Context, repo string, proj config.Project, ref
 			return nil, fmt.Sprintf("batch member %s does not match the project's Linear team", ref)
 		}
 		return p.read(ctx, p.Linear, "Linear", ref)
+	case ref.Jira():
+		if !jiraMatches(ref, proj.Jira) {
+			return nil, fmt.Sprintf("batch member %s is not of the project's Jira project", ref)
+		}
+		return p.read(ctx, p.Jira, "Jira", ref)
 	case strings.EqualFold(ref.Repo, repo):
 		return p.readGitHub(ctx, repo, ref.N)
 	default:
