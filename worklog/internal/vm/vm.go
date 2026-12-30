@@ -5,7 +5,7 @@
 // vm.go holds [VM.Build] (the base and a project's template, which `worklog environment prepare`
 // calls), [VM.StartGuest] and [VM.StopGuest], and what the kind says before a run (Allows, Preflight,
 // ReadyFor); run.go is a run in its guest: Prepare (the project's clone brought to the run's fork point,
-// the files and the tokens it is given, and the wrapper that the tab's ssh runs), Collect, Rest and Remove;
+// the files and the tokens it is given, and the wrapper that the tab's ssh runs), Collect, Rest, Remove and Sweep;
 // programs.go is the client of tart, nix and, for a guest no agent worked in, ssh, over internal/command (run.go's
 // `in` is the other); names.go defines the
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
@@ -64,7 +64,7 @@ const (
 type Paths struct {
 	Tart, SSH, Nix, Git string
 	Host                hosttools.Tools // jj and git, which read the project, and the environment the programs run with
-	Dir                 string          // the kind's own state: locks, logs, what each template can run and which guests rest
+	Dir                 string          // the kind's own state: locks, logs, what each template can run, which guests rest and which are disposable
 	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills a guest is given.
 	Home string
 	// Run and Start run a program to its end and in the background, as command.Call's Run and
@@ -336,7 +336,7 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 			return err
 		}
 	}
-	if err := v.sweep(ctx, say); err != nil {
+	if err := v.sweepUnfinished(ctx, say); err != nil {
 		return err
 	}
 	if err := v.make(ctx, base, say, func(as string) error { return v.install(ctx, as, say) }); err != nil {
@@ -454,10 +454,10 @@ const (
 
 var links = []string{installerLink, systemLink}
 
-// sweep deletes the unfinished machines that nobody is making, and the links to what nix built: a
+// sweepUnfinished deletes the unfinished machines that nobody is making, and the links to what nix built: a
 // preparation that was killed left them, a machine running perhaps, a link with no machine yet. One
 // that cannot be deleted is told of and left: nothing else is made from it.
-func (v VM) sweep(ctx context.Context, say func(string)) error {
+func (v VM) sweepUnfinished(ctx context.Context, say func(string)) error {
 	all, err := v.list(ctx)
 	if err != nil {
 		return err
@@ -768,8 +768,8 @@ type Guest struct {
 // until StopGuest, whatever becomes of this process.
 //
 // A run that has a guest already is refused. When the caller knows of none, a worklog killed in here
-// left it, running perhaps and given to nobody. No sweep deletes it, as only the caller can tell it from
-// one in use, and its template is kept for it: the caller must call StopGuest, then start again.
+// left it, running perhaps and given to nobody, and its template is kept for it: the caller must call
+// StopGuest, then start again. Sweep deletes one that no caller comes back for (disposableMark).
 func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	if err := v.able("tart", "ssh"); err != nil {
 		return Guest{}, err
@@ -789,12 +789,17 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 		}
 	}
 	name := t.guest(repo, run)
+	// Before it is there, as this process may be killed at any time.
+	if err := v.markDisposable(guestRun(repo, run)); err != nil {
+		return Guest{}, err
+	}
 	if err := v.clone(ctx, t.name(), name); err != nil {
-		return Guest{}, err // Tart clones whole or not at all
+		return Guest{}, errors.Join(err, removeFile(v.disposableMark(guestRun(repo, run)))) // Tart clones whole or not at all
 	}
 	address, _, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
-		return Guest{}, errors.Join(err, v.discard(ctx, name))
+		_, derr := v.discardRun(ctx, []machine{{Name: name}}, guestRun(repo, run))
+		return Guest{}, errors.Join(err, derr)
 	}
 	return v.guest(name, address), nil
 }
@@ -820,12 +825,8 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range all {
-		if strings.HasPrefix(m.Name, guestRun(repo, run)) {
-			if err := v.discard(ctx, m.Name); err != nil {
-				return nil, err
-			}
-		}
+	if _, err := v.discardRun(ctx, all, guestRun(repo, run)); err != nil {
+		return nil, err
 	}
 	_, _, t, err := v.trunk(ctx, repo)
 	if err == nil {
@@ -928,6 +929,21 @@ func (v VM) discard(ctx context.Context, name string) error {
 		return err
 	}
 	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.restedMark(name)))
+}
+
+// discardRun discards the guest that all has of run, as guestRun names it, then its disposableMark, which
+// stays when the guest does. gone is what it deleted. The guest's lock is the caller's.
+func (v VM) discardRun(ctx context.Context, all []machine, run string) (gone []string, err error) {
+	for _, m := range all {
+		if !strings.HasPrefix(m.Name, run) {
+			continue
+		}
+		if err := v.discard(ctx, m.Name); err != nil {
+			return gone, err
+		}
+		gone = append(gone, m.Name)
+	}
+	return gone, removeFile(v.disposableMark(run))
 }
 
 // halt stops the machine called name and waits for the end of its `tart run`, when this process started

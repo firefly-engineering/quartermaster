@@ -364,7 +364,12 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 		unlock()
 		return none, fmt.Errorf("sandboxing the run: %w", err)
 	}
-	return environment.Launch{Argv: argv, Dir: dir, Refused: refused, Started: sync.OnceFunc(unlock)}, nil
+	return environment.Launch{Argv: argv, Dir: dir, Refused: refused, Started: startedBy(unlock)}, nil
+}
+
+// startedBy is an environment.Launch.Started that lets go of the run by unlock, and has nothing to warn of.
+func startedBy(unlock func()) func() []string {
+	return sync.OnceValue(func() []string { unlock(); return nil })
 }
 
 // run is r as Playpen takes it.
@@ -453,7 +458,7 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 	if err != nil {
 		return none, errors.Join(err, undo(ctx))
 	}
-	return environment.Launch{Argv: argv, Dir: r.Path, Refused: refused, Started: sync.OnceFunc(unlock), Undo: undo}, nil
+	return environment.Launch{Argv: argv, Dir: r.Path, Refused: refused, Started: startedBy(unlock), Undo: undo}, nil
 }
 
 // slowShell is devshell sh, a flake reference, not being there once machine.TransferWait has passed. It names the way to

@@ -185,7 +185,7 @@ event covers that wait too.
 ## Guest
 
 One **run**'s virtual machine: a clone of its project's **template**, started for the run, stopped while its pull request waits, or its run does with the agent's tab closed, and deleted
-once it is settled. The run's agents work in it, but for its reviewer; a rework has a guest of its own. _Avoid_: vm, which is the kind of **environment**.
+once it is settled, or when the run was never claimed. The run's agents work in it, but for its reviewer; a rework has a guest of its own. _Avoid_: vm, which is the kind of **environment**.
 
 ## Report
 

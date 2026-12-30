@@ -3,7 +3,10 @@ package refresh
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -32,6 +35,26 @@ func (g *gatherer) spares(ctx context.Context, recs []*record.Record, p *Plan) {
 		g.forget(p, rec, rec.SpareWS)
 		p.spares = append(p.spares, spare{rec.ID, rec.SpareWS})
 	}
+}
+
+// sweep has the environments delete what they keep of runs that no record accounts for (environment.Sweeper).
+// The records are read anew for it, those of every state, as a dispatch may have claimed one since Gather's
+// were. While one does not read, nothing is known to be unaccounted for.
+func (g *gatherer) sweep(ctx context.Context, p *Plan) {
+	if g.Run.Store == nil {
+		return
+	}
+	p.warnings = append(p.warnings, g.Environment.Sweep(ctx, func() ([]environment.Checkout, error) {
+		recs, err := g.Run.Store.List(nil)
+		if err != nil {
+			return nil, fmt.Errorf("the records could not all be read: %w", err)
+		}
+		var out []environment.Checkout
+		for _, rec := range recs {
+			out = append(out, dispatch.CheckoutsOf(rec)...)
+		}
+		return out, nil
+	})...)
 }
 
 // applySpares drops the removed spare checkouts from their records.

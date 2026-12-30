@@ -1460,7 +1460,10 @@ func (b *box) Reviewer(c environment.Placed) (environment.Environment, error) {
 func (b *box) Named(name string) (environment.Environment, error) { return b.now().Named(name) }
 func (b *box) Collect(c environment.Placed) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Placed) []string               { return b.now().Remove(c) }
-func (b *box) Missing(c environment.Placed) error                 { return b.now().Missing(c) }
+func (b *box) Sweep(ctx context.Context, runs func() ([]environment.Checkout, error)) []string {
+	return b.now().Sweep(ctx, runs)
+}
+func (b *box) Missing(c environment.Placed) error { return b.now().Missing(c) }
 func (b *box) Rest(ctx context.Context, c environment.Placed, read environment.Reading) error {
 	return b.now().Rest(ctx, c, read)
 }

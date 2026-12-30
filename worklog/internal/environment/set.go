@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // Runs is where runs work, each in its own environment and reviewed in its reviewer's
@@ -18,6 +20,10 @@ type Runs interface {
 	// Remove is Environment.Remove, for the environment of the run in c and for its reviewer's: once
 	// when they are the same.
 	Remove(c Placed) (left []string)
+	// Sweep is Sweeper.Sweep, for each environment of this machine that is one, once for those that share what it
+	// looks through: it returns a line for each
+	// thing deleted, and for each environment that failed.
+	Sweep(ctx context.Context, runs func() ([]Checkout, error)) (said []string)
 	// Missing is why the run in c has no environment to be collected from, an ErrNone, or nil when it
 	// has one. It looks at nothing of the run.
 	Missing(c Placed) error
@@ -188,6 +194,24 @@ func (s Set) Remove(c Placed) []string {
 		left = append(left, remove(s.Reviewer(c))...)
 	}
 	return left
+}
+
+// Sweep implements Runs.
+func (s Set) Sweep(ctx context.Context, runs func() ([]Checkout, error)) (said []string) {
+	swept := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(s.ByName)) {
+		e, ok := s.ByName[name].(Sweeper)
+		if !ok || swept[e.Sweeps()] {
+			continue
+		}
+		swept[e.Sweeps()] = true
+		deleted, err := e.Sweep(ctx, runs)
+		said = append(said, deleted...)
+		if err != nil {
+			said = append(said, fmt.Sprintf("environment %q may keep what no record accounts for: %v; retried next refresh", name, err))
+		}
+	}
+	return said
 }
 
 // reviewedApart is the work of a run whose reviewer works in another environment than its own.

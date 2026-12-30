@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -50,7 +51,7 @@ const (
 // A new guest that cannot be made ready is deleted. One that was there is left as it is: it holds the
 // run's only copy of the work.
 //
-// Rest leaves the guest alone from here until the agent has started, or is given up on (startLock). Another
+// Rest and Sweep leave the guest alone from here until the agent has started and is claimed, or is given up on (startLock). Another
 // launch waits until then, and is refused when the one it waited for left an agent there.
 func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
@@ -72,6 +73,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 		return none, fmt.Errorf("waiting for another agent to start in the run's guest: %w", err)
 	}
 	release = sync.OnceFunc(release)
+	givenUp := false
 	defer func() {
 		if err != nil {
 			release()
@@ -109,7 +111,12 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	}
 	var g Guest
 	undo := func(ctx context.Context) error {
+		givenUp = true
+		marked := v.markDisposable(guestRun(r.Repo, r.Name)) // for a sweep, when it cannot be deleted now
 		_, err := v.StopGuest(context.WithoutCancel(ctx), r.Repo, r.Name)
+		if err != nil {
+			err = errors.Join(err, marked)
+		}
 		return err
 	}
 	made := name == ""
@@ -133,7 +140,18 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
 		}
 	}
-	line := environment.Launch{Dir: r.Path, Warnings: warnings, Started: release, UnseenHint: unseenHint}
+	line := environment.Launch{Dir: r.Path, Warnings: warnings, UnseenHint: unseenHint, Started: sync.OnceValue(func() (warnings []string) {
+		defer release()
+		if givenUp {
+			return nil
+		}
+		// The run is claimed, and its agent is given work next. With a mark that stays, only a record keeps
+		// the guest from a sweep.
+		if err := removeFile(v.disposableMark(guestRun(r.Repo, r.Name))); err != nil {
+			return []string{fmt.Sprintf("the run's guest %s is still marked disposable: %v; remove that file by hand, or a refresh deletes the guest, with the work in it, once no record names the run's checkout", g.Name, err)}
+		}
+		return nil
+	})}
 	for i, dir := range r.ReadOnly {
 		to := fmt.Sprintf("%s/%d-%s", readOnly, i, label(filepath.Base(dir)))
 		if err := v.copyOf(ctx, g, dir, to); err != nil {
@@ -686,9 +704,27 @@ func (v VM) vacant(ctx context.Context, c environment.Checkout) error {
 	return nil
 }
 
-// startLock names the lock held while an agent is started in the guest of the run in c, whose own lock is
-// free most of that time, for a collection. It is taken before the guest's.
-func startLock(c environment.Checkout) string { return guestRun(c.Repo, c.Name) + "starting" }
+// startLock names the lock held while an agent is started in the guest of the run in c, and until the run is
+// claimed. The guest's own lock is free most of that time, for a collection. It is taken before the guest's.
+func startLock(c environment.Checkout) string { return startOf(guestRun(c.Repo, c.Name)) }
+
+// startOf is startLock, by what guestRun gave for the run.
+func startOf(run string) string { return run + "starting" }
+
+// tryBoth takes the two locks of the guest of run, as guestRun names it, and waits for neither: an errHeld
+// when another holds one.
+func (v VM) tryBoth(ctx context.Context, run string) (release func(), err error) {
+	start, err := v.tryLock(ctx, startOf(run))
+	if err != nil {
+		return nil, err
+	}
+	own, err := v.tryLock(ctx, run)
+	if err != nil {
+		start()
+		return nil, err
+	}
+	return func() { own(); start() }, nil
+}
 
 // Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
 // starts it again. One that does not answer is left running, as what it has may not be on its disk. So is
@@ -698,16 +734,14 @@ func (v VM) Rest(ctx context.Context, c environment.Checkout, read environment.R
 	if err := v.able("tart", "ssh"); err != nil {
 		return err
 	}
-	for _, name := range []string{startLock(c), guestRun(c.Repo, c.Name)} {
-		release, err := v.tryLock(ctx, name)
-		if errors.Is(err, errHeld) {
-			return ctx.Err()
-		}
-		if err != nil {
-			return err
-		}
-		defer release()
+	release, err := v.tryBoth(ctx, guestRun(c.Repo, c.Name))
+	if errors.Is(err, errHeld) {
+		return ctx.Err()
 	}
+	if err != nil {
+		return err
+	}
+	defer release()
 	all, err := v.list(ctx)
 	if err != nil {
 		return err
@@ -740,25 +774,138 @@ func (v VM) Rest(ctx context.Context, c environment.Checkout, read environment.R
 // is removed once one is found so (wake, Rest).
 func (v VM) restedMark(name string) string { return filepath.Join(v.at.Dir, "rested", name) }
 
-func (v VM) markRested(name string) error {
-	mark := v.restedMark(name)
+func (v VM) markRested(name string) error { return mark(v.restedMark(name)) }
+
+// disposableMark is the file that says that nothing in the guest of run, as guestRun names it, is wanted: it
+// was made for a run that is not claimed yet, was given up on, or is one that Remove was told to delete. It is
+// gone once an agent is about to be given work there. Sweep deletes no guest without it. It is known by its run,
+// so that one can be made when Tart does not say what the guest is called.
+func (v VM) disposableMark(run string) string { return filepath.Join(v.at.Dir, "disposable", run) }
+
+func (v VM) markDisposable(run string) error { return mark(v.disposableMark(run)) }
+
+// mark makes the empty file at mark.
+func mark(mark string) error {
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
 		return err
 	}
 	return os.WriteFile(mark, nil, 0o644)
 }
 
-// Remove implements environment.Environment: the guest is stopped and deleted, once. One that cannot be
-// is told of, for the developer.
+// Remove implements environment.Environment: the guest is stopped and deleted. One that cannot be is told
+// of, and is a sweep's to delete once no record accounts for it.
 func (v VM) Remove(c environment.Checkout) (left []string) {
+	next := "a later refresh tries again, or stop and delete it by hand"
+	if err := v.markDisposable(guestRun(c.Repo, c.Name)); err != nil {
+		next = fmt.Sprintf("stop and delete it by hand, as no refresh will: %v", err)
+	}
 	warnings, err := v.StopGuest(context.Background(), c.Repo, c.Name)
 	if err != nil {
-		return []string{fmt.Sprintf("not its guest in environment %q: %v; `tart list` names it, %s…: stop and delete it by hand", v.name, err, guestRun(c.Repo, c.Name))}
+		return []string{fmt.Sprintf("not its guest in environment %q: %v; `tart list` names it, %s…: %s", v.name, err, guestRun(c.Repo, c.Name), next)}
 	}
 	for _, w := range warnings {
 		left = append(left, "not all the templates kept for it: "+w)
 	}
 	return left
+}
+
+var _ environment.Sweeper = VM{}
+
+// Sweep implements environment.Sweeper: the guests of the runs that no record accounts for are stopped and
+// deleted, whichever vm environment made them. Which run a guest is of is told by the names that runs' guests
+// would have, as its own holds only a hash.
+//
+// That no record accounts for a guest does not make it one to delete: its record may have been reopened, or be
+// another vault's, and it holds the run's only copy of the work. So only one marked is (disposableMark).
+//
+// One that is being started, or read, is left to the next sweep. The templates that only a swept guest kept
+// go with the next preparation of their project, or its next guest's end.
+func (v VM) Sweep(ctx context.Context, runs func() ([]environment.Checkout, error)) (deleted []string, err error) {
+	if v.able("tart") != nil {
+		return nil, nil // which Preflight says
+	}
+	unclaimed, err := v.disposable()
+	if err != nil {
+		return nil, err
+	}
+	dropClaimed := func() error { // leaves in unclaimed those that no record accounts for
+		if len(unclaimed) == 0 {
+			return nil
+		}
+		claimed, err := runs()
+		if err != nil {
+			return err
+		}
+		for _, c := range claimed {
+			delete(unclaimed, guestRun(c.Repo, c.Name))
+		}
+		return nil
+	}
+	// Asked first with no lock: a dispatch that finds one held takes it for another's.
+	if err := dropClaimed(); err != nil || len(unclaimed) == 0 {
+		return nil, err
+	}
+	// A Tart that does not answer is waited for once, not once for each guest.
+	if _, err := v.list(ctx); err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, run := range slices.Sorted(maps.Keys(unclaimed)) {
+		if !unclaimed[run] {
+			continue // claimed since, as the last look found
+		}
+		gone, err := v.sweepRun(ctx, run, func() (bool, error) {
+			err := dropClaimed()
+			_, serr := os.Stat(v.disposableMark(run)) // gone once claimed, in whatever vault
+			return unclaimed[run] && serr == nil, err
+		})
+		for _, name := range gone {
+			deleted = append(deleted, name+": deleted, the guest of a run that no record accounts for")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s…: %w", run, err))
+		}
+	}
+	return deleted, errors.Join(errs...)
+}
+
+// Sweeps implements environment.Sweeper: the vm environments share their state, and so their marks.
+func (v VM) Sweeps() string { return v.at.Dir }
+
+// disposable is the runs, as guestRun names them, whose guests are marked so.
+func (v VM) disposable() (map[string]bool, error) {
+	marks, err := os.ReadDir(v.disposableMark(""))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, m := range marks {
+		if isGuestRun(m.Name()) {
+			out[m.Name()] = true
+		}
+	}
+	return out, nil
+}
+
+// sweepRun deletes the guest of run, and its mark, if unclaimed still says so under its locks: a dispatch
+// lets go of them only once it has claimed the run, or given it up.
+func (v VM) sweepRun(ctx context.Context, run string, unclaimed func() (bool, error)) (gone []string, err error) {
+	release, err := v.tryBoth(ctx, run)
+	if errors.Is(err, errHeld) {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if still, err := unclaimed(); err != nil || !still {
+		return nil, err
+	}
+	all, err := v.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return v.discardRun(ctx, all, run)
 }
 
 // collected is the work of the run in c, as an environment.Collected.

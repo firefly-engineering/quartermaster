@@ -60,6 +60,13 @@ func parseTemplate(name string) (template, bool) {
 // guestRun is the part of a guest's name that is its run's alone, whatever template it came from.
 func guestRun(repo, run string) string { return guestPrefix + digest(repo, run) + "-" }
 
+// isGuestRun reports whether name is of the form that guestRun gives, whichever run's.
+func isGuestRun(name string) bool {
+	rest, ok := strings.CutPrefix(name, guestPrefix)
+	run, after, more := strings.Cut(rest, "-")
+	return ok && more && run != "" && after == ""
+}
+
 func (t template) guest(repo, run string) string {
 	return guestRun(repo, run) + t.key() + "-" + t.repo + "-" + label(run)
 }

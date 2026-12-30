@@ -87,7 +87,9 @@
 // session send's pane, with no `ws`, is never closed. A jj workspace is snapshotted, forgotten in
 // its project and deleted; a git worktree is removed, never forced, so a dirty one stays. A
 // checkout already gone is forgotten, or pruned. A removal that fails keeps `ws` for a later
-// refresh to retry. The checkout's issue-<N> branch is never deleted.
+// refresh to retry. The checkout's issue-<N> branch is never deleted. What an environment keeps of a run
+// that no record accounts for, as the guest of a dispatch killed before its claim, is deleted, with a
+// warning (spare.go).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the tracker, jj and
 // git come in as a tracker.Tracker and Runners, rex as a rex.Client, and the projects' checkouts from the
@@ -401,6 +403,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 	}
 	g.spares(ctx, recs, &p)
+	g.sweep(ctx, &p)
 	g.panes(ctx, recs, &p)
 	removed := map[string]bool{}
 	for _, m := range p.moves {
