@@ -643,9 +643,10 @@ func (j *Jira) transit(ctx context.Context, ref Ref, key string, t jiraTransitio
 		in["fields"] = map[string]any{"resolution": map[string]any{"name": resolution}}
 	}
 	err := j.call(ctx, ref.Site, ref.String(), http.MethodPost, "issue/"+key+"/transitions", in, nil)
-	// A move that needs a field, or that somebody's own move came before, is one the workflow refuses.
+	// A move that needs a field is one the workflow refuses. A conflict (409) with somebody's own change is
+	// not: it passes, and the next try reads the ticket anew.
 	var refused *jiraError
-	if errors.As(err, &refused) && (refused.status == http.StatusBadRequest || refused.status == http.StatusConflict) {
+	if errors.As(err, &refused) && refused.status == http.StatusBadRequest {
 		return fmt.Errorf("%w: %w", err, ErrTransition)
 	}
 	return err

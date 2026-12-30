@@ -24,12 +24,14 @@ import (
 // undone; a ticket is never moved back.
 
 // ticketOp notes on record id that the ticket reached point, and was moved to status: "" when it was
-// there already, or could not go.
+// there already, or could not go. left is why the ticket of finished work stays open, "" when it does not:
+// it goes in the record's summary, as a warning is easily missed and bosun holds what the ticket blocks.
 type ticketOp struct {
 	id     string
 	ref    tracker.Ref
 	point  record.Point
 	status string
+	left   string
 }
 
 // statusOf is the status j names for point, "" for none.
@@ -97,7 +99,7 @@ func (g *gatherer) lateTicket(ctx context.Context, p *Plan, rec *record.Record) 
 	e := g.github(ctx, rec.Ref)
 	if merged == "" && e.is.State == tracker.Open {
 		p.warnings = append(p.warnings, fmt.Sprintf("%s: %s is DONE but its ticket is open, and is left so: %s", rec.Ref, rec.ID, reason))
-		p.tickets = append(p.tickets, ticketOp{id: rec.ID, ref: rec.Ref, point: record.PointDone})
+		p.tickets = append(p.tickets, ticketOp{id: rec.ID, ref: rec.Ref, point: record.PointDone, left: "its pull requests do not finish it"})
 		return
 	}
 	switch e.is.State {
@@ -113,8 +115,8 @@ func (g *gatherer) lateTicket(ctx context.Context, p *Plan, rec *record.Record) 
 // merged is the URL of the pull request of work once it has merged, with every other one of its
 // branches: a stack merges as one, and a ticket is not done while a part of its work is in review.
 // Else it is "", and reason says what could not be read or is still open, or, when final, why these pull
-// requests never will finish the ticket. The pull requests of a batch
-// (work is not rec) have to close the ticket of rec too: a batch may leave one undone.
+// requests never will finish the ticket: one of them has to close it, by a closing keyword, as on GitHub. A
+// first part, or a batch, may leave it undone.
 func (g *gatherer) merged(ctx context.Context, rec, work *record.Record) (prURL, reason string, final bool) {
 	pr := work.PR
 	if pr == "" && work.State == note.InReview {
@@ -139,7 +141,7 @@ func (g *gatherer) merged(ctx context.Context, rec, work *record.Record) (prURL,
 	case e.is.State != tracker.Merged:
 		return "", e.is.URL + " was closed and not merged", true
 	}
-	named := work == rec || publish.Closes(e.is.Body, rec.Ref)
+	named := publish.Closes(e.is.Body, rec.Ref)
 	undone := fmt.Sprintf("%s merged, and closes no %s", e.is.URL, rec.Ref)
 	if len(work.Branches) < 2 || g.GH == nil {
 		if !named {
@@ -196,6 +198,7 @@ func (g *gatherer) moveTicket(ctx context.Context, p *Plan, rec *record.Record, 
 		if point == record.PointDone {
 			p.warnings = append(p.warnings, fmt.Sprintf("%s: the work of %s merged, but its ticket stays open on Jira, and holds back the tickets it blocks, until you close it there: "+
 				"projects.%q.jira names no done status", rec.Ref, rec.ID, rec.Repo))
+			op.left = "its project names no done status"
 			p.tickets = append(p.tickets, op)
 		}
 		return
@@ -214,6 +217,9 @@ func (g *gatherer) moveTicket(ctx context.Context, p *Plan, rec *record.Record, 
 		if !errors.Is(err, tracker.ErrTransition) {
 			return
 		}
+		if point == record.PointDone {
+			op.left = fmt.Sprintf("Jira allows no move from %q to %q", is.Status, to)
+		}
 	} else {
 		op.status = to
 	}
@@ -221,15 +227,20 @@ func (g *gatherer) moveTicket(ctx context.Context, p *Plan, rec *record.Record, 
 }
 
 // applyTickets notes on each ticket's record the point it reached, unless the record went or is
-// another ticket's now, and returns the tickets that moved.
+// another ticket's now, and returns the tickets that moved. A ticket left open is noted on a DONE record
+// alone: one that did not get there is asked about again, and its move would replace the summary.
 func (p Plan) applyTickets(tx *record.Tx) (applied []Applied, err error) {
 	for _, o := range p.tickets {
 		r, err := tx.Get(o.id)
 		if err != nil && !errors.Is(err, record.ErrNotFound) {
 			return applied, err
 		}
-		if err == nil && r.Ref == o.ref && r.TicketPoint != o.point {
+		if err == nil && r.Ref == o.ref && r.TicketPoint != o.point && (o.left == "" || r.State == note.Done) {
 			r.TicketPoint = o.point
+			if o.left != "" {
+				// Not SetSummary, which would drop the links of the summary it adds to.
+				r.Summary = strings.TrimPrefix(r.Summary+"; ticket left open: "+o.left, "; ")
+			}
 			if err := tx.Update(r); err != nil {
 				return applied, err
 			}

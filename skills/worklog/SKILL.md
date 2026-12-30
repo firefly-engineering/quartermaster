@@ -137,7 +137,8 @@ sent to its own project alone: a prompt block with another `to` is refused.
 
 A ticket's text may go into its own project's repository. Put none of it in another project's record,
 branch, issue or pull request. The commit that finishes it says `Fixes ENG-412`, and the pull request has
-the line `Fixes [ENG-412](https://acme.atlassian.net/browse/ENG-412)`.
+the line `Fixes [ENG-412](https://acme.atlassian.net/browse/ENG-412)`: once merged, that
+line is what finishes the ticket and its record, so one that does only a part of the ticket leaves it out.
 
 ## Records
 

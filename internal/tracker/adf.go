@@ -3,7 +3,9 @@ package tracker
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Jira holds a description and a comment as a tree, the Atlassian Document Format
@@ -42,7 +44,7 @@ func adfDoc(text string) map[string]any {
 }
 
 // adfText is a document as markdown, "" for none. A node it does not know gives its content's text,
-// so nothing written is lost without a word.
+// so nothing written in one is lost without a word; what a node says in an attribute is read by its type.
 func adfText(raw json.RawMessage) string {
 	var doc adfNode
 	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
@@ -78,6 +80,8 @@ func (n adfNode) attr(name string) string {
 		return ""
 	case string:
 		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
 	default:
 		return fmt.Sprint(v)
 	}
@@ -99,7 +103,13 @@ func adfBlock(n adfNode) string {
 	case "inlineCard", "blockCard", "embedCard":
 		return n.attr("url")
 	case "date":
-		return n.attr("timestamp")
+		return adfDate(n.attr("timestamp"))
+	case "expand", "nestedExpand":
+		body := adfBlocks(n.Content, "\n\n")
+		if title := n.attr("title"); title != "" {
+			return strings.TrimSpace("**" + title + "**\n\n" + body)
+		}
+		return body
 	case "media", "mediaInline":
 		return "[attachment " + n.attr("alt") + "]"
 	case "rule":
@@ -149,6 +159,16 @@ func adfBlock(n adfNode) string {
 		return adfBlocks(n.Content, "")
 	}
 	return n.Text + adfBlocks(n.Content, "\n\n")
+}
+
+// adfDate is the day of a date node's timestamp, milliseconds since the epoch at midnight UTC, or the
+// timestamp as it is when it is no such number.
+func adfDate(timestamp string) string {
+	ms, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return timestamp
+	}
+	return time.UnixMilli(ms).UTC().Format(time.DateOnly)
 }
 
 // adfMarked is a text node with its marks as markdown.

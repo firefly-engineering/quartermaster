@@ -680,7 +680,8 @@ func (s Sender) channel() channel.Resolver {
 // cwd is p's checkout or under it. A fresh dispatch's agent works in a checkout of its own, so it
 // is never picked. With none available, busy ones of the channel included, it spawns one. An
 // Unattended send takes only an agent named for the channel (ChannelOf), never one started by
-// hand.
+// hand. So does any send in a project tracked in Jira, whose tickets' text goes only to the accounts
+// of its perimeter (ADR 0034): nobody knows which account an agent started by hand is logged in to.
 //
 // A triage has an agent of its own (ADR 0027): a triage's agent (IsTriageAgent) takes no prompt
 // but its own record's, and an unattended send of a triage record (ownAgent) takes no other
@@ -708,11 +709,12 @@ func (s Sender) agent(ctx context.Context, p Prompt, rec *record.Record, res cha
 			}
 		}
 	} else {
+		namedOnly := s.Unattended || s.Config.Projects.Project(p.Repo).Jira != nil
 		for _, a := range agents {
 			if !usable(a) || !Matches(s.Config, p.Repo, a, res) || IsTriageAgent(s.Config, p.Repo, a) && a.Pane != own {
 				continue
 			}
-			if _, _, named := ChannelOf(s.Config, p.Repo, a); s.Unattended && !named {
+			if _, _, named := ChannelOf(s.Config, p.Repo, a); namedOnly && !named {
 				continue
 			}
 			return a, false, nil

@@ -28,7 +28,8 @@ tracker, beside GitHub, Linear ([ADR 0013](0013-linear-is-a-second-tracker.md)) 
   matters, and a repository that is public, or cannot be read, is refused: when a ticket's work is dispatched,
   when an agent reads the ticket with the `ticket` tool, unless to triage it, and before a sandboxed run is
   pushed. Sending a ticket's record, or a batch with one, to another project's session, as its
-  prompt block may ask, is refused. The text never goes to a
+  prompt block may ask, is refused. A send in the project takes only an agent whose name gives its channel,
+  and so its account, never one started by hand. The text never goes to a
   decision model ([ADR 0030](0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md)), nor
   to another project's records, branches or pull requests.
 
@@ -78,15 +79,18 @@ worklog's `ticket` tool, for a ticket whose record was handed to an agent.
   other account edited. The worker and the reviewer are given the same one, first, and every other
   comment as trusted or untrusted. With none, the title and description say what is asked.
 - A status that the workflow does not allow from where the ticket is leaves a warning that names the ticket,
-  once. A failed call is tried again at the next `refresh`.
-- A record is `DONE` when its pull request merged, with a status named for it or not. With none for done the
-  ticket stays open, and bosun, which reads blockers from Jira, holds what it blocks until a person closes
-  it: `refresh` warns once. A ticket in a done
-  status category makes it `DONE`, or `DROPPED` when its resolution says that it was not done. A resolution has only
-  a name, so the known names are a list in the code, and one that is not on it reads as done.
+  once. A failed call, or a conflict with somebody's change, is tried again at the next `refresh`.
+- A record is `DONE` when its pull request merged and closes the ticket (`Fixes [ENG-412](<url>)`), with a
+  status named for it or not. A merged one that closes no such ticket, as a first part's, leaves both open.
+  With no status named for done the ticket stays open, and bosun, which reads blockers from Jira, holds what
+  it blocks until a person closes it: `refresh` warns once. A ticket in a done status category makes it
+  `DONE`, or `DROPPED` when its resolution says that it was not done. A resolution has only a name, so the
+  known names are a list in the code, and one that is not on it reads as done.
 - A batch's merged pull requests finish the tickets that they close, and no other member's.
 - The ticket of a `DONE` record whose pull requests were closed unmerged, or do not close it, is left open
   with one warning, and those pull requests are not read again.
+- A warning of a timed `refresh` is easily missed, so a ticket left open under a `DONE` record, for any of
+  these reasons, is noted in the record's summary too.
 - A repository made public after a dispatch is noticed before a sandboxed run is pushed: the publisher
   refuses it, at the gate `project`, which nothing forces past. An agent that pushes its own work, in a
   session or unsandboxed, is not stopped: what it has by then it may publish. Nor is what was pushed

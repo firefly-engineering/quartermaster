@@ -3,6 +3,7 @@ package refresh
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,6 +23,8 @@ func jiraProjects() config.Projects {
 func jiraReconciler(t *testing.T, srv *trackertest.JiraServer, gh tracker.Tracker) Reconciler {
 	return Reconciler{Tracker: tracker.Router{GitHub: gh, Jira: srv.Tracker()}, Projects: jiraProjects(), Rex: rextest.New(t).Client()}
 }
+
+const fixesENG1 = "Fixes [ENG-1](https://acme.atlassian.net/browse/ENG-1)"
 
 const jiraRecord = "kind: issue\nref: jira:acme/ENG-1\nrepo: o/r\n"
 
@@ -113,6 +116,13 @@ func TestJiraTicketFollowsItsWork(t *testing.T) {
 	}
 	set("IN_REVIEW", pr.URL)
 	pr.State = tracker.Merged
+	pr.Body = "Part of ENG-1."
+	gh.Add(pr)
+	v.run(rec)
+	if r := v.get("e"); r.State != note.InReview || srv.Ticket("ENG-1").Status != "In Review" {
+		t.Errorf("a first part merged: record %s, ticket %q", r.State, srv.Ticket("ENG-1").Status)
+	}
+	pr.Body = fixesENG1
 	gh.Add(pr)
 	v.run(rec)
 	if r := v.get("e"); r.State != note.Done || srv.Ticket("ENG-1").Status != "Done" || r.TicketPoint != record.PointDone {
@@ -143,6 +153,31 @@ func TestJiraStatusNotAllowedOrNotNamed(t *testing.T) {
 	srv.Add(trackertest.JiraTicket{Key: "ENG-2"})
 	if plan := v.gather(rec); len(plan.warnings) != 0 || len(srv.Log()) != 0 {
 		t.Errorf("warnings %q, log %q", plan.warnings, srv.Log())
+	}
+}
+
+// A refused move to done stays on the record, beside what its summary said and linked.
+func TestJiraRefusedDoneIsNoted(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("e", "state: IN_REVIEW\n"+jiraRecord+"pr: https://github.com/o/r/pull/5\n")
+	v.add("late", "state: DONE\nsummary: shipped\nlinks: [\"https://x.dev/a\"]\nkind: issue\nref: jira:acme/ENG-2\nrepo: o/r\npr: https://github.com/o/r/pull/6\n")
+	srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1", Moves: []string{"In Progress"}}, trackertest.JiraTicket{Key: "ENG-2", Moves: []string{"In Progress"}})
+	gh := trackertest.New(t)
+	for n, body := range map[int]string{5: fixesENG1, 6: "Fixes ENG-2"} {
+		gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: n}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/" + strconv.Itoa(n), Body: body})
+	}
+	rec := jiraReconciler(t, srv, gh)
+	v.run(rec)
+	v.run(rec) // which notes nothing again
+	const left = `; ticket left open: Jira allows no move from "To Do" to "Done"`
+	for id, want := range map[string]string{"e": "merged r#5" + left, "late": "shipped" + left} {
+		if r := v.get(id); r.State != note.Done || r.Summary != want {
+			t.Errorf("%s: %s, summary %q, want %q", id, r.State, r.Summary, want)
+		}
+	}
+	if l := v.get("late").Links; !slices.Equal(l, []string{"https://x.dev/a"}) {
+		t.Errorf("links %q", l)
 	}
 }
 
@@ -188,7 +223,7 @@ func TestJiraNoDoneStatus(t *testing.T) {
 			v.add("e", "state: "+state+"\n"+jiraRecord+"pr: https://github.com/o/r/pull/5\n")
 			srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1"})
 			gh := trackertest.New(t)
-			gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 5}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/5"})
+			gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 5}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/5", Body: fixesENG1})
 			rec := jiraReconciler(t, srv, gh)
 			rec.Projects.Repos = map[string]config.Project{"o/r": {Jira: &config.JiraProject{Project: "acme/ENG"}}}
 			plan := v.gather(rec)
@@ -200,6 +235,9 @@ func TestJiraNoDoneStatus(t *testing.T) {
 			}
 			if plan := v.gather(rec); len(plan.warnings) != 0 || v.get("e").State != note.Done || len(srv.Log()) != 0 {
 				t.Errorf("again: %q, record %s, log %q", plan.warnings, v.get("e").State, srv.Log())
+			}
+			if s := v.get("e").Summary; !strings.HasSuffix(s, "ticket left open: its project names no done status") {
+				t.Errorf("summary %q", s)
 			}
 		})
 	}
@@ -220,6 +258,7 @@ func TestJiraLateTicketIsAnsweredOnce(t *testing.T) {
 		"closed unmerged":                {"", tracker.Closed, "To Do", true, 1},
 		"closed unmerged, ticket closed": {"", tracker.Closed, "Done", true, 0},
 		"still open":                     {"", tracker.Open, "To Do", false, 0},
+		"merged, closes no ticket":       {"", tracker.Merged, "To Do", true, 1},
 		"a batch that closes no ticket":  {"state: DONE\n" + batch, tracker.Merged, "To Do", true, 1},
 		"an open batch may close it yet": {"state: IN_REVIEW\n" + batch, tracker.Merged, "To Do", false, 0},
 	} {
@@ -248,6 +287,9 @@ func TestJiraLateTicketIsAnsweredOnce(t *testing.T) {
 			}
 			if got := v.get("e").TicketPoint == record.PointDone; got != c.final {
 				t.Errorf("answered: %v", got)
+			}
+			if s := v.get("e").Summary; strings.Contains(s, "ticket left open") != (c.warns > 0) {
+				t.Errorf("summary %q", s)
 			}
 			before := len(gh.Reads())
 			if plan := v.gather(rec); len(plan.warnings) != 0 {
