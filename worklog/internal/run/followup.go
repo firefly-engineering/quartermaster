@@ -67,7 +67,7 @@ func (d Deps) fileFollowup(ctx context.Context, id, run string, fu record.Follow
 	}
 	filer := d.Filer
 	if filer == nil {
-		filer = tracker.NewGitHub(d.GH.tracker())
+		filer = tracker.NewGitHub(d.as(fu.Repo).GH.tracker())
 	}
 	label := tracker.LabelFromAgent
 	if d.Publish != nil {
@@ -187,7 +187,7 @@ func (d Deps) retryFollowups(ctx context.Context, rec *record.Record, ask Ask) (
 }
 
 // linkFollowups rewrites the "Follow-ups" section of the PR at pr.
-func (d Deps) linkFollowups(ctx context.Context, pr string, list []record.Followup) error {
+func (all Deps) linkFollowups(ctx context.Context, pr string, list []record.Followup) error {
 	ref, ok := tracker.RefFromURL(pr)
 	if !ok {
 		var err error
@@ -195,6 +195,7 @@ func (d Deps) linkFollowups(ctx context.Context, pr string, list []record.Follow
 			return err
 		}
 	}
+	d := all.as(ref.Repo)
 	if d.GH == nil {
 		return errors.New("gh is not available")
 	}

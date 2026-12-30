@@ -28,7 +28,7 @@ func (d Deps) mayRework(ctx context.Context, rec *record.Record) bool {
 
 // rework starts the second implementer of rec's run, whose first implementation is fork..top in
 // gitDir and whose report gave lessons. Both go to it as files, never in its prompt.
-func (d Deps) rework(ctx context.Context, rec *record.Record, repo string, stage config.ReworkStage,
+func (d under) rework(ctx context.Context, rec *record.Record, repo string, stage config.ReworkStage,
 	gitDir, fork, top, lessons string) (dispatch.Started, error) {
 	var none dispatch.Started
 	if d.Rework == nil {

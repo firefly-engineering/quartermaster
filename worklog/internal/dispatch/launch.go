@@ -190,6 +190,10 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		return none, fmt.Errorf("%s: not dispatched: machine %q: %w", l.id, at.name, ErrElsewhere)
 	case l.sandboxed && !boxed && !at.away:
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
+	case !boxed && !at.away && !d.Host.Identity.Default():
+		// Its agent would commit, push and open its PR itself, from a shell that has the default login.
+		return none, fmt.Errorf("%s: not dispatched: the work of %s is identity %s's, and an unsandboxed agent on %s would do it as your default GitHub login: "+
+			"have its runs sandboxed, or dispatch it in %s mode", l.id, l.repo, d.Host.Identity.Name, on, Session)
 	}
 	if place.Name == "" {
 		if err := fit(on.HarnessName); err != nil {
@@ -211,6 +215,9 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		}
 		if lacks := env.Preflight(ctx, on.HarnessName)[0].Failures; len(lacks) > 0 {
 			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
+		}
+		if why := PreflightIdentity(d.Host.Identity, d.Host.Env); why != "" && !l.review { // a reviewer is given no GitHub token
+			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, why)
 		}
 		// Before l.check, so before the cap (Dispatcher.admit): bosun takes a refusal at the cap to
 		// say that this one passed.

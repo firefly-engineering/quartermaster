@@ -61,8 +61,8 @@ func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
 }
 
 func sandboxedDeps(t *testing.T, git Runner) Deps {
-	d := Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
-		Settings: Settings{Published: boxedBy(map[string]config.Harness{
+	d := Deps{Rex: rextest.New(t).Client(), Projects: config.Projects{Root: "/src"},
+		Settings: Settings{Programs: programs(Programs{Git: git}), Published: boxedBy(map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
 		})}}
@@ -307,7 +307,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(c.fixed), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			rec.Git = bookmarks(t, "feat")
+			setGit(&rec, bookmarks(t, "feat"))
 			rec.Environment = playpens(rec, t.TempDir())
 			if got := v.reports(rec, "w"); got["w"] == "" {
 				t.Errorf("Reports = %v, want w", got)
@@ -468,7 +468,7 @@ func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
 		t.Fatalf("record after refusal = %+v", r)
 	}
 	// Once the bookmark exists, the report applies as usual.
-	rec.Git = bookmarks(t, "feat")
+	setGit(&rec, bookmarks(t, "feat"))
 	rec.Environment = playpens(rec, t.TempDir())
 	applied, skipped = v.run(rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
@@ -537,7 +537,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 	gone := rec
 	gone.Rex = rextest.New(t).Client()
 	unread := rec
-	unread.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	setGit(&unread, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") })
 	unread.Environment = playpens(unread, t.TempDir())
 	for name, d := range map[string]Deps{"idle": rec, "gone": gone, "unchecked": unread} {
 		if applied, _ := v.run(d); len(applied) != 0 || v.all() != before {
@@ -553,7 +553,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rec.Git = bookmarks(t, "feat")
+	setGit(&rec, bookmarks(t, "feat"))
 	rec.Environment = playpens(rec, t.TempDir())
 	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Publish != PublishAwaiting {
 		t.Errorf("passing: applied %+v", applied)
@@ -570,7 +570,7 @@ func TestOldRefusalKeepsItsSummary(t *testing.T) {
 	rec := sandboxedDeps(t, bookmarks(t))
 	// A report that cannot be checked gives no reason to keep: the real one would then differ.
 	down := rec
-	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	setGit(&down, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") })
 	down.Environment = playpens(down, t.TempDir())
 	unread := v.all()
 	if applied, _ := v.run(down); len(applied) != 0 || v.all() != unread {
@@ -623,7 +623,7 @@ func TestRefusalKeepsTheAppliedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	down := rec
-	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	setGit(&down, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") })
 	down.Environment = playpens(down, t.TempDir())
 	down.Rex = rextest.New(t).Client() // its worker is gone
 	v.run(down)
@@ -690,7 +690,7 @@ func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
 			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
 				t.Errorf("applied %+v", applied)
 			}
-			rec.Git = bookmarks(t, "feat")
+			setGit(&rec, bookmarks(t, "feat"))
 			rec.Environment = playpens(rec, t.TempDir())
 			applied, skipped := v.run(rec)
 			if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != PublishAwaiting {
@@ -730,7 +730,9 @@ func TestRefusedReportSummaryKeptWhenRexFails(t *testing.T) {
 // playpen is playpen's environment for d's projects and git, its state in state.
 func playpen(d Deps, state string) environment.Environment {
 	return sandbox.New(config.Config{Projects: d.Projects}, hosttools.Tools{
-		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return d.Git(ctx, args...) },
+		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) {
+			return d.as("o/r").Git(ctx, args...)
+		},
 	}, sandbox.Paths{Dir: state})
 }
 

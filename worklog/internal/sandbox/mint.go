@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,10 +26,10 @@ type token struct {
 
 // mint is the token that argv, the minter configured as key, gives for the route of host and prefix, by playpen's minter contract
 // (its spec, §7.2): the route as JSON on its standard input, the token and its expiry as JSON on its standard output. It runs
-// on this machine, with env. What a minter writes is a secret, so no error quotes any of it.
-func mint(ctx context.Context, key string, argv, env []string, host, prefix string) (token, error) {
+// on this machine, with env. name is the minter as an error names it, "" for argv's own. What a minter writes is a secret, so no error quotes any of it.
+func mint(ctx context.Context, key, name string, argv, env []string, host, prefix string) (token, error) {
 	fail := func(why string) (token, error) {
-		return token{}, fmt.Errorf("%s, %s: %s: run it by hand to see why", key, argv[0], why)
+		return token{}, fmt.Errorf("%s, %s: %s: run it by hand to see why", key, cmp.Or(name, argv[0]), why)
 	}
 	exe, err := resolve(argv[0], env)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // fakeRepos lists the repos of each owner it has, and fails for any other.
@@ -191,7 +192,7 @@ func TestProjects(t *testing.T) {
 			var out bytes.Buffer
 			var raised recorded
 			set, err := Projects(t.Context(), cfg, Sources{
-				Repos:       tt.repos,
+				Repos:       func(identityOf) tracker.RepoLister { return tt.repos },
 				HasCheckout: func(dir string) bool { return !strings.HasSuffix(dir, "nocheckout") },
 				Git:         tt.git,
 				Worklog:     func() (ProjectReader, error) { return &wl, nil },

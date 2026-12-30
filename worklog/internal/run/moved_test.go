@@ -30,7 +30,7 @@ func inConfig(t *testing.T, d *Deps, now string) {
 		p.Environment = now
 		cfg.Projects.Repos[repo] = p
 	}
-	git, state := d.Git, t.TempDir()
+	git, state := d.as("o/r").Git, t.TempDir()
 	d.Published = func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
 	d.Environment = sandbox.Environments(cfg, hosttools.Tools{
 		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return git(ctx, args...) },

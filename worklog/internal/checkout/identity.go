@@ -19,7 +19,11 @@ import (
 // (jjRepo false) queries jj's user config outside any repository, in outside, rather than git's config,
 // because the publisher publishes git projects through its own jj repository in the state directory and
 // signs and sets authorship with the developer's jj user identity (ADR 0025).
+// Under a GitHub identity (host.Identity, as hosttools.Tools.For gives it) they are that one's.
 func Identity(ctx context.Context, host hosttools.Tools, project, outside string, jjRepo bool) (name, email string, err error) {
+	if who := host.Identity; !who.Default() {
+		return who.UserName, who.Email, nil
+	}
 	get := func(key string) (string, error) {
 		dir, args := outside, []string{"config", "get", key}
 		if jjRepo {

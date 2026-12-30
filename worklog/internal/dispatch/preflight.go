@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -76,6 +77,17 @@ func needsOf(cfg config.Config, name string, kinds []string) []need {
 		}
 	}
 	return out
+}
+
+// PreflightIdentity is why the github_minter of who's own does not resolve with env, "" when it does, or who has none.
+func PreflightIdentity(who identity.Identity, env []string) string {
+	if len(who.GitHubMinter) == 0 {
+		return ""
+	}
+	if why := sandbox.Absent(who.GitHubMinter[0], env); why != "" {
+		return "identity " + who.Name + ": github_minter " + why
+	}
+	return ""
 }
 
 // PreflightMachine checks the configured machine called name, which is m, nil for this one, whose programs

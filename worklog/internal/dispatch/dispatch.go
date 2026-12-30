@@ -258,7 +258,17 @@ func (d Dispatcher) dispatch(ctx context.Context, date, mode, instruction string
 	if mode == Session {
 		return d.session(ctx, date, j, instruction, res)
 	}
+	if d, err = d.as(ctx, j.repo); err != nil {
+		return Result{}, fmt.Errorf("not dispatched: %w", err)
+	}
 	return d.fresh(ctx, date, j, instruction, res)
+}
+
+// as is d with the programs that the work of project repo runs with, under its GitHub identity. One that
+// has no login is refused: a sandboxed run's token would be another's.
+func (d Dispatcher) as(ctx context.Context, repo string) (Dispatcher, error) {
+	d.Host = d.Host.For(repo)
+	return d, d.Host.LoggedIn(ctx)
 }
 
 func (d Dispatcher) store() *record.Store { return &record.Store{Engine: d.Engine} }

@@ -2,9 +2,17 @@ package tools
 
 import (
 	"bytes"
+	"context"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 func TestProjectsRead(t *testing.T) {
@@ -133,5 +141,53 @@ func TestProjectsReadElsewhere(t *testing.T) {
 	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
 	if err != nil || len(out.Projects) != 2 || !out.Projects[0].Elsewhere || out.Projects[1].Elsewhere {
 		t.Errorf("%+v, %v", out.Projects, err)
+	}
+}
+
+// A project under an identity says which, with the gh directory bosun reads it with, and no more of it.
+func TestProjectsReadIdentity(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.Config.Harness = config.Defaults().Harness
+	d.Config.Identity = map[string]identity.Identity{"work": identitytest.LoggedIn(t, "work")}
+	d.Config.Projects.Wildcards = map[string]config.Project{"acme": {Identity: new("work")}}
+	d.Config.Projects.Repos = map[string]config.Project{"acme/app": {}, "acme/mine": {Identity: new("")}, "o/r": {}}
+	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
+	if err != nil || len(out.Projects) != 4 {
+		t.Fatalf("%+v, %v", out.Projects, err)
+	}
+	want := &ProjectIdentity{Name: "work", GHConfigDir: d.Config.Identity["work"].GHConfigDir}
+	for _, p := range out.Projects {
+		if p.Repo == "o/r" || p.Repo == "acme/mine" {
+			if p.Identity != nil {
+				t.Errorf("%s has %+v", p.Repo, p.Identity)
+			}
+		} else if p.Identity == nil || *p.Identity != *want {
+			t.Errorf("%s has %+v, want %+v", p.Repo, p.Identity, want)
+		}
+	}
+}
+
+// refresh's reads of two owners go through each one's own gh, and neither is served the other's.
+func TestRouterReadsAsTheProject(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.GHCache = ghcache.Open("", ghcache.DefaultMaxAge, nil)
+	var ran []string
+	as := func(name string) hosttools.Tools {
+		return hosttools.Tools{Identity: identity.Identity{Name: name, GHConfigDir: "/gh/" + name}, GH: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			ran = append(ran, name+" "+args[len(args)-1])
+			return []byte("HTTP/2.0 200 OK\r\nEtag: \"1\"\r\n\r\n{\"number\":1,\"title\":\"" + name + "\",\"state\":\"open\",\"html_url\":\"https://github.com/o/r/issues/1\"}"), nil
+		}}
+	}
+	d.Host.ForProject = func(repo string) hosttools.Tools { owner, _, _ := strings.Cut(repo, "/"); return as(owner) }
+	for _, repo := range []string{"a/r", "b/r"} {
+		is, err := d.router().Issue(t.Context(), tracker.Ref{Repo: repo, N: 1})
+		if owner, _, _ := strings.Cut(repo, "/"); err != nil || is.Title != owner {
+			t.Errorf("%s: %+v, %v", repo, is, err)
+		}
+	}
+	if want := []string{"a repos/a/r/issues/1", "b repos/b/r/issues/1"}; !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
 	}
 }

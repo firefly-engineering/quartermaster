@@ -28,7 +28,7 @@ func TestGitHubTriager(t *testing.T) {
 		t.Errorf("unexpected gh %q", args)
 		return nil, nil
 	})
-	if login, err := gh.Login(t.Context()); err != nil || login != "ann" {
+	if login, err := gh.Login(t.Context(), "o/r"); err != nil || login != "ann" {
 		t.Fatalf("login %q, %v", login, err)
 	}
 	issues, err := gh.TriageCandidates(t.Context(), "o/r")

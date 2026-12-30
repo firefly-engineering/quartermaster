@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -840,6 +841,9 @@ type ProjectInfo struct {
 	Environment string
 	// Elsewhere is whether its runs may go to another machine than the worklog's (ADR 0033).
 	Elsewhere bool
+	// Identity is the GitHub identity its work is done under, its name and gh_config_dir alone; the zero
+	// one is the default.
+	Identity identity.Identity
 }
 
 // ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
@@ -890,6 +894,10 @@ func (p ProjectConfigs) EnvironmentFor(repo string) string { return p.infoFor(re
 // ElsewhereFor returns whether repo's runs may go to another machine, from the entry EnvironmentFor reads.
 func (p ProjectConfigs) ElsewhereFor(repo string) bool { return p.infoFor(repo).Elsewhere }
 
+// IdentityFor returns the identity repo's work is done under, from the entry EnvironmentFor reads. For
+// `<owner>/*` it is that of the owner's table.
+func (p ProjectConfigs) IdentityFor(repo string) identity.Identity { return p.infoFor(repo).Identity }
+
 func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 	if r, ok := lookupFold(p.Repos, repo); ok {
 		return r
@@ -927,6 +935,10 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 			Accounts    []string `json:"accounts"`
 			Environment string   `json:"environment"`
 			Elsewhere   bool     `json:"elsewhere"`
+			Identity    *struct {
+				Name        string `json:"name"`
+				GHConfigDir string `json:"gh_config_dir"`
+			} `json:"identity"`
 		} `json:"projects"`
 		FollowupLabel    string `json:"followup_label"`
 		NeedsLabelPrefix string `json:"needs_label_prefix"`
@@ -944,6 +956,9 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	}
 	for _, p := range v.Projects {
 		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}
+		if i := p.Identity; i != nil {
+			info.Identity = identity.Identity{Name: i.Name, GHConfigDir: i.GHConfigDir}
+		}
 		if owner, star, ok := strings.Cut(p.Repo, "/"); ok && star == "*" {
 			pcs.Wildcards[owner] = info
 		} else {

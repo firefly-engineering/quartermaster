@@ -112,3 +112,26 @@ kind = "vm"
 		}
 	}
 }
+
+// The github_minter of an identity's own is looked for once a project names the identity, and is no harness's failure.
+func TestPreflightIdentity(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.environ = []string{"PATH=" + t.TempDir()}
+	cfg := filepath.Join(h.cwd, "worklog.toml")
+	check := func(projects string) (int, string) {
+		t.Helper()
+		table := "gh_config_dir = \"/gh\"\nname = \"O\"\nemail = \"o@w.example\"\nsigning_key = \"k\"\ngithub_minter = [\"mint-tpyo\"]\n"
+		if err := os.WriteFile(cfg, []byte("[identity.work]\n"+table+"[identity.unused]\n"+table+projects), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		return run([]string{"preflight", "--config", cfg}, &out, &errb, h), out.String() + errb.String()
+	}
+	if code, out := check("[projects.\"acme/*\"]\nidentity = \"work\"\n"); code != 1 || !strings.HasPrefix(out, "identity work: github_minter mint-tpyo not found on PATH") || strings.Count(out, "\n") != 1 {
+		t.Errorf("code %d, %q", code, out)
+	}
+	if code, out := check(""); code != 0 || out != "" {
+		t.Errorf("no project names it: code %d, %q", code, out)
+	}
+}

@@ -134,7 +134,8 @@ func alreadyDone(why string, did []string) string {
 // releases once the record is written: the next caller reads that. A record with no run is left
 // alone. members are a batch's, whose refs its PRs may close too. An error is a lock or a vault
 // that failed; anything about the run itself is in the Result.
-func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask) (Result, error) {
+func (all Deps) Settle(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask) (Result, error) {
+	d := all.asRun(rec.WS)
 	var res Result
 	if ask.Probe {
 		// What is asleep is not woken only to look: a refresh does that.
@@ -331,7 +332,7 @@ func (d Deps) asked(rec *record.Record, ask Ask) bool {
 // judge looks at the run of rec, as read under the run lock, and returns what it proves of the
 // record, nil for nothing to write. It does what that takes: filing, dispatching, publishing. Of
 // res it sets whether the record is settled, why not, and what to report besides.
-func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask, res *Result) *outcome {
+func (d under) judge(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask, res *Result) *outcome {
 	if !d.asked(rec, ask) {
 		return nil
 	}

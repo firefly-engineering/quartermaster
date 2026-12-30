@@ -105,13 +105,13 @@ func TestJJFetchRunUsesPublisherDir(t *testing.T) {
 		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 		e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
 		var handed string
-		realGit := e.rec.Git
-		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+		realGit := e.rec.as("o/r").Git
+		setGit(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 			if len(args) >= 4 && args[0] == "init" && args[2] == "--bare" {
 				handed = args[3]
 			}
 			return realGit(ctx, args...)
-		}
+		})
 		return e, &handed
 	}
 

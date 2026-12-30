@@ -38,7 +38,7 @@ func (g *GitHub) ReopenedAt(ctx context.Context, ref Ref) (time.Time, error) {
 		return time.Time{}, err
 	}
 	owner, name, _ := strings.Cut(ref.Repo, "/")
-	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+reopenedQuery, "-f", "owner="+owner, "-f", "name="+name,
+	out, err := g.gh(ctx, ref.Repo, "api", "graphql", "-f", "query="+reopenedQuery, "-f", "owner="+owner, "-f", "name="+name,
 		"-F", "number="+strconv.Itoa(ref.N))
 	if err != nil {
 		return time.Time{}, err

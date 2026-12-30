@@ -59,9 +59,9 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 		e.do(e.git, "", "clone", bare, e.project)
 	}
 	e.d = Deps{
-		JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env)),
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: e.project}}},
-		Settings: Settings{Store: newVault(t).store, PublisherDir: filepath.Join(t.TempDir(), "publisher")},
+		Settings: Settings{Store: newVault(t).store, PublisherDir: filepath.Join(t.TempDir(), "publisher"),
+			Programs: programs(Programs{JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env))})},
 	}
 	e.state = t.TempDir()
 	e.d.Environment = playpens(e.d, e.state)
@@ -228,13 +228,13 @@ func TestRemoveCloneFetchFailsJJ(t *testing.T) {
 	e.write(filepath.Join(ws, "a.txt"), "a\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "work")
 	fail := true
-	real := e.d.JJ
-	e.d.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
+	real := e.d.as("o/r").JJ
+	setJJ(&e.d, func(ctx context.Context, args ...string) ([]byte, error) {
 		if fail && slices.Contains(args, "fetch") {
 			return nil, errors.New("network down")
 		}
 		return real(ctx, args...)
-	}
+	})
 	reason := e.remove(ws)
 	if !strings.Contains(reason, "network down") || !strings.Contains(reason, "retried next refresh") {
 		t.Errorf("reason %q", reason)
@@ -299,7 +299,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws1, "commit", "-m", "one")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "feat-1", "-r", "@-")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "qm/old/main", "-r", "main@origin")
-		if err := e.d.jjFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
+		if err := e.d.as("o/r").jjFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -309,7 +309,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws2, "commit", "-m", "two")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "feat-2", "-r", "@-")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "qm/issue-1/feat-1", "-r", "main@origin")
-		if err := e.d.jjFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
+		if err := e.d.as("o/r").jjFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -335,11 +335,11 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.git, ws1, "commit", "-m", "one")
 		e.do(e.git, ws1, "branch", "qm/old/main", "HEAD")
 
-		pub, err := e.d.publisherRepo(t.Context(), "o/r", e.project)
+		pub, err := e.d.as("o/r").publisherRepo(t.Context(), "o/r", e.project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.d.fetchRun(t.Context(), e.project, pub, environment.Placed{Checkout: dispatch.CheckoutAt(ws1)}); err != nil {
+		if err := e.d.as("o/r").fetchRun(t.Context(), e.project, pub, environment.Placed{Checkout: dispatch.CheckoutAt(ws1)}); err != nil {
 			t.Fatal(err)
 		}
 		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
@@ -522,14 +522,14 @@ func TestCheckoutsWaitOnRunLock(t *testing.T) {
 	branches, wrote := "refs/heads/qm/old/feat\n", 0
 	v := newVault(t)
 	v.add("over", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: /ws/o/r/issue-1\n")
-	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)},
-		Git: func(_ context.Context, args ...string) ([]byte, error) {
-			if slices.Contains(args, "for-each-ref") {
-				return []byte(branches), nil
-			}
-			wrote++
-			return nil, nil
-		}}
+	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)}}
+	setGit(&d, func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "for-each-ref") {
+			return []byte(branches), nil
+		}
+		wrote++
+		return nil, nil
+	})
 	unlock, err := v.store.Engine.LockRun(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -579,8 +579,8 @@ func TestRemoveCheckoutOfAChangedRecord(t *testing.T) {
 			v := newVault(t)
 			v.add("r-1", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: "+own+"\nspare_ws: "+spare+"\n")
 			ran := 0
-			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)},
-				Git: func(context.Context, ...string) ([]byte, error) { ran++; return nil, nil }}
+			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)}}
+			setGit(&d, func(context.Context, ...string) ([]byte, error) { ran++; return nil, nil })
 			judged := v.get("r-1")
 			if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {
 				tc.edit(r)

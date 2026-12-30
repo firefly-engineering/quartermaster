@@ -153,18 +153,18 @@ func TestRespondSecondReviewWithNoResponse(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
 	e.reviewing()
-	gh := e.rec.GH
-	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+	gh := e.rec.as("o/r").GH
+	setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "/pulls") }) {
 			return nil, errors.New("GitHub is down")
 		}
 		return gh(ctx, args...)
-	}
+	})
 	e.reviewed()
 	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.ReviewRound != 1 {
 		t.Fatalf("record %+v", r)
 	}
-	e.rec.GH = gh
+	setGH(&e.rec, gh)
 	e.again()
 	if rv := e.reviews[1]; rv.Answered != nil || strings.Contains(rv.Prompt, "last review") {
 		t.Errorf("the review is final:\n%s", rv.Prompt)

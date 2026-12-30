@@ -42,6 +42,10 @@ type ReworkRun struct {
 // and a try that fails leaves none. It writes no record.
 func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	var none Started
+	d, err := d.as(ctx, r.Repo)
+	if err != nil {
+		return none, err
+	}
 	rec := r.Record
 	first := rec.WS
 	on := machineOf(d.Config, rec.Machine)

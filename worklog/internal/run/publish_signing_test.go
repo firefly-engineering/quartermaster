@@ -229,7 +229,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 
 	// A publish that fails for another cause in between, written by `worklog publish`, leaves it too.
 	broken := e.rec
-	broken.GH = nil
+	setGH(&broken, nil)
 	if applied, err := e.v.publish(broken, false); err == nil || len(applied) != 1 || applied[0].Publish != PublishAwaiting {
 		t.Fatalf("failed publish: applied %+v, %v", applied, err)
 	}
@@ -287,9 +287,9 @@ func TestPublishNeverDropsSigning(t *testing.T) {
 			}
 			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 
-			origJJ := e.rec.JJ
+			origJJ := e.rec.as("o/r").JJ
 			calls := 0
-			e.rec.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
+			setJJ(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 				calls++
 				for _, a := range args {
 					if strings.Contains(a, "signing.behavior") {
@@ -297,7 +297,7 @@ func TestPublishNeverDropsSigning(t *testing.T) {
 					}
 				}
 				return origJJ(ctx, args...)
-			}
+			})
 
 			applied, skipped := e.v.run(e.rec)
 			if len(applied) != 1 || applied[0].To != "IN_REVIEW" || len(skipped) != 0 {

@@ -40,6 +40,7 @@ type credential struct {
 	route route
 	key   string // the minter's, in the account's table
 	argv  []string
+	name  string // argv's program as an error names it, "" for its own
 }
 
 // file is the name of c's token file, and of its minter in a policy that has one. Each route has its own: a
@@ -53,15 +54,15 @@ func (r Run) credentials() []credential {
 	var out []credential
 	if r.agy() {
 		for _, to := range agyRoutes {
-			out = append(out, credential{to, "model_minter", r.Account.ModelMinter})
+			out = append(out, credential{route: to, key: "model_minter", argv: r.Account.ModelMinter})
 		}
 	} else {
-		out = append(out, credential{route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter,
-			Delivery: delivery{Env: environment.ModelToken}}, "model_minter", r.Account.ModelMinter})
+		out = append(out, credential{route: route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter,
+			Delivery: delivery{Env: environment.ModelToken}}, key: "model_minter", argv: r.Account.ModelMinter})
 	}
 	if r.Review == "" {
-		out = append(out, credential{route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter,
-			Delivery: delivery{Env: environment.GitHubToken}}, "github_minter", r.Account.GitHubMinter})
+		out = append(out, credential{route: route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter,
+			Delivery: delivery{Env: environment.GitHubToken}}, key: githubMinterKey, argv: r.Account.GitHubMinter, name: r.GitHubMinter})
 	}
 	return out
 }
@@ -138,7 +139,7 @@ func (b boundary) lock(ctx context.Context, c environment.Checkout) (release fun
 
 // mint is a token for cr, minted here.
 func (b boundary) mint(ctx context.Context, cr credential) (token, error) {
-	return mint(ctx, cr.key, cr.argv, b.p.Host.Env, cr.route.Host, cr.route.PathPrefix)
+	return mint(ctx, cr.key, cr.name, cr.argv, b.p.Host.Env, cr.route.Host, cr.route.PathPrefix)
 }
 
 // putToken writes minted at file on b's machine, in the place of the token there at once. The directory is there: one
@@ -204,6 +205,9 @@ func (b boundary) handOver(ctx context.Context, c environment.Checkout, r Run) (
 	return undo, b.keep(c, kept)
 }
 
+// githubMinterKey is the key of the credential that a GitHub identity has a part in.
+const githubMinterKey = "github_minter"
+
 var _ environment.TokenRenewer = boundary{}
 
 // RenewTokens implements environment.TokenRenewer: each token of the run in c that has less than half its life left is
@@ -238,6 +242,12 @@ func (b boundary) RenewTokens(ctx context.Context, c environment.Checkout, harne
 	for _, cr := range r.credentials() {
 		if e, ok := kept[cr.file()]; ok && !e.due(time.Now()) {
 			continue
+		}
+		if cr.key == githubMinterKey {
+			if err := b.p.Host.For(c.Repo).LoggedIn(ctx); err != nil {
+				errs = append(errs, err) // it says why, as the minter's failure would not; the model's token is no part of it
+				continue
+			}
 		}
 		t, err := b.mint(ctx, cr)
 		if err != nil {

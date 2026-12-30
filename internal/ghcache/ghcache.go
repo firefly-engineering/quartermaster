@@ -41,7 +41,7 @@ type entry struct {
 	At   time.Time `json:"at"` // when the entry was last stored or served
 }
 
-// Cache is the (ETag, body) of each GET read, by endpoint, kept in memory and in one file.
+// Cache is the (ETag, body) of each GET read, by identity and endpoint, kept in memory and in one file.
 // It is safe for concurrent use.
 type Cache struct {
 	mu      sync.Mutex
@@ -90,9 +90,15 @@ func (c *Cache) Len() int {
 // graphql). It runs with `-i` and, once an ETag is kept for it, with If-None-Match; a 304 gives
 // the kept body, a 200 keeps the new ETag and body. Any other call goes to run untouched.
 //
+// Entries are kept for the developer's default identity; WrapAs is for another.
+//
 // shortcut: a paginated read is kept only when it fits one page, and a 304 of its first page
 // stands for it; a list that grows past one page is not cached again.
-func (c *Cache) Wrap(run Runner) Runner {
+func (c *Cache) Wrap(run Runner) Runner { return c.WrapAs("", run) }
+
+// WrapAs is Wrap for a run whose login is another than the default one: identity tells it apart, as by its
+// gh configuration directory. What was read as one identity is never served to another, which may not see it.
+func (c *Cache) WrapAs(identity string, run Runner) Runner {
 	if c == nil {
 		return run
 	}
@@ -104,6 +110,9 @@ func (c *Cache) Wrap(run Runner) Runner {
 		key := endpoint
 		if paginate {
 			key = "--paginate " + endpoint
+		}
+		if identity != "" {
+			key = "as " + identity + " " + key
 		}
 		kept, have := c.lookup(key)
 		conditional := []string{"api", "-i"}

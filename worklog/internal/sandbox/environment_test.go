@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -164,5 +166,44 @@ func TestEnvironmentWithoutState(t *testing.T) {
 	}
 	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Review: true}); err == nil || !strings.Contains(err.Error(), "no state directory for the sandbox's policy") {
 		t.Errorf("err %v", err)
+	}
+}
+
+// A run of a project with an identity bears its name and email, and its GitHub token is minted under it, for as
+// long as it is logged in; the model's is minted as ever, and so is all of another project's.
+func TestRunUnderAnIdentity(t *testing.T) {
+	t.Parallel()
+	who := identitytest.LoggedIn(t, "work")
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := exectest.WriteScript(gh, "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	b := boundary{cfg: config.Config{
+		Harness: map[string]config.Harness{"claude": {Kind: "claude"}},
+		Account: map[string]config.Account{"claude": {ModelMinter: []string{"model"}, GitHubMinter: []string{"mint"}}},
+	}}
+	b.p.Host.ForProject = func(repo string) hosttools.Tools {
+		if repo == "acme/app" {
+			return hosttools.Programs{GH: gh}.Under(who, nil, repo)
+		}
+		return hosttools.Tools{}
+	}
+	on := func(repo string) Run {
+		return b.run(environment.Run{Checkout: environment.Checkout{Repo: repo, Name: "issue-1"}, Harness: "claude"})
+	}
+	r := on("acme/app")
+	if want := who.Minter([]string{"mint"}, gh); !slices.Equal(r.Account.GitHubMinter, want) || !slices.Equal(r.Account.ModelMinter, []string{"model"}) {
+		t.Errorf("minters %q and %q, want %q and the model's as it is", r.Account.GitHubMinter, r.Account.ModelMinter, want)
+	}
+	// Its failure names the program and the identity, not the env that wraps it.
+	r.Account.GitHubMinter = []string{"/bin/sh", "-c", "exit 1"}
+	if _, err := b.mint(t.Context(), r.credentials()[1]); err == nil || !strings.HasPrefix(err.Error(), "github_minter, mint as identity work: it exited with status 1") {
+		t.Errorf("a minter that fails: %v", err)
+	}
+	if name, email, err := b.p.identity(t.Context(), r, "", true); err != nil || name != who.UserName || email != who.Email {
+		t.Errorf("the commits bear %q %q, %v", name, email, err)
+	}
+	if r := on("o/r"); !slices.Equal(r.Account.GitHubMinter, []string{"mint"}) {
+		t.Errorf("o/r: %+v", r)
 	}
 }

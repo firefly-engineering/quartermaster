@@ -16,7 +16,7 @@ import (
 // deps is what the run package gets of the reconciler: what only a run needs (Run) and what both
 // use, with each rex's agents read once per refresh.
 func (g *gatherer) deps() run.Deps {
-	return run.Deps{Settings: g.Run, Tracker: g.Tracker, Rex: g.Rex, Machines: g.Machines, Servers: g.servers, JJ: g.JJ, Git: g.Git, GH: g.GH,
+	return run.Deps{Settings: g.Run, Tracker: g.Tracker, Rex: g.Rex, Machines: g.Machines, Servers: g.servers,
 		Projects: g.Projects, Environment: g.Environment}
 }
 

@@ -58,9 +58,9 @@ func decodeArrays[T any](out []byte) ([]T, error) {
 	}
 }
 
-// Login reads `gh api user`.
-func (g *GitHub) Login(ctx context.Context) (string, error) {
-	out, err := g.gh(ctx, "api", "user")
+// Login reads `gh api user`, as project's identity.
+func (g *GitHub) Login(ctx context.Context, project string) (string, error) {
+	out, err := g.gh(ctx, project, "api", "user")
 	if err != nil {
 		return "", err
 	}
@@ -82,7 +82,7 @@ func (g *GitHub) TriageCandidates(ctx context.Context, project string) ([]Issue,
 	if err != nil || !enabled {
 		return nil, err
 	}
-	out, err := g.gh(ctx, "api", "--paginate", "repos/"+project+"/issues?state=open&sort=created&direction=asc&per_page=100")
+	out, err := g.gh(ctx, project, "api", "--paginate", "repos/"+project+"/issues?state=open&sort=created&direction=asc&per_page=100")
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (g *GitHub) Comments(ctx context.Context, ref Ref) ([]Comment, error) {
 	if err := github(ref); err != nil {
 		return nil, err
 	}
-	out, err := g.gh(ctx, "api", "--paginate", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N)+"/comments?per_page=100")
+	out, err := g.gh(ctx, ref.Repo, "api", "--paginate", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N)+"/comments?per_page=100")
 	if err != nil {
 		return nil, err
 	}

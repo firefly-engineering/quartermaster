@@ -225,6 +225,10 @@ func (v *vault) gather(rec Reconciler) Plan {
 	if rec.Run.Store == nil {
 		rec.Run.Store, rec.Run.Date = v.store, date // where the runs are written, as the tool sets it
 	}
+	if rec.Run.Programs == nil {
+		all := run.Programs{JJ: rec.JJ, Git: rec.Git, GH: rec.GH}
+		rec.Run.Programs = func(string) run.Programs { return all }
+	}
 	if rec.Environment == nil {
 		// Playpen's: these tests' checkouts and reports are on disk.
 		git := rec.Git

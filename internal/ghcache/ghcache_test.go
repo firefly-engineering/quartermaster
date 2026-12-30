@@ -177,3 +177,35 @@ func TestErrorsPass(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+// TestIdentitiesShareNothing: what one identity read is neither served to another nor revalidated for it, in one
+// process or across two, and the default one's entries keep their keys.
+func TestIdentitiesShareNothing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const endpoint = "repos/o/r/issues/1"
+	identities := map[string]string{"": `"default"`, "/gh/work": `"work"`, "/gh/other": `"other"`}
+	fakes := map[string]*ghcachetest.GH{}
+	for identity, title := range identities {
+		fakes[identity] = ghcachetest.New()
+		fakes[identity].Set(endpoint, etag, title) // the same ETag for each
+	}
+	for round := range 2 {
+		c := ghcache.Open(dir, ghcache.DefaultMaxAge, nil)
+		for identity, title := range identities {
+			out, err := c.WrapAs(identity, fakes[identity].Run)(t.Context(), "api", endpoint)
+			if err != nil || strings.TrimSpace(string(out)) != title {
+				t.Errorf("round %d: identity %q read %q, %v, want %q", round, identity, out, err, title)
+			}
+			if full, _ := fakes[identity].Answers(); full != 1 {
+				t.Errorf("round %d: identity %q was answered in full %d times, want once", round, identity, full)
+			}
+		}
+	}
+	if _, err := ghcache.Open(dir, ghcache.DefaultMaxAge, nil).Wrap(fakes[""].Run)(t.Context(), "api", endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if full, _ := fakes[""].Answers(); full != 1 {
+		t.Error("Wrap does not read what the default identity kept")
+	}
+}

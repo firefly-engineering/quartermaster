@@ -58,7 +58,7 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	var v vm.VM
 	if err == nil {
-		v, err = vm.New(cfg, name, vmPaths(h, hostTools(h)))
+		v, err = vm.New(cfg, name, vmPaths(h, hostTools(cfg, h)))
 	}
 	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
 		// A run claimed there before its project moved still starts its later agents there.

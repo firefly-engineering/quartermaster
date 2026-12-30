@@ -32,7 +32,8 @@ const (
 // the project changes. What they hold is hostile: git reads it as data, by the commits the refusal
 // was about and with no attributes of the run's, which could hide a file, and every control
 // character is replaced (publish.Printable).
-func (d Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []string, err error) {
+func (all Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []string, err error) {
+	d := all.asRun(rec.WS)
 	f := rec.Refusal
 	if f == nil || len(f.Paths) == 0 {
 		return nil, nil

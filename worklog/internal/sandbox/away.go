@@ -78,7 +78,7 @@ func (a away) Preflight(_ context.Context, harnesses ...string) []environment.Re
 			out[i].Failures = []string{err.Error()}
 			continue
 		}
-		for _, m := range a.minters(h) {
+		for _, m := range a.minters(h, "") {
 			if _, err := resolve(m.argv[0], a.host.Env); err != nil {
 				out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: %s %v", h, m.key, err))
 			}
@@ -91,14 +91,17 @@ func (a away) Preflight(_ context.Context, harnesses ...string) []environment.Re
 type tokenMinter struct {
 	key             string
 	argv            []string
+	name            string // as credential's
 	host, deliverAs string
 }
 
-func (a away) minters(harness string) []tokenMinter {
+// minters are those of a run of repo on harness; repo is "" for those of its account alone.
+func (a away) minters(harness, repo string) []tokenMinter {
 	account := a.cfg.Account[a.cfg.Harness[harness].AccountName()]
+	host := a.host.For(repo)
 	return []tokenMinter{
-		{"model_minter", account.ModelMinter, environment.ModelHost, environment.ModelToken},
-		{"github_minter", account.GitHubMinter, environment.GitHubHost, environment.GitHubToken},
+		{"model_minter", account.ModelMinter, "", environment.ModelHost, environment.ModelToken},
+		{"github_minter", host.Minter(account.GitHubMinter), host.Identity.MinterName(account.GitHubMinter), environment.GitHubHost, environment.GitHubToken},
 	}
 }
 
@@ -126,8 +129,8 @@ func (a away) Prepare(ctx context.Context, r environment.Run) (_ environment.Lau
 	}
 	var names []string
 	var tokens strings.Builder
-	for _, m := range a.minters(r.Harness) {
-		token, err := mint(ctx, m.key, m.argv, a.host.Env, m.host, environment.CredentialPath)
+	for _, m := range a.minters(r.Harness, r.Repo) {
+		token, err := mint(ctx, m.key, m.name, m.argv, a.host.Env, m.host, environment.CredentialPath)
 		if err != nil {
 			return none, fmt.Errorf("harness %s: %w", r.Harness, err)
 		}

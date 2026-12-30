@@ -630,7 +630,7 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 	if r.GitHub == nil {
 		return nil, errors.New("gh is not available")
 	}
-	if owner := r.cfg.FromWildcard[repo]; owner != "" {
+	if owner := r.cfg.FromWildcard[repo]; owner != "" && tracker.AsOwner(r.GitHub, repo, owner) {
 		if _, ok := r.GitHub.(tracker.OwnerReader); ok {
 			return r.ownerReady(ctx, owner, repo, filter)
 		}
@@ -639,7 +639,7 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 		return r.GitHub.Ready(ctx, repo, filter)
 	}
 	// The listing's key is the project. The signature is the filter, so a changed filter lists in full.
-	return r.Ready.List(repo, filterSig(filter), func(since time.Time) ([]tracker.Issue, error) {
+	return r.Ready.List(repo, r.filterSig(repo, filter), func(since time.Time) ([]tracker.Issue, error) {
 		f := filter
 		f.Since = since
 		return r.GitHub.Ready(ctx, repo, f)
@@ -675,8 +675,21 @@ func (l *ownerList) of(repo string) ([]tracker.Issue, error) {
 	return issues, nil
 }
 
-// filterSig names the filter of a listing in readystate: a listing kept under another is full.
-func filterSig(f tracker.Filter) string { return fmt.Sprintf("%q %q", f.Assignees, f.GitHub) }
+// filterSig names the filter of a listing of project, an owner/repo or `<owner>/*`, in readystate, and the
+// identity it is read as: a listing kept under another is full, since another login may see other issues.
+func (r *run) filterSig(project string, f tracker.Filter) string {
+	return fmt.Sprintf("%q %q", f.Assignees, f.GitHub) + readAs(r.GitHub, project)
+}
+
+// readAs is the part of a readystate signature that names the identity reader reads project as, "" for the default.
+func readAs(reader any, project string) string {
+	if i, ok := reader.(tracker.Identified); ok {
+		if who := i.Identity(project); who != "" {
+			return " as " + who
+		}
+	}
+	return ""
+}
 
 // ownerReady is the ready issues of repo, a project that came from owner's wildcard. The first
 // such repo asked for makes the pass's one search of the owner's issues (all projects of a
@@ -695,7 +708,7 @@ func (r *run) ownerReady(ctx context.Context, owner, repo string, filter tracker
 			all, err = list(time.Time{})
 		} else {
 			// One listing for the owner, under its wildcard's name, as a project's is under its own.
-			all, err = r.Ready.List(owner+"/*", filterSig(filter), list)
+			all, err = r.Ready.List(owner+"/*", r.filterSig(owner+"/*", filter), list)
 		}
 		l = byRepo(all, err)
 		r.owners[owner] = l

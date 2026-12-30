@@ -7,10 +7,12 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
@@ -27,11 +29,16 @@ type ProjectReader interface {
 
 // Sources is what [Projects] asks, besides the config. Each is asked only when a project needs it.
 type Sources struct {
-	Repos       tracker.RepoLister            // lists the repos of an <owner>/* table's owner
+	// Repos lists the repos of an <owner>/* table's owner, under the identity that as gives for the table.
+	Repos       func(as identityOf) tracker.RepoLister
 	HasCheckout func(dir string) bool         // whether a listed repo is checked out
 	Git         private.Git                   // git, for the private remotes
 	Worklog     func() (ProjectReader, error) // the worklog
 }
+
+// identityOf gives the GitHub identity the work of a project is done under: an owner/repo, or the
+// `<owner>/*` of what is asked of all of an owner's repos.
+type identityOf func(project string) identity.Identity
 
 // Set is the projects one tick works on.
 type Set struct {
@@ -45,12 +52,16 @@ type Set struct {
 	// Unlisted is the owners whose listing failed, whose repos Config lacks: the passes still run,
 	// and the tick fails with it.
 	Unlisted error
+	// Identity is the identity of any project, those that Config lacks included; nil when no pass
+	// needed the worklog's projects, and nothing asks GitHub for one.
+	Identity identityOf
 }
 
 // Projects is the projects a tick works on, made from cfg, which is left as it was, in this
 // order, each step reading what the one before made:
 //
-//  1. each <owner>/* table becomes one project per listed repo;
+//  1. each <owner>/* table becomes one project per listed repo, listed under the owner's identity in
+//     the worklog's config: with that unread, no owner is listed;
 //  2. a private tracker whose remote the checkout lacks is turned off, and one with origin's URL
 //     is refused;
 //  3. the projects the developer switched off in Projects.md are left out, of every pass, the
@@ -64,7 +75,8 @@ type Set struct {
 // stops the tick before any pass, joined with the listing failures met before it.
 func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer, ev events.Sink) (Set, error) {
 	cfg.Projects = maps.Clone(cfg.Projects) // verifyPrivate and resolve change it in place
-	cfg, unlisted := expand(ctx, cfg, src, out, ev)
+	declared := sync.OnceValues(func() (worklog.ProjectConfigs, error) { return readProjects(ctx, src) })
+	cfg, unlisted := expand(ctx, cfg, src, declared, out, ev)
 	if err := verifyPrivate(ctx, &cfg, src, out); err != nil {
 		return Set{}, errors.Join(unlisted, err)
 	}
@@ -82,18 +94,26 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 	}
 	off := maps.Clone(all.Projects)
 	maps.DeleteFunc(off, func(repo string, _ config.Project) bool { _, on := cfg.Projects[repo]; return on })
-	if err := resolve(ctx, &cfg, src); err != nil {
-		return stop(cfg, err)
+	set := Set{Config: cfg, Off: off, Unlisted: unlisted}
+	if !hasPass(cfg) {
+		return set, nil
 	}
-	profile, err := chosenProfile(ctx, cfg, src, out)
+	pcs, err := declared()
+	if err == nil {
+		err = resolve(&set.Config, pcs)
+	}
 	if err != nil {
 		return stop(cfg, err)
 	}
-	return Set{Config: cfg, Off: off, Profile: profile, Unlisted: unlisted}, nil
+	set.Identity = pcs.IdentityFor
+	if set.Profile, err = chosenProfile(ctx, set.Config, src, out); err != nil {
+		return stop(set.Config, err)
+	}
+	return set, nil
 }
 
 // hasPass reports whether a project of cfg has a dispatch or an auto_merge table: with none, no
-// pass runs, and the worklog is not asked about projects.
+// pass runs, and the worklog is asked about projects only to list those of an <owner>/* table.
 func hasPass(cfg config.Config) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil })
 }
@@ -102,11 +122,17 @@ func hasPass(cfg config.Config) bool {
 // (config.Config.Expand): the repos left out for want of a checkout are said on out, and an owner
 // whose listing fails is raised as the failure of its `<owner>/*` project and is in the error
 // returned beside the config, which has the other owners' repos.
-func expand(ctx context.Context, cfg config.Config, src Sources, out io.Writer, ev events.Sink) (config.Config, error) {
+func expand(ctx context.Context, cfg config.Config, src Sources, declared func() (worklog.ProjectConfigs, error), out io.Writer, ev events.Sink) (config.Config, error) {
 	if len(cfg.Wildcards) == 0 {
 		return cfg, nil
 	}
-	cfg, ex := cfg.Expand(ctx, src.Repos, src.HasCheckout)
+	var lister tracker.RepoLister
+	if pcs, err := declared(); err != nil {
+		lister = unlistable{fmt.Errorf("whose GitHub identity lists it: %w", err)} // never the default one for want of knowing
+	} else {
+		lister = src.Repos(pcs.IdentityFor)
+	}
+	cfg, ex := cfg.Expand(ctx, lister, src.HasCheckout)
 	var errs []error
 	for _, line := range ex.Skipped {
 		if _, err := fmt.Fprintf(out, "bosun: %s\n", line); err != nil {
@@ -119,6 +145,11 @@ func expand(ctx context.Context, cfg config.Config, src Sources, out io.Writer, 
 	}
 	return cfg, errors.Join(errs...)
 }
+
+// unlistable is a lister that fails for every owner.
+type unlistable struct{ err error }
+
+func (u unlistable) ListRepos(context.Context, string) ([]string, error) { return nil, u.err }
 
 // verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks
 // the remote's name and reads no repo, so the URLs, which `git remote get-url` reads in the
@@ -203,20 +234,18 @@ func chosenProfile(ctx context.Context, cfg config.Config, src Sources, out io.W
 	return p, err
 }
 
-// resolve sets each project's Linear source, accounts perimeter and environment in cfg from the worklog's
-// config (spec §3, ADR 0024), through `worklog note projects`.
-func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
-	if !hasPass(*cfg) {
-		return nil
-	}
+// readProjects is what the worklog's config declares of each project, through `worklog note projects`.
+func readProjects(ctx context.Context, src Sources) (worklog.ProjectConfigs, error) {
 	wl, err := src.Worklog()
 	if err != nil {
-		return err
+		return worklog.ProjectConfigs{}, err
 	}
-	pcs, err := wl.Projects(ctx)
-	if err != nil {
-		return err
-	}
+	return wl.Projects(ctx)
+}
+
+// resolve sets each project's Linear source, accounts perimeter and environment in cfg from pcs, the worklog's
+// config (spec §3, ADR 0024).
+func resolve(cfg *config.Config, pcs worklog.ProjectConfigs) error {
 	cfg.ResolveAccounts(pcs.AccountsFor)
 	cfg.ResolveEnvironments(pcs.EnvironmentFor, pcs.ElsewhereFor)
 	cfg.Triage.FollowupLabel = pcs.FollowupLabel

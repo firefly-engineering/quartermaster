@@ -28,7 +28,7 @@ func (g *GitHub) ListRepos(ctx context.Context, owner string) ([]string, error) 
 	if !ValidRepo(owner + "/x") {
 		return nil, fmt.Errorf("list repos: %q is not a GitHub owner", owner)
 	}
-	out, err := g.gh(ctx, "repo", "list", owner, "--no-archived", "--limit", strconv.Itoa(repoListLimit), "--json", "nameWithOwner")
+	out, err := g.gh(ctx, ofOwner(owner), "repo", "list", owner, "--no-archived", "--limit", strconv.Itoa(repoListLimit), "--json", "nameWithOwner")
 	if err != nil {
 		return nil, fmt.Errorf("list repos of %s: %w", owner, err)
 	}

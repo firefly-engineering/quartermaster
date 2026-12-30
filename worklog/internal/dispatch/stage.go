@@ -51,6 +51,10 @@ type Started struct {
 // refuses. Nobody chose it, so its tab is labelled as an unattended dispatch's. It writes no
 // record.
 func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
+	d, err := d.as(ctx, r.Repo)
+	if err != nil {
+		return Started{}, err
+	}
 	on := machineOf(d.Config, r.Machine)
 	at, err := d.spot(on)
 	if err != nil {

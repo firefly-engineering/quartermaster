@@ -249,7 +249,7 @@ run, bare on the main machine, pushes and opens its own PRs. _Avoid_: sandboxed 
 
 The deterministic step on the main **machine**, outside any **sandbox**, that decides whether a **published
 run**'s reported changes go out: it checks them against fixed gates, may format them with the project's trunk
-formatter, signs them with the developer's key, pushes them and opens the PRs. No model runs in
+formatter, signs them with the developer's key, or that of the project's **identity**, pushes them and opens the PRs. No model runs in
 it, and it never builds, tests or runs the worker's code. _Avoid_: publishing gate, release step.
 
 ## Harness
@@ -282,6 +282,13 @@ _Avoid_: lane.
 ## Account
 
 The login a **harness**'s agents draw on, such as one Claude subscription.
+
+## Identity
+
+The GitHub login a **project**'s work is done under, with the name, email and signing key of its commits. A
+project or its owner names one; with none, it is the developer's default. An **account** pays for the
+model, an identity signs the work.
+_Avoid_: account, profile, user.
 
 ## Perimeter
 

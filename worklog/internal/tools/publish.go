@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -25,9 +26,8 @@ func (d Deps) runs(date string) run.Deps {
 	agents := d.dispatcher()
 	return run.Deps{
 		Tracker: d.router(), Rex: d.Host.Rex, Machines: machine.Rexes(d.Machines),
-		JJ: run.Command("jj", d.Host.JJ), Git: run.Command("git", d.Host.Git), GH: ghRunner(d),
 		Projects: d.Config.Projects, Environment: d.Environment,
-		Settings: run.Settings{Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
+		Settings: run.Settings{Programs: func(repo string) run.Programs { return programs(d.Host.For(repo)) }, Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework, SendBack: agents.SendBackConflict,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
@@ -39,13 +39,15 @@ func (d Deps) published(r *record.Record) bool       { return dispatch.Published
 func (d Deps) away(r *record.Record, ws string) bool { return dispatch.Away(d.Config, r, ws) }
 func (d Deps) paneAway(r *record.Record) bool        { return dispatch.PaneAway(d.Config, r) }
 
-// ghRunner runs gh to publish, and reads refresh's rate-limit budget; nil when gh was not found,
-// so a refresh without gh warns of nothing here.
-func ghRunner(d Deps) run.Runner {
-	if d.Host.GH == nil {
-		return nil
+// programs runs h's programs, their errors naming the identity they run under. gh publishes, and
+// reads refresh's rate-limit budget; it is nil when it was not found, so a refresh without gh warns of
+// nothing here.
+func programs(h hosttools.Tools) run.Programs {
+	p := run.Programs{JJ: run.Command(h.Identity.Called("jj"), h.JJ), Git: run.Command(h.Identity.Called("git"), h.Git)}
+	if h.GH != nil {
+		p.GH = run.Command(h.Identity.Called("gh"), h.GH)
 	}
-	return run.Command("gh", d.Host.GH)
+	return p
 }
 
 // Publish is `worklog publish <id>` (spec §9.2): the publisher on one record whose sandboxed run

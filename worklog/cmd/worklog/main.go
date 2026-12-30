@@ -29,6 +29,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -146,7 +147,7 @@ func usage(stderr io.Writer) int {
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog dash [--config <file>] [--vault <repo>]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
-		"       worklog config check [--config <file>]\n"+
+		"       worklog config check [--config <file>] [--file-only]\n"+
 		"       worklog preflight [--config <file>]\n"+
 		"       worklog environment prepare [--config <file>] <name> [<owner/repo>]\n"+
 		"       worklog environment prepare [--config <file>] --machine <machine> <owner/repo>\n"+
@@ -459,7 +460,7 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
 // that each sandboxed harness can be launched (environment.Environment.Preflight), and that each configured
-// machine answers and has what it declares, prints one line per thing
+// machine answers and has what it declares, and that the github_minter of each identity in use is there, prints one line per thing
 // missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
 // state directory or checkout.
 func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
@@ -488,6 +489,12 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	for _, p := range tools.PreflightMachines(context.Background(), cfg, envs, ht, away) {
 		for _, line := range p.Failures {
 			_, _ = fmt.Fprintf(stdout, "machine %s: %s\n", p.Machine, line)
+			code = 1
+		}
+	}
+	for _, p := range tools.PreflightIdentities(cfg, ht.Env) {
+		for _, line := range p.Failures {
+			_, _ = fmt.Fprintln(stdout, line)
 			code = 1
 		}
 	}
@@ -846,15 +853,27 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 
 // hostTools are the host's programs, found on PATH. One not found is fine until a tool needs it: jj
 // for a jj vault or project, git for a git project, gh for refresh (which reports it missing, per
-// item), rex to refresh, send or dispatch.
-func hostTools(h host) hosttools.Tools {
-	return hosttools.Tools{Rex: rex.New(h.path("rex"), h.environ), Env: h.environ,
-		JJ: hosttools.Program(h.path("jj"), h.environ), Git: hosttools.Program(h.path("git"), h.environ), GH: hosttools.Program(h.path("gh"), h.environ)}
+// item), rex to refresh, send or dispatch. The work of a project of cfg with an identity runs them under it.
+func hostTools(cfg config.Config, h host) hosttools.Tools {
+	at := hosttools.Programs{JJ: h.path("jj"), Git: h.path("git"), GH: h.path("gh")}
+	under := func(who identity.Identity, repo string) hosttools.Tools {
+		t := at.Under(who, h.environ, repo)
+		t.Rex = rex.New(h.path("rex"), h.environ)
+		return t
+	}
+	ht := under(identity.Identity{}, "")
+	ht.ForProject = func(repo string) hosttools.Tools {
+		if who := cfg.IdentityOf(repo); !who.Default() {
+			return under(who, repo)
+		}
+		return ht
+	}
+	return ht
 }
 
 // deps are the tools' dependencies, from the configuration and the host.
 func deps(cfg config.Config, h host) tools.Deps {
-	ht := hostTools(h)
+	ht := hostTools(cfg, h)
 	away := machines(cfg, h, ht)
 	var wrote func(string)
 	if h.wake != nil {

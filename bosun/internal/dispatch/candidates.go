@@ -149,17 +149,20 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 	if !ok {
 		return failAll(errors.New("gh is not available"))
 	}
-	login, err := reader.Login(ctx)
-	if err != nil {
-		return failAll(fmt.Errorf("whose issues are the developer's: %w", err))
-	}
-	trusted := func(who string) bool {
-		same := func(l string) bool { return strings.EqualFold(l, who) }
-		return who != "" && (same(login) || slices.ContainsFunc(r.cfg.Triage.TrustedAuthors, same))
-	}
+	loginOf := logins(reader)
 
 	var us []triageCandidate
 	for _, repo := range opted {
+		login, err := loginOf(ctx, repo)
+		if err != nil {
+			r.fail(repo, fmt.Errorf("triage: %s: whose issues are the developer's: %w", repo, err))
+			r.unlisted[repo] = true
+			continue
+		}
+		trusted := func(who string) bool {
+			same := func(l string) bool { return strings.EqualFold(l, who) }
+			return who != "" && (same(login) || slices.ContainsFunc(r.cfg.Triage.TrustedAuthors, same))
+		}
 		if r.cfg.Projects[repo].Linear != nil {
 			r.sayOnce("triage "+repo, fmt.Sprintf("triage: %s: not triaged: its issues are Linear's", repo))
 			continue
@@ -193,12 +196,33 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 	return left, outside
 }
 
+// logins reads whom reader reads a project as, once for each identity.
+func logins(reader tracker.Triager) func(ctx context.Context, repo string) (string, error) {
+	type answer struct {
+		login string
+		err   error
+	}
+	known := map[string]answer{}
+	return func(ctx context.Context, repo string) (string, error) {
+		who := ""
+		if i, ok := reader.(tracker.Identified); ok {
+			who = i.Identity(repo)
+		}
+		a, ok := known[who]
+		if !ok {
+			a.login, a.err = reader.Login(ctx, repo)
+			known[who] = a
+		}
+		return a.login, a.err
+	}
+}
+
 // triageListing lists repo's triage candidates, oldest first. A project from an owner's wildcard is
-// answered from the pass's one search of the owner, where the tracker has one.
+// answered from the pass's one search of the owner, where the tracker has one that sees it.
 func (r *run) triageListing(ctx context.Context, reader tracker.Triager, repo string) ([]tracker.Issue, error) {
 	owner := r.cfg.FromWildcard[repo]
 	search, ok := reader.(tracker.OwnerTriager)
-	if owner == "" || !ok {
+	if owner == "" || !ok || !tracker.AsOwner(reader, repo, owner) {
 		return reader.TriageCandidates(ctx, repo)
 	}
 	l, ok := r.candidateOwners[owner]
@@ -211,7 +235,7 @@ func (r *run) triageListing(ctx context.Context, reader tracker.Triager, repo st
 		if r.Ready == nil {
 			all, err = list(time.Time{})
 		} else {
-			all, err = r.Ready.ListWhere("triage "+owner+"/*", "candidates", tracker.ListedForTriage, list)
+			all, err = r.Ready.ListWhere("triage "+owner+"/*", "candidates"+readAs(reader, owner+"/*"), tracker.ListedForTriage, list)
 		}
 		l = byRepo(all, err)
 		r.candidateOwners[owner] = l
