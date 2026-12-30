@@ -34,6 +34,9 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 	var kept []member
 	var on [][]tracker.Ref // each kept one's open blockers
 	for _, m := range ms {
+		if !m.running && r.skipBackedOff(repo, m.issue.Ref) {
+			continue
+		}
 		n := node{
 			key:     refKey(m.issue.Ref),
 			parent:  refKey(m.issue.Parent),
@@ -120,8 +123,12 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		b := worklog.NewBatch{Repo: repo, Title: fmt.Sprintf("Batch of %d: %s", len(ms), list), Tier: tier, Prompt: batchPrompt(repo, list, ms)}
 		for _, m := range ms {
 			id, err := r.ensureRecord(ctx, m)
-			if err != nil || id == "" {
-				return err // claimed meanwhile: the next pass groups what is left
+			if err != nil {
+				return err
+			}
+			if id == "" {
+				r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+				return nil // claimed meanwhile: the next pass groups what is left
 			}
 			b.Members = append(b.Members, id)
 		}
@@ -148,6 +155,9 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		}
 		r.changed()
 		r.reach(repo, freshStarts)
+		for _, m := range ms {
+			r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+		}
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", what, b.ID, repo))
 	}
 	return c, true

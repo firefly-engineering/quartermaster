@@ -182,3 +182,68 @@ func TestActive(t *testing.T) {
 		t.Errorf("a changed check: Changed = %v, %+v", s.Changed(), s.entries["k"])
 	}
 }
+
+func TestFailWithWaitUntilAndFailure(t *testing.T) {
+	t.Parallel()
+	var nilStore *Store
+	if _, ok := nilStore.WaitUntil("pick o/a o/a#1"); ok {
+		t.Fatal("a nil store must not wait")
+	}
+	if _, ok := nilStore.Failure("pick "); ok {
+		t.Fatal("a nil store must have no failure")
+	}
+	c := &clock{time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+	s := open(t, c)
+	s.FailWith("pick o/a o/a#2", "err2")
+	s.FailWith("pick o/a o/a#1", "err1")
+	s.Fail("pick o/c o/c#1")
+	s.Active = true // Active does not shorten a failure wait
+	wantNext := c.t.Add(10 * time.Minute)
+	if next, ok := s.WaitUntil("pick o/a o/a#1"); !ok || !next.Equal(wantNext) {
+		t.Fatalf("WaitUntil at 0m = (%v, %v), want (%v, true)", next, ok, wantNext)
+	}
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("Failure(o/a) = (%q, %v), want (err1, true)", msg, ok)
+	}
+	if _, ok := s.Failure("pick o/ab "); ok {
+		t.Fatal("Failure matched prefix o/ab")
+	}
+	if msg, ok := s.Failure("pick o/c "); !ok || msg != "" {
+		t.Fatalf("Failure(o/c) = (%q, %v), want (\"\", true)", msg, ok)
+	}
+
+	// Round-trip through disk preserves the recorded error.
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(s.path, 5*time.Minute, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.Now = c.now
+	if msg, ok := reloaded.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("after reload: Failure(o/a) = (%q, %v), want (err1, true)", msg, ok)
+	}
+
+	// At 5m still waiting; at 10m WaitUntil ends, but Failure stays true until Forget.
+	c.t = c.t.Add(5 * time.Minute)
+	if !s.Waiting("pick o/a o/a#1") {
+		t.Fatal("still waiting at 5m")
+	}
+	c.t = c.t.Add(5 * time.Minute)
+	if s.Waiting("pick o/a o/a#1") {
+		t.Fatal("expired at 10m")
+	}
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("expired entry must still report Failure: (%q, %v)", msg, ok)
+	}
+
+	s.Forget("pick o/a o/a#1")
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err2" {
+		t.Fatalf("after forgetting #1: Failure(o/a) = (%q, %v), want (err2, true)", msg, ok)
+	}
+	s.Forget("pick o/a o/a#2")
+	if _, ok := s.Failure("pick o/a "); ok {
+		t.Fatal("Failure still true after forgetting every key")
+	}
+}

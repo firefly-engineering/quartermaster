@@ -752,7 +752,17 @@ does not stop another with room. A batch is one agent, so it takes one slot of e
 marker. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
-most `max` issues a pass, not every ready one.
+most `max` issues a pass, not every ready one. A failed implement pick is then backed off
+([`backoff.json`](#backoff), key `pick <project> <ref>`, and for a batch each issue it would
+have started): twice the tick interval, doubling up to `[backoff] max`, active or not, until a
+dispatch of it succeeds or the project is fully listed and the issue is no longer ready or has
+been claimed. While backed off it is not tried, takes no slot, prints one line naming the issue
+and when it is next tried (`dispatch: o/web#12: backed off until <RFC3339>`), and is left out
+when [grouping](#related-issues) so independent siblings still group and start while dependents
+wait on it as an open blocker; the project's `error` event stays open with backoff wording across
+backed-off, capped or held ticks (even after the wait ends while the project is not retried), and
+the stale-skip clock keeps running. A wait — a full environment, an unprepared template, busy
+machines or a record claimed meanwhile — is not a failure and is not backed off.
 
 For each project the pick step finds at a cap, the pass prints one line naming the project,
 which cap, the count against it and the records holding the slots:
@@ -1025,8 +1035,9 @@ unknown one is also said once, on the pick's output, as `dispatch: o/web#12: lab
 names no tier: no tier set`. A tier an item already has is never changed: bosun sets it only when it
 creates the item, so the developer's edit wins.
 
-A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, and the
-pass goes on to the next pick. The next pass retries the item.
+A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, backs
+the issue off ([backoff](#backoff)), and the pass goes on to the next pick. The item is retried
+once its backoff is over.
 
 ### A batch
 
@@ -1045,9 +1056,11 @@ The batch's tier is its members' when they share one, else `complex-implementati
 its record's own, else the one its label or project gives. The rituals and the quota
 hold a batch by its own tier, not by its members'.
 
-A dispatch that fails leaves the batch and its members `TODO`, and the next pass groups them again:
-it rewrites the batch, or drops it (`DROPPED`) when its issues now go otherwise. A member claimed
-since the read is a skip, never an error.
+A dispatch that fails leaves the batch and its members `TODO` and backs off each member
+([backoff](#backoff)); while backed off they are left out of grouping so independent siblings
+still group and start while dependents wait on them as open blockers. Once their backoff is over,
+a later pass groups them again, rewriting the batch or dropping it (`DROPPED`) when its issues now
+go otherwise. A member claimed since the read is a skip, never an error.
 
 ### A Linear issue with no repo
 
@@ -1390,9 +1403,21 @@ became mergeable by a change outside what bosun reads. A ref that changes is rea
 once bosun has seen the change. To see a PR sooner, delete its entry or the file; to have no
 backoff, set `max` to the tick.
 
-A [triage whose agent failed to start](#order-and-starts) is backed off in the same file: its
-first wait is twice the tick interval, so the next tick leaves it, and being active does not
-shorten it.
+A [triage whose agent failed to start](#order-and-starts), and a [failed implement pick](#caps)
+(each issue of a failed batch included), are backed off in the same file: the first wait is
+twice the tick interval, doubling up to `[backoff] max`, so the next tick leaves it, and being
+active does not shorten it. A successful dispatch forgets the entry; a pick entry also records
+its last error (to keep the project's `error` event naming it) and is pruned when the project is
+fully listed and the issue is no longer ready or has been claimed.
+
+The same latency trade-off applies to failed picks: every unclassified dispatch error is backed
+off per issue, not only permanent configuration refusals. A passing shared fault (such as rex
+down for an hour) puts up to `max` tried issues into backoff each tick, so after recovery those
+issues may wait up to `[backoff] max` before bosun retries them unless started by hand or their
+entries are dropped from `backoff.json`. Backoff is per issue rather than per project so a
+per-issue failure (needs no machine has, a stale workspace) does not hold back healthy issues of
+the same project; a project-wide refusal (such as an identity that can only run unsandboxed) still
+spends a slot per ranked issue as each enters backoff before other projects take those slots.
 
 ```toml
 [backoff]
@@ -1650,7 +1675,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 
 | Kind | Item id | When it holds | Title (what it says and what you can do) |
 |---|---|---|---|
-| `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
+| `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start; stays open while a failed implement pick has an unresolved entry in `backoff.json` | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries`; for a backed-off implement pick, `bosun's dispatch pass failed for o/r: <first line of the error>; backed off, fix the cause and start it by hand or drop its entry in backoff.json to retry sooner` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
 | `budget`, `budget-as-<identity>` | `bosun-budget`, `bosun-budget-as-<identity>` | the [rate-limit budget](#the-rate-limit-budget) of a GitHub identity is below the floor and the passes that use it are skipped for its projects, which the title names when it is not the only identity in use. One per identity, the default one's being `bosun-budget`, which belongs to no project: its record is of kind `event` with no repo, not a project's. `<identity>` is sanitised as `<project>` is | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |

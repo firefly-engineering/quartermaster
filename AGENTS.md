@@ -20,7 +20,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `bosun/internal/readystate/` | cached tracker listing watermarks and triage state between ticks |
 | `bosun/internal/stale/` | tracking of ready issues repeatedly skipped for the same reason |
 | `bosun/internal/breaker/` | circuit breaker stopping triage on projects with consecutive stalls |
-| `bosun/internal/backoff/` | exponential backoff state for unchanged watched pull requests and failed triages |
+| `bosun/internal/backoff/` | exponential backoff state for unchanged watched pull requests, failed triages and failed implement picks |
 | `bosun/internal/tick/` | orchestration of one full bosun tick across project resolution, state and passes |
 | `bosun/internal/worklog/` | bosun's client for reading and mutating records through the worklog CLI |
 | `bosun/internal/dispatch/` | bosun's dispatch pass for unblocking pull requests, starting ready issues and triaging |

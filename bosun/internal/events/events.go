@@ -5,11 +5,11 @@
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
 //
-// The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, [Sink.Clear]
-// for one they checked and found gone. A pass reports nothing for a condition it could not
-// check, and the item stays as it is. The [Recorder] collects the reports and, at the end of the
-// tick, [Recorder.Flush] upserts each through the worklog's CLI once and closes it once clear; a
-// re-raised event takes the next free `-again-<n>` id, found with `record`.
+// The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, and
+// [Sink.Clear] for one they checked and found gone. A pass reports nothing for a condition it
+// could not check, and the item stays as it is. The [Recorder] collects the reports and, at the
+// end of the tick, [Recorder.Flush] upserts each through the worklog's CLI once and closes it
+// once clear; a re-raised event takes the next free `-again-<n>` id, found with `record`.
 //
 // Every read and write goes through the worklog's CLI (package worklog). The package reads
 // neither the environment nor the cwd.
@@ -497,6 +497,17 @@ func PassFailed(pass, repo string, err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Error, Repo: repo, Title: fmt.Sprintf("bosun's %s pass failed for %s: %s; fix the cause, the next tick retries",
 		pass, repo, line(first, 160))}
+}
+
+// PickFailed is the event of an implement pick of project repo failing, or waiting in backoff
+// after a failure: only the first line of reason goes into the title.
+func PickFailed(repo, reason string) Event {
+	first, _, _ := strings.Cut(reason, "\n")
+	if strings.TrimSpace(first) == "" {
+		first = "a pick's dispatch failed"
+	}
+	return Event{Kind: Error, Repo: repo, Title: fmt.Sprintf("bosun's dispatch pass failed for %s: %s; backed off, fix the cause and start it by hand or drop its entry in backoff.json to retry sooner",
+		repo, line(first, 160))}
 }
 
 // Held is the event of the picks being held back: waiting items IN_REVIEW in repo, and in all

@@ -76,8 +76,8 @@ type Pass struct {
 	// user.name`, which `me` in a private tracker's assignee filter means (bw has no accounts); nil
 	// when git is not available.
 	Git private.Git
-	// Backoff is the state that spaces out re-checking an unchanged PR (package backoff); nil
-	// checks every one every pass.
+	// Backoff is the state that spaces out re-checking an unchanged PR and retrying a failed
+	// triage or implement pick (package backoff); nil never backs off.
 	Backoff *backoff.Store
 	// Stale keeps since when each ready issue has been skipped for the same unexpected reason
 	// (package stale); nil raises no event for one.
@@ -172,10 +172,15 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	opted := repos
 	repos = slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return p.Held[repo] })
 	r := &run{Pass: p, cfg: cfg, day: day, opted: opted, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, pickFailed: map[string]string{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
+		for _, repo := range repos {
+			if msg, ok := r.Backoff.Failure(pickRepoPrefix(repo)); ok {
+				r.Events.Raise(events.PickFailed(repo, msg))
+			}
+		}
 		return r.say(r.gate.sayGlobal())
 	}
 	r.paceQuota(ctx)
@@ -298,10 +303,39 @@ func (r *run) picks(ctx context.Context, repos []string, left slots) []candidate
 	return cs
 }
 
+// pickPrefix starts the key of an implement pick's issue in the backoff state, followed by its
+// project and ref.
+const pickPrefix = "pick "
+
+// pickRepoPrefix is the backoff key prefix shared by every implement pick of project repo.
+func pickRepoPrefix(repo string) string { return pickPrefix + repo + " " }
+
+// pickKey names issue ref of project repo in the backoff state.
+func pickKey(repo string, ref tracker.Ref) string { return pickRepoPrefix(repo) + ref.String() }
+
+const skipDispatchFailed = "its dispatch failed"
+
+// skipBackedOff reports whether issue ref of project repo is still backed off after an earlier
+// failed dispatch. When it is, it marks the project as having fresh work waiting, keeps the
+// same stale-skip reason so the stale clock does not restart, and prints when it is next tried.
+func (r *run) skipBackedOff(repo string, ref tracker.Ref) bool {
+	next, ok := r.Backoff.WaitUntil(pickKey(repo, ref))
+	if !ok {
+		return false
+	}
+	r.reach(repo, freshWanted)
+	r.skipped(ref, repo, skipDispatchFailed)
+	if err := r.say(fmt.Sprintf("dispatch: %s: backed off until %s", ref, next.UTC().Format(time.RFC3339))); err != nil {
+		r.report(err)
+	}
+	return true
+}
+
 // pick is step 3: it starts the first of cs that the slots left admit, and takes theirs. One that
 // finds a cap full is passed over, not the end of the walk: a later one may belong to a project with
 // room. So is one whose environment is full, or not prepared for the project, or whose machines are
-// all busy, whose slot goes to the next.
+// all busy, whose slot goes to the next. A pick that fails here keeps its slot for the pass and
+// backs off for later ticks.
 func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 	for _, c := range cs {
 		if c.kind == implement && (r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)]) || !left.take(c) {
@@ -332,9 +366,10 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 			r.errs = append(r.errs, err)
 			r.skipped(c.issue.Ref, c.repo, "the dispatch of its triage failed")
 		case err != nil:
-			r.fail(c.repo, err)
+			r.pickFail(c.repo, err)
 			for _, is := range c.starts() {
-				r.skipped(is.Ref, c.repo, "its dispatch failed")
+				r.Backoff.FailWith(pickKey(c.repo, is.Ref), err.Error())
+				r.skipped(is.Ref, c.repo, skipDispatchFailed)
 			}
 		}
 	}
@@ -418,7 +453,7 @@ func (r *run) settleTemplates(repos []string) {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
 		case events.AwaitsRefresh(r.day.Items, repo):
-		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil:
+		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil && r.pickFailed[repo] == "":
 			r.Events.Clear(events.Template, repo)
 		}
 	}
@@ -497,6 +532,10 @@ func (r *run) settle(repos []string, picked bool) {
 	for _, repo := range repos {
 		if err := r.failed[repo]; err != nil {
 			r.Events.Raise(events.PassFailed("dispatch", repo, err))
+		} else if msg, ok := r.Backoff.Failure(pickRepoPrefix(repo)); ok {
+			r.Events.Raise(events.PickFailed(repo, msg))
+		} else if msg := r.pickFailed[repo]; msg != "" {
+			r.Events.Raise(events.PickFailed(repo, msg))
 		} else {
 			r.Events.Clear(events.Error, repo)
 		}
@@ -591,7 +630,8 @@ type run struct {
 	busy, saidBusy map[string]bool
 	// saidPreflight holds the failing harnesses whose hold the report has said, by worklog.PreflightKey.
 	saidPreflight map[string]bool
-	failed        map[string]error       // the first failure of each project, which the error event names
+	failed        map[string]error       // the first non-pick failure of each project, which the error event names
+	pickFailed    map[string]string      // the first pick failure of each project this pass, for when Backoff is nil
 	triaged       map[string]triageState // what the pass found of each project's triage dispatch
 	// unlisted holds the projects whose issues the pass could not list: it cannot tell their
 	// triage is clear.
@@ -622,6 +662,14 @@ func (r *run) fail(repo string, err error) {
 	r.report(err)
 	if r.failed[repo] == nil {
 		r.failed[repo] = err
+	}
+}
+
+// pickFail is report for a failed implement pick of project repo.
+func (r *run) pickFail(repo string, err error) {
+	r.report(err)
+	if r.pickFailed[repo] == "" {
+		r.pickFailed[repo] = err.Error()
 	}
 }
 
@@ -790,6 +838,7 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	} else {
 		r.noteReady(repo, issues)
 	}
+	keepPick := map[string]bool{}
 	var ms []member
 	for _, is := range issues {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
@@ -806,7 +855,12 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 				continue
 			}
 		}
-		if m, ok := r.member(ctx, repo, is); ok {
+		if m, ok, readErr := r.member(ctx, repo, is); readErr {
+			keepPick[pickKey(repo, is.Ref)] = true
+		} else if ok {
+			if !m.running {
+				keepPick[pickKey(repo, is.Ref)] = true
+			}
 			ms = append(ms, m)
 		}
 	}
@@ -823,11 +877,23 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue
 		}
-		if m, ok := r.member(ctx, repo, is); ok && !m.running {
+		if m, ok, readErr := r.member(ctx, repo, is); readErr {
+			keepPick[pickKey(repo, is.Ref)] = true
+		} else if ok && !m.running {
+			keepPick[pickKey(repo, is.Ref)] = true
+			if r.skipBackedOff(repo, is.Ref) {
+				continue
+			}
 			if c, ok := r.implement(m); ok {
 				cs = append(cs, c)
 			}
 		}
+	}
+	if r.looked[repo] {
+		prefix := pickRepoPrefix(repo)
+		r.Backoff.Prune(func(k string) bool {
+			return !strings.HasPrefix(k, prefix) || keepPick[k]
+		})
 	}
 	return cs
 }
@@ -940,11 +1006,12 @@ func (r *run) objective(is tracker.Issue) bool {
 
 // member is the claim check (ADR 0021) of issue is, in project repo: the record of its ref,
 // whatever the day it was made. Only a TODO record, the backlog, or none at all is new work. Any
-// other leaves the issue alone, as does a batch that is not this pass's to remake.
-func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member, bool) {
+// other leaves the issue alone, as does a batch that is not this pass's to remake. readErr is true
+// when the record or reopen state could not be read, so the caller keeps any backoff entry.
+func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (m member, ok, readErr bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight,
+	m = member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight,
 		objective: r.objective(is), inProfile: r.Profile.Has(repo)}}
 	m.tier, _, _, _ = tierOf(is, pr.Dispatch.Tier)
 	switch items := r.byRef[ref]; {
@@ -957,11 +1024,11 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		case err != nil:
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			r.skipped(is.Ref, repo, "its record could not be read")
-			return member{}, false
+			return member{}, false, true
 		case closed == nil:
 		case !closed.Reopenable(vocab.ByBosun):
 			r.skipClaimed(repo, is.Ref, *closed)
-			return member{}, false
+			return member{}, false, false
 		case closed.Kind == vocab.KindTriage:
 			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
 		default:
@@ -970,11 +1037,11 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			if err != nil {
 				r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 				r.skipped(is.Ref, repo, "whether it was reopened could not be read")
-				return member{}, false
+				return member{}, false, true
 			}
 			if at.IsZero() {
 				r.skipClaimed(repo, is.Ref, *closed)
-				return member{}, false
+				return member{}, false, false
 			}
 			m.reopen, m.reopened = true, at
 			m.tier, m.keepTier = cmp.Or(closed.Tier, m.tier), closed.Tier != ""
@@ -991,7 +1058,7 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 				if !b.Claimed() { // a batch of the developer's, which nothing has started
 					r.skipped(is.Ref, repo, fmt.Sprintf("^%s is in the batch ^%s, which is %s and not bosun's to start", it.ID, b.ID, b.State))
 				}
-				return member{}, false
+				return member{}, false, false
 			}
 			m.batch = b.ID
 		}
@@ -1006,7 +1073,7 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			r.report(err)
 		}
 		r.skipped(is.Ref, repo, fmt.Sprintf("^%s is a TODO %s record, not an issue", items[0].ID, items[0].Kind))
-		return member{}, false
+		return member{}, false, false
 	default:
 		// A record past TODO, or a dispatch, is no new work. Of several, one that an agent or the
 		// developer works is the one that says why.
@@ -1016,9 +1083,9 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		}
 		r.skipClaimed(repo, is.Ref, it)
 		m.running = slices.ContainsFunc(items, r.runsAlone)
-		return m, m.running
+		return m, m.running, false
 	}
-	return m, true
+	return m, true, false
 }
 
 // reopenedSince is when issue ref was reopened on its tracker, when that is a reopening that the
@@ -1097,8 +1164,12 @@ func (r *run) implement(m member) (candidate, bool) {
 	c.tier = own
 	c.run = func(ctx context.Context) error {
 		id, err := r.ensureRecord(ctx, m)
-		if err != nil || id == "" {
+		if err != nil {
 			return err
+		}
+		if id == "" {
+			r.Backoff.Forget(pickKey(m.repo, m.issue.Ref))
+			return nil
 		}
 		if err := r.dropBatch(ctx, m.batch); err != nil {
 			return fmt.Errorf("dispatch: %s: %w", ref, err)
@@ -1106,12 +1177,14 @@ func (r *run) implement(m member) (candidate, bool) {
 		if err := r.Notes.Dispatch(ctx, id, worklog.Fresh); err != nil {
 			if errors.Is(err, worklog.ErrClaimed) {
 				// Someone claimed it since the read: the work is theirs, which is no failure.
+				r.Backoff.Forget(pickKey(m.repo, m.issue.Ref))
 				return r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s was claimed meanwhile", ref, id))
 			}
 			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
 		}
 		r.changed()
 		r.reach(m.repo, freshStarts)
+		r.Backoff.Forget(pickKey(m.repo, m.issue.Ref))
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, m.repo))
 	}
 	return c, true
