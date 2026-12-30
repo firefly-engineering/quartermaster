@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -76,11 +77,30 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	if !configured && (j.back != nil || !cfg.Placed(j.repo)) {
 		return out, nil
 	}
+	var noBareHost error // why a run that could work on the bare host may not
 	if j.back == nil {
-		if want, err = wants(cfg, d.Environment, j.repo, cfg.Isolations(j.repo)); err != nil {
+		accepted := cfg.Isolations(j.repo)
+		kept := boundedFor(d.Host.Identity, accepted)
+		if len(kept) < len(accepted) {
+			noBareHost = refuseUnsandboxed(j.repo, d.Host.Identity)
+			if len(kept) == 0 {
+				return refuse(noBareHost)
+			}
+		}
+		if want, err = wants(cfg, d.Environment, j.repo, kept); err != nil {
 			return refuse(err)
 		}
 		want.Harnesses = startable(cfg, j.repo, rec.Tier, want.Isolations)
+		if all := want.Harnesses[""]; !d.Host.Identity.Default() && len(all) > 0 { // each harness says
+			can := slices.DeleteFunc(slices.Clone(all), func(h string) bool { return !cfg.CanBox(j.repo, h) })
+			if len(can) < len(all) {
+				noBareHost = refuseUnsandboxed(j.repo, d.Host.Identity)
+			}
+			if len(can) == 0 {
+				return refuse(noBareHost)
+			}
+			want.Harnesses[""] = can
+		}
 		if configured {
 			if want.Labels, err = d.labelNeeds(ctx, rec); err != nil {
 				return refuse(fmt.Errorf("what it needs of a machine is not known: %w", err))
@@ -115,7 +135,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 		if left {
 			err = fmt.Errorf("it goes on where its checkout is: %w", err)
 		}
-		err = errors.Join(err, unhanded(cfg, machines, want))
+		err = errors.Join(err, unhanded(cfg, machines, want), noBareHost)
 	} else if j.back == nil { // a run that goes on is isolated there already
 		err = builtOn(cfg, choice.Machine, choice.Isolation)
 	}
@@ -271,6 +291,22 @@ func wants(cfg config.Config, envs environment.Environments, repo string, isolat
 	return w, nil
 }
 
+// boundedFor is those of isolations that a new run of a project under who may get: all of them for the
+// default identity, and for any other none that leaves its agent unsandboxed (refuseUnsandboxed).
+func boundedFor(who identity.Identity, isolations []string) []string {
+	if who.Default() {
+		return isolations
+	}
+	return slices.DeleteFunc(slices.Clone(isolations), func(kind string) bool { return kind == config.KindHost })
+}
+
+// refuseUnsandboxed is the refusal of a new run of repo, a project under who, whose agent would be unsandboxed: it works in
+// the shell of its machine's user, whose GitHub login is the default one.
+func refuseUnsandboxed(repo string, who identity.Identity) error {
+	return fmt.Errorf("the work of %s is identity %s's, and an unsandboxed agent would do it as the default GitHub login of its machine: "+
+		"have its runs sandboxed, or dispatch it in %s mode", repo, who.Name, Session)
+}
+
 // startable is the harnesses a run of repo of tier may start on in each of isolations, by "" with none
 // (placement.Want.Harnesses): those with a channel the tier may use inside the project's perimeter, and
 // in a boundary only those that can run in one. A kind left with none has no entry: the channel's
@@ -300,7 +336,8 @@ func startable(cfg config.Config, repo, tier string, isolations []string) map[st
 // account's quota is judged for the runs it can take, and that have a harness one of those machines
 // starts runs on. An issue's own needs are not known here.
 func RunAccounts(cfg config.Config, envs environment.Environments, repo string) []string {
-	accepted := cfg.Isolations(repo)
+	who := cfg.IdentityOf(repo)
+	accepted := boundedFor(who, cfg.Isolations(repo))
 	want, err := wants(cfg, envs, repo, accepted)
 	if err != nil {
 		return cfg.RunAccounts(repo, accepted)
@@ -316,7 +353,24 @@ func RunAccounts(cfg config.Config, envs environment.Environments, repo string) 
 	if given == nil {
 		return cfg.RunAccounts(repo, accepted)
 	}
-	return slices.DeleteFunc(cfg.RunAccounts(repo, given), func(a string) bool { return !on[a] })
+	accounts := slices.DeleteFunc(cfg.RunAccounts(repo, given), func(a string) bool { return !on[a] })
+	if who.Default() || accepted != nil {
+		return accounts
+	}
+	// Each harness says, and only one that sandboxes the run may take it. With none its dispatch is
+	// refused, which says why, as an empty list would not.
+	boxed := slices.DeleteFunc(slices.Clone(accounts), func(a string) bool {
+		for name, h := range cfg.Harness {
+			if h.AccountName() == a && cfg.CanBox(repo, name) {
+				return false
+			}
+		}
+		return true
+	})
+	if len(boxed) == 0 {
+		return accounts
+	}
+	return boxed
 }
 
 // RunEnvironment is the environment a fresh dispatch of the project or owner table repo would be claimed
@@ -324,7 +378,7 @@ func RunAccounts(cfg config.Config, envs environment.Environments, repo string) 
 // one the project names, "" for none. An issue's own needs are not known here.
 func RunEnvironment(cfg config.Config, envs environment.Environments, repo string) string {
 	named, _ := cfg.EnvironmentOf(repo)
-	want, err := wants(cfg, envs, repo, cfg.Isolations(repo))
+	want, err := wants(cfg, envs, repo, boundedFor(cfg.IdentityOf(repo), cfg.Isolations(repo)))
 	if err != nil || len(want.Isolations) == 0 || !cfg.Placed(repo) {
 		return named
 	}
@@ -371,7 +425,7 @@ func unplaceable(cfg config.Config, envs environment.Environments, repo, harness
 func Bare(cfg config.Config, envs environment.Environments) []string {
 	var out []string
 	for _, key := range cfg.Projects.Keys() {
-		accepted := cfg.Isolations(key)
+		accepted := boundedFor(cfg.IdentityOf(key), cfg.Isolations(key))
 		want, err := wants(cfg, envs, key, accepted)
 		if err != nil {
 			continue // CheckEnvironments says it

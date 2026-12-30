@@ -512,7 +512,7 @@ A `fresh` dispatch chooses the machine and the isolation, before the channel and
    `["playpen"]` alone never does. On one machine, only the project's own `needs` move a run from a boundary
    to the host: where a boundary gives those, a label it does not satisfy, or a harness it cannot run, makes
    the machine unfit instead. A label may still choose another machine, and one that offers only `host` then
-   runs it bare. When none can, the dispatch fails, and says of each what it lacks.
+   runs it bare. A project with a GitHub identity is never given `host` ("Identities", below). When none can, the dispatch fails, and says of each what it lacks.
 3. **Which of them is free:** a machine at its cap is passed over, and so is one whose rex server does not
    answer within ten seconds, or whose preflight fails: its `workspace_root` is not there, or it lacks something
    it declares that the run needs, a need, its isolation or every harness the run may start on. A lack the run does not
@@ -743,8 +743,14 @@ default login's token in the system's keyring. It does so too when the directory
 so each use first has `gh auth token --user` find that one; its output is dropped. `config check` runs no program and does
 not see that case. Nothing prints or logs a token.
 
-A `fresh` dispatch of such a project whose agent would be unsandboxed on this machine is refused, before anything is made:
-that agent commits, pushes and opens its PR itself, in the developer's own shell, whose login is the default one.
+A `fresh` dispatch never starts such a project's agent unsandboxed, on this machine or another's bare host: that agent
+works in the shell of its machine's user, whose login is the default one, and on this machine it pushes and opens its PR
+itself. So `host` is dropped from the isolations the project accepts, and a harness that would not sandbox the run from its
+tier's channels: a machine, an isolation or a channel that does sandbox it is picked instead, though the project
+prefers the other, and is waited for when it is busy. With none, the dispatch is refused, before a checkout, a tab or a claim is made, with an
+error that names the project and the identity and says to have its runs sandboxed. `worklog config check` does not refuse
+such a project, whose sessions work. A run already claimed on another machine's bare host, as before its project had
+an identity, goes on there through its send-backs and stages.
 
 What stays on the default identity: the agent of a session, which works in the developer's own shell, in the project's own
 checkout; the remote of a private beadwork tracker; the reads of GitHub's rate-limit budget.

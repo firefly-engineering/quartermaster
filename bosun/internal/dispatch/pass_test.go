@@ -361,6 +361,23 @@ func TestFailedDispatchGoesOn(t *testing.T) {
 	}
 }
 
+// A project whose identity refuses it an unsandboxed run fails alone, with the reason, and is no wait.
+func TestIdentityRefusalIsItsProjectsAlone(t *testing.T) {
+	t.Parallel()
+	const why = "not dispatched: the work of o/a is identity work's, and an unsandboxed agent would do it as the default GitHub login of its machine"
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	f.Add(ready("o/b", 2))
+	n := &notes{failDisp: map[string]error{"a-1": errors.New(why), "r-1": errors.New(why)}}
+	out, err := exec(t, n, f, nil, ghCfg(9, "o/a", "o/b"))
+	if err == nil || !strings.Contains(err.Error(), "stays TODO: "+why) {
+		t.Errorf("err = %v, want the reason", err)
+	}
+	if !strings.Contains(out, "o/b#2: dispatched") || strings.Contains(out, "o/a#1: dispatched") {
+		t.Errorf("out: %s\nlog: %q", out, n.log)
+	}
+}
+
 // A dispatch that fails still takes its slot of the pass, so a broken setup tries at most max
 // issues, not every ready one.
 func TestFailedDispatchTakesItsSlot(t *testing.T) {

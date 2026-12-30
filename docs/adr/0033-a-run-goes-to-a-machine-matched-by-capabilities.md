@@ -97,6 +97,13 @@ the developer, and stand from its merge:
   machine that may lack what the issue asked for.
 - **An environment's own cap holds until this machine is configured**, and is not read after.
 
+## Amendment: a project with a GitHub identity never gets the bare host (2026-12-30)
+
+An agent on a bare host works in the shell of the machine's user, under the default GitHub login. So, as
+the developer decided ([#785](https://github.com/firefly-engineering/quartermaster/issues/785)), a new run of
+a project that names an identity is never given `host`, though the project accepts or prefers it: it goes to
+a machine that gives it a boundary, waits for one that is busy, and with none is refused.
+
 ## Amendment: an agent runs in a vm (2026-12-28)
 
 "A `vm` that is accepted and offered is chosen, and refused" ends with
