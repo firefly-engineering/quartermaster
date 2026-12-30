@@ -592,7 +592,7 @@ func tickWithObsidianOff(t *testing.T, bin string) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(home, "worklog.toml")
-	if err := os.WriteFile(cfg, []byte("[vault]\nrepo = "+strconv.Quote(home)+"\n[dashboard]\nsurfaces = [\"terminal\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(cfg, []byte("[vault]\nrepo = "+strconv.Quote(home)+"\n[dashboard]\nsurfaces = [\"terminal\"]\n[profile.work]\nprojects = [\"o/*\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	c := worklog.New(func(ctx context.Context, args ...string) ([]byte, error) {
@@ -622,6 +622,18 @@ func tickWithObsidianOff(t *testing.T, bin string) {
 	}
 	if got := active(); !slices.Equal(got, []string{"o/on"}) {
 		t.Errorf("the projects with o/off switched off: %v", got)
+	}
+	if p, err := c.Profile(t.Context()); err != nil || p.InForce() || p.Off() {
+		t.Errorf("with nothing chosen: %+v, %v", p, err)
+	}
+	for _, name := range []string{"work", "off", "old"} {
+		if err := os.WriteFile(file, []byte("---\nprofile: "+name+"\no/on: true\no/off: false\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Profile(t.Context())
+		if err != nil || p.Has("o/on") != (name == "work") || p.Off() != (name == "off") || (p.Unknown == "old") != (name == "old") {
+			t.Errorf("%s chosen: %+v, %v", name, p, err)
+		}
 	}
 
 	var out strings.Builder

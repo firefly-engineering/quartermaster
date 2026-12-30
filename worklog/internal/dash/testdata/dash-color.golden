@@ -1,4 +1,5 @@
 \x1b[1;36mPulse: design session\x1b[m
+Profile: none, every project alike
 Pipeline: 1/4 agents running · 1 queued · 2 in review
 On you: 3 waiting · 3 quick · 1 deep
 Budgets (2026-12-20 08:59 UTC):
@@ -95,6 +96,5 @@ Budgets (2026-12-20 08:59 UTC):
 
 
 
-
 \x1b[2mread at 09:00:00\x1b[m
-\x1b[2mup/down row  tab section  enter detail  a act  r read again  q quit\x1b[m
+\x1b[2mup/down row  tab section  enter detail  a act  p profile  r read again  q quit\x1b[m

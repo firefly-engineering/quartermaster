@@ -31,6 +31,8 @@ type fakeWorklog struct {
 	inactive    []string
 	activeErr   error
 	projectsErr error
+	profile     worklog.Profile
+	profileErr  error
 	known       []string // what Active was told
 }
 
@@ -41,6 +43,10 @@ func (f *fakeWorklog) Active(_ context.Context, known []string) ([]string, error
 
 func (f *fakeWorklog) Projects(context.Context) (worklog.ProjectConfigs, error) {
 	return worklog.ProjectConfigs{FollowupLabel: "followup"}, f.projectsErr
+}
+
+func (f *fakeWorklog) Profile(context.Context) (worklog.Profile, error) {
+	return f.profile, f.profileErr
 }
 
 // fakeGit is a checkout with remotes origin and priv, at the URLs given.
@@ -154,6 +160,27 @@ func TestProjects(t *testing.T) {
 			out:      []string{"o/off is inactive"},
 			raised:   1,
 			err:      "projects: bad worklog.toml",
+		},
+		{
+			name:     "a worklog that cannot say which profile is in force stops the tick",
+			explicit: map[string]config.Project{"o/r": dispatch(1)},
+			worklog:  fakeWorklog{profileErr: errors.New("no profile verb")},
+			raised:   1,
+			err:      "projects: no profile verb",
+		},
+		{
+			name:     "the profile in force is said",
+			explicit: map[string]config.Project{"o/r": dispatch(1)},
+			worklog:  fakeWorklog{profile: worklog.Profile{Name: "work"}},
+			want:     map[string]int{"o/r": 1},
+			out:      []string{"bosun: profile work is in force"},
+		},
+		{
+			name:     "a profile the config lacks is a warning",
+			explicit: map[string]config.Project{"o/r": dispatch(1)},
+			worklog:  fakeWorklog{profile: worklog.Profile{Name: "none", Unknown: "old"}},
+			want:     map[string]int{"o/r": 1},
+			out:      []string{`bosun: warning: the profile chosen, "old", is not in the worklog's config: read as none`},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

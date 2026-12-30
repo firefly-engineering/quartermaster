@@ -35,6 +35,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dash"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -89,9 +90,9 @@ func (w *waker) mark() {
 	}
 }
 
-// wrote marks a change to a record.
+// wrote marks a change to a record, or to what bosun works on.
 func (w *waker) wrote(rel string) {
-	if strings.HasPrefix(rel, record.Dir+"/") {
+	if strings.HasPrefix(rel, record.Dir+"/") || rel == dashboard.ProjectsFile {
 		w.mark()
 	}
 }

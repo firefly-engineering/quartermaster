@@ -149,7 +149,7 @@ func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, swi
 		failAll(ev, "dispatch", projectsWith(cfg.Projects, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Changed: r.changed}
+	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Profile: r.profile, Changed: r.changed}
 	if err := r.state.openDispatch(cfg); err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}

@@ -26,7 +26,8 @@ const (
 	VerbRitual        Verb = "ritual"  // a tab runs the ritual's action
 	VerbSendBack           = Verb(record.ChoiceSendBack)
 	VerbPublishAnyway      = Verb(record.ChoicePublish)
-	VerbAnswer        Verb = "answer" // the triage that asked is told the answer
+	VerbAnswer        Verb = "answer"  // the triage that asked is told the answer
+	VerbProfile       Verb = "profile" // bosun is to work on the choice that is its Label (Profile.Row)
 )
 
 // Label is v in words.
@@ -46,8 +47,8 @@ func (v Verb) Item(id string) string {
 // Action is something the developer can do from a row: a verb and its record.
 type Action struct {
 	Verb  Verb
-	ID    string // the record's
-	Label string // the verb in words, or the route a send takes
+	ID    string // the record's, or ProfileID
+	Label string // the verb in words, the route a send takes, or the profile chosen
 }
 
 // NeedsText reports whether the action takes a text of the developer's.
@@ -77,6 +78,12 @@ func (a Action) Command(vault string, flags config.Flags, date, text string) ([]
 	switch {
 	case !a.NeedsText() && text != "":
 		return nil, fmt.Errorf("%s of %s takes no text", a.Verb, a.ID)
+	case a.Verb == VerbProfile:
+		in, err := json.Marshal(map[string]string{"set": a.Label})
+		if err != nil {
+			return nil, err
+		}
+		return flags.Command("note", "profile", string(in)), nil
 	case !a.NeedsText():
 		return flags.Command("send", vault, date, a.Verb.Item(a.ID)), nil
 	case text == "":

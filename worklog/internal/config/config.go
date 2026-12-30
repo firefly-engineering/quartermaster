@@ -26,6 +26,8 @@
 // surface.go holds `[dashboard] surfaces`: Shows and CheckSurface, asked by whatever writes for
 // Obsidian or the terminal (ADR 0031).
 //
+// profile.go holds the `[profile.<name>]` tables, what bosun may be told to work on first.
+//
 // The package reads neither the environment nor the cwd: main resolves the default path and
 // the home directory and passes them in Options.
 package config
@@ -102,6 +104,9 @@ type Config struct {
 	// Machine is the machines runs may go to (ADR 0033), keyed by name. None by default: every run
 	// then works on this one.
 	Machine map[string]Machine `toml:"machine"`
+	// Profile is the sets of projects the developer may have bosun work on first, keyed by name. None by
+	// default.
+	Profile map[string]Profile `toml:"profile"`
 }
 
 // Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
@@ -1110,6 +1115,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateMachines(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateProfiles(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateAccounts(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1187,6 +1195,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 
 		Environment map[string]Environment `toml:"environment"`
 		Machine     map[string]Machine     `toml:"machine"`
+		Profile     map[string]Profile     `toml:"profile"`
 	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -1216,6 +1225,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.SandboxDevshell = file.Devshell
 	cfg.Environment = file.Environment
 	cfg.Machine = file.Machine
+	cfg.Profile = file.Profile
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
 		if key == "root" {

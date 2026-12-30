@@ -51,7 +51,7 @@ func (d Deps) keepPulse(k keptPulse) error {
 }
 
 // DashboardView is what the dashboard is made from (viewmodel.Of), read now for today: every record,
-// the projects switched off and what bosun last told the pulse. It takes no lock and writes nothing.
+// the projects switched off, the profile chosen and what bosun last told the pulse. It takes no lock and writes nothing.
 // warnings are what could not be read of it, which hides nothing else, a record's being a
 // *record.ReadError; an err is no view at all, as
 // when there are records and none can be read.
@@ -81,7 +81,9 @@ func (d Deps) DashboardView() (in viewmodel.In, warnings []error, err error) {
 		in.Inactive, err = dashboard.InactiveProjects(src)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		warnings = append(warnings, fmt.Errorf("no project is taken as switched off: %w", err))
+		warnings = append(warnings, fmt.Errorf("no project is taken as switched off, and no profile as chosen: %w", err))
+	} else if in.Profile, err = dashboard.ChosenProfile(src); err != nil {
+		warnings = append(warnings, fmt.Errorf("no profile is taken as chosen: %w", err))
 	}
 	if d.StateDir != "" {
 		var kept keptPulse

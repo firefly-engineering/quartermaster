@@ -60,6 +60,7 @@ without it, stop and say so: never edit a record or the journal by hand instead.
 | `migrate` | `migrate` | a one-off: turn the open work of a note of the old layout into records |
 | `preflight` | `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
 | `claim` | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
+| `profile` | `profile` | read what bosun works on first: a profile of the config, `none`, or `off` (it starts nothing new); set it only when the user asks |
 | `private_task` | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
 `attention`, `day_read`, `record_read` and `preflight` write nothing, so they commit nothing. The user

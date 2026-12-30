@@ -27,6 +27,7 @@ type candidate struct {
 	repo      string        // the project it is dispatched in: its section, its cap, its weight
 	issue     tracker.Issue // a batch's: the best ranked of its group
 	objective bool          // an unsettled objective of today's note names it
+	inProfile bool          // its project is in the profile in force
 	weight    int           // its project's weight
 	tier      string        // its record's, or its batch's, "" for none; a triage's is not set
 	run       func(ctx context.Context) error
@@ -56,9 +57,10 @@ func priority(is tracker.Issue) int {
 // rank orders cs in place, first pick first:
 //
 //  1. an issue an unsettled objective of today's note names;
-//  2. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
-//  3. the project's weight, higher first;
-//  4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then
+//  2. an issue of a project in the profile in force, if one is;
+//  3. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
+//  4. the project's weight, higher first;
+//  5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then
 //     its number (a beadwork task: its id), lowest first.
 //
 // A beadwork task's priority P0 to P4 has been mapped onto the same scale by its tracker
@@ -70,13 +72,9 @@ func rank(cs []candidate) { slices.SortStableFunc(cs, byRank) }
 
 // byRank compares two candidates in rank's order.
 func byRank(a, b candidate) int {
-	if a.objective != b.objective {
-		if a.objective {
-			return -1
-		}
-		return 1
-	}
 	return cmp.Or(
+		trueFirst(a.objective, b.objective),
+		trueFirst(a.inProfile, b.inProfile),
 		cmp.Compare(priority(a.issue), priority(b.issue)),
 		cmp.Compare(b.weight, a.weight),
 		strings.Compare(a.repo, b.repo),
@@ -86,6 +84,17 @@ func byRank(a, b candidate) int {
 		cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
 		strings.Compare(a.issue.Ref.Task, b.issue.Ref.Task),
 	)
+}
+
+// trueFirst compares two flags, a set one before an unset one.
+func trueFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
 }
 
 // slots is how many more dispatches the caps allow.

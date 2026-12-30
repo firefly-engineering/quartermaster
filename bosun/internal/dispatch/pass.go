@@ -99,6 +99,9 @@ type Pass struct {
 	// it, which holds back everything.
 	Rituals    worklog.Rituals
 	RitualsErr error
+	// Profile is what the developer chose to have worked on: the projects of a profile rank before the
+	// others, and off starts nothing new. The zero value is none.
+	Profile worklog.Profile
 	// Quota paces each quota (ADR 0020, ADR 0024): a pick, batch or unblock is held back when no
 	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
@@ -186,9 +189,19 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - len(r.live[repo])
 	}
 	r.announceHeld(repos)
-	left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
+	off := r.Profile.Off()
+	if off {
+		r.stalledTriages(ctx, repos)
+	} else {
+		left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
+	}
 	left = r.unblock(ctx, repos, left)
-	held := r.holdPicks(repos)
+	held := off
+	if off {
+		r.clearHold(repos) // it is not the reviews that hold the picks
+	} else {
+		held = r.holdPicks(repos)
+	}
 	if !held {
 		r.pick(ctx, r.unheld(repos), left)
 	}
@@ -872,19 +885,22 @@ type member struct {
 	running  bool // an agent works it alone: it is not to start, but holds its group (ADR 0023)
 }
 
+// objective reports whether an unsettled objective of today's note names issue is.
+func (r *run) objective(is tracker.Issue) bool {
+	return slices.ContainsFunc(r.day.Objectives, func(o worklog.Objective) bool {
+		return !vocab.Terminal(o.State) && mentions(o.Text, is)
+	})
+}
+
 // member is the claim check (ADR 0021) of issue is, in project repo: the record of its ref,
 // whatever the day it was made. Only a TODO record, the backlog, or none at all is new work. Any
 // other leaves the issue alone, as does a batch that is not this pass's to remake.
 func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member, bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}}
+	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight,
+		objective: r.objective(is), inProfile: r.Profile.Has(repo)}}
 	m.tier, _, _, _ = tierOf(is, pr.Dispatch.Tier)
-	for _, o := range r.day.Objectives {
-		if !vocab.Terminal(o.State) && mentions(o.Text, is) {
-			m.objective = true
-		}
-	}
 	switch items := r.byRef[ref]; {
 	case len(items) == 0:
 		// day_read lists the open records only: a closed one for the ref, DONE or DROPPED, is
@@ -1223,7 +1239,9 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		r.triaged[repo] = triagePending // still due: its event, if any, stays
 		return candidate{}, false
 	}
-	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
+	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight,
+		objective: r.Profile.InForce() && r.objective(is), // with no profile, a triage ranks by the rest alone
+		inProfile: slices.ContainsFunc(enabled, r.Profile.Has)}
 	c.run = func(ctx context.Context) error {
 		if !have {
 			_, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
@@ -1331,4 +1349,6 @@ func title(t, fallback string) string {
 
 // whichRepoID is the id of the record, one with no ref, that asks which repo a Linear issue
 // belongs to: named after the issue's identifier, `which-repo-eng-412`.
-func whichRepoID(ref tracker.Ref) string { return "which-repo-" + vocab.Branch(ref) }
+func whichRepoID(ref tracker.Ref) string { return whichRepoPrefix + vocab.Branch(ref) }
+
+const whichRepoPrefix = "which-repo-"

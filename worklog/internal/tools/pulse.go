@@ -67,10 +67,12 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	} // a record that does not parse is no reason to leave the pulse stale
 	kept := keptPulse{At: d.today(), PulseInput: in}
-	p := viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model()}).Pulse
-	out := PulseOutput{Verdict: p.Verdict(), Result: PulseOff}
+	model := func(chosen string) viewmodel.Model {
+		return viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model(), Config: d.Config, Profile: chosen})
+	}
+	out := PulseOutput{Verdict: model(d.chosenProfile()).Pulse.Verdict(), Result: PulseOff}
 	if d.Config.Shows(config.Obsidian) {
-		res, result, err := d.writePulse(ctx, p)
+		res, result, err := d.writePulse(ctx, model)
 		if err != nil {
 			return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 		}
@@ -86,12 +88,19 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 
 // writePulse rewrites the pulse block of Dashboard.md and nothing else on the page. A block that
 // differs only in its time is not rewritten, so a tick that changes nothing commits nothing. A page
-// not generated yet is created, with the block.
-func (d Deps) writePulse(ctx context.Context, p viewmodel.Pulse) (res engine.FilesResult, result string, err error) {
-	block := dashboard.Render(p)
+// not generated yet is created, with the block. The profile chosen, which model takes, is read under the
+// lock, so a switch made meanwhile is not written over.
+func (d Deps) writePulse(ctx context.Context, model func(chosen string) viewmodel.Model) (res engine.FilesResult, result string, err error) {
 	res, err = d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
 		func(r engine.Reader) (engine.Plan, error) {
-			plan := engine.Plan{Headline: p.Verdict()}
+			projects, _, err := r.Read(dashboard.ProjectsFile)
+			if err != nil {
+				return engine.Plan{}, err
+			}
+			chosen, _ := dashboard.ChosenProfile(projects) // as chosenProfile
+			m := model(chosen)
+			block := dashboard.WithProfile(dashboard.Render(m.Pulse), d.profileLine(m.Profile))
+			plan := engine.Plan{Headline: m.Pulse.Verdict()}
 			cur, existed, err := r.Read(dashboard.PageFile)
 			if err != nil {
 				return engine.Plan{}, err

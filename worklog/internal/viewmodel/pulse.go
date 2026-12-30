@@ -102,7 +102,16 @@ type Budget struct {
 // Pulse is the pipeline's counts and the accounts' budgets.
 type Pulse struct {
 	Counts
-	Cap     int // [dispatch] max; 0 when none is set
+	Off     bool // the developer has bosun start nothing new
+	Cap     int  // [dispatch] max; 0 when none is set
 	Budgets []Budget
 	At      time.Time
+}
+
+// Verdict is the counts', but that a queue nobody works is what the developer asked for when Off.
+func (p Pulse) Verdict() string {
+	if p.Off {
+		p.Queue = 0
+	}
+	return p.Counts.Verdict()
 }

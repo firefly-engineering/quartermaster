@@ -68,6 +68,12 @@ func TestWake(t *testing.T) {
 	if woke("note", "--no-wake", "item", `{"id":"b","title":"T","kind":"event"}`) {
 		t.Error("bosun's upsert woke")
 	}
+	if woke("note", "profile") {
+		t.Error("reading the profile woke")
+	}
+	if !woke("note", "profile", `{"set":"off"}`) {
+		t.Error("switching bosun off did not wake it")
+	}
 	// The project is no jj checkout, so the publisher refuses, which it writes on the record.
 	saved, err := os.ReadFile(filepath.Join(repo, "worklog", "items", "r-7.md"))
 	if err != nil {

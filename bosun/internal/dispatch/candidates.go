@@ -86,6 +86,21 @@ func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (_
 	return waiting, true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
 }
 
+// stalledTriages does stalledTriage for each triage of the projects repos that the pass would come by
+// in listing their candidates, for a pass that lists none. One that asks which repo an issue is of is left
+// for the next pass that reads the issue: its agent only labels it, so an idle one may well be done.
+func (r *run) stalledTriages(ctx context.Context, repos []string) {
+	for _, it := range r.day.Items {
+		if it.Kind != vocab.KindTriage || it.State != vocab.InProgress || !slices.Contains(repos, it.Repo) ||
+			!r.cfg.Projects[it.Repo].Triage || strings.HasPrefix(it.ID, whichRepoPrefix) {
+			continue
+		}
+		if _, _, err := r.stalledTriage(ctx, it, it.ID); err != nil {
+			r.fail(it.Repo, fmt.Errorf("triage: %w", err))
+		}
+	}
+}
+
 // triageCandidate is one issue the triage pass is to dispatch.
 type triageCandidate struct {
 	repo   string
@@ -209,7 +224,8 @@ func (r *run) triageListing(ctx context.Context, reader tracker.Triager, repo st
 }
 
 // inTurn orders us one project at a time, in turn, each project's newest issue first. The project
-// the round starts with moves on from pass to pass.
+// the round starts with moves on from pass to pass. With a profile in force, an issue that an objective
+// names comes first, then those of the profile's projects, whose turns are then among themselves.
 func (r *run) inTurn(us []triageCandidate) []triageCandidate {
 	if len(us) == 0 {
 		return nil
@@ -225,7 +241,11 @@ func (r *run) inTurn(us []triageCandidate) []triageCandidate {
 		}
 		byRepo[u.repo] = append(byRepo[u.repo], u)
 	}
-	first := slices.Index(repos, r.Ready.Turn(repos))
+	turns := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !r.Profile.Has(repo) })
+	if len(turns) == 0 {
+		turns = repos
+	}
+	first := slices.Index(repos, r.Ready.Turn(turns))
 	repos = slices.Concat(repos[first:], repos[:first])
 	ordered := make([]triageCandidate, 0, len(us))
 	for round := 0; len(ordered) < len(us); round++ {
@@ -234,6 +254,11 @@ func (r *run) inTurn(us []triageCandidate) []triageCandidate {
 				ordered = append(ordered, byRepo[repo][round])
 			}
 		}
+	}
+	if r.Profile.InForce() {
+		slices.SortStableFunc(ordered, func(a, b triageCandidate) int {
+			return cmp.Or(trueFirst(r.objective(a.issue), r.objective(b.issue)), trueFirst(r.Profile.Has(a.repo), r.Profile.Has(b.repo)))
+		})
 	}
 	return ordered
 }

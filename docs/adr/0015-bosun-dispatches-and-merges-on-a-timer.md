@@ -55,3 +55,6 @@ already checks, through the lock, check, rename and commit of
 - Every action a pass takes lands in the note, so the day's jj history shows what bosun did
   and when.
 - Amends ADR 0003: a scheduled process acts without a human asking.
+- Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): the issues of the
+  profile the developer has in force rank between those an objective names and the tracker's priority,
+  and the developer may switch new dispatches off ([bosun.md](../bosun.md#profiles)).

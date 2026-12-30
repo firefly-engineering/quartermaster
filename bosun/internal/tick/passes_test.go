@@ -447,11 +447,38 @@ func TestTickServesEveryActiveProject(t *testing.T) {
 // a wrong mapping.
 func TestTickFailsClosedWhenProjectsCannotBeRead(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"active", "projects"} {
+	for _, verb := range []string{"active", "projects", "profile"} {
 		f := active(t)
 		f.wl.fail(verb+" ", "cannot say")
 		_, err := f.run()
 		wantError(t, err, "projects: worklog note "+verb+": cannot say")
 		f.calls.lack(t, "gh ")
 	}
+}
+
+// Switched off, a tick lists and starts no issue, and says so once, while the refresh, which publishes
+// what reported, the merges, the rituals and the pulse go on.
+func TestTickSwitchedOff(t *testing.T) {
+	t.Parallel()
+	f := setup(t, webTOML(t)+mergeTOML("o/r"))
+	f.web()
+	f.greenPR("issue-7")
+	f.wl.on("read ", `{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"r-7","repo":"o/r","state":"IN_REVIEW","dispatch":{"ws":"/w/issue-7"}}]}`)
+	f.rest.Set("repos/o/r/issues/7", "", `{"number":7,"title":"t","state":"open","labels":[]}`)
+	// GitHub refuses the merge, whose success would be waited for in real time: that it is asked is enough.
+	const merge = "api --method PUT repos/o/r/pulls/1/merge-async"
+	f.gh.fail(merge, "not now")
+	f.wl.on("profile ", `{"profile":"off","projects":[]}`)
+	out, err := f.run()
+	wantError(t, err, "not now")
+	if strings.Count(out, "bosun: switched off: starting nothing new") != 1 {
+		t.Errorf("output:\n%s", out)
+	}
+	f.calls.lack(t, "issue list", "worklog dispatch ")
+	f.calls.want(t, "worklog refresh ", "worklog rituals", merge, "worklog pulse ")
+
+	f.wl.on("profile ", `{"profile":"none","projects":[]}`)
+	_, err = f.run()
+	wantError(t, err, "not now")
+	f.calls.want(t, dispatched("web-5"))
 }

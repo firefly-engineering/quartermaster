@@ -374,6 +374,14 @@ func All(d Deps) []Tool {
 				"skips an inactive project and takes the list from here.",
 			Run: d.projectsActive,
 		},
+		Def[ProfileInput, ProfileOutput]{
+			Name: "profile", Verb: "profile",
+			Description: "Read what the developer chose that bosun works on, the profile property of Projects.md: a profile of the config " +
+				"([profile.<name>] projects), whose projects then go first, none (every project alike) or off (bosun starts nothing " +
+				"new; what runs goes on). A profile the config lacks is read as none and returned in unknown. With set it makes the " +
+				"choice, which bosun's next tick follows: only the developer decides that. bosun takes the choice from here.",
+			Run: d.profile,
+		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",
 			Description: "Send a work item's prompt block to the workspace its to= names, as `worklog send` does, " +

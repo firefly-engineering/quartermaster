@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -112,7 +113,7 @@ func Render(p viewmodel.Pulse) string {
 	if p.Cap > 0 {
 		cap = fmt.Sprint(p.Cap)
 	}
-	fmt.Fprintf(&b, "> **Pipeline** %d/%s agents running · %d queued · %d in review\n", p.Running, cap, p.Queue, p.InReview)
+	fmt.Fprintf(&b, pipelinePrefix+"%d/%s agents running · %d queued · %d in review\n", p.Running, cap, p.Queue, p.InReview)
 	fmt.Fprintf(&b, "> **On you** %d waiting · %d quick · %d deep\n", p.OnYou, p.Quick, p.Deep)
 	b.WriteString("> **Budgets**")
 	if len(p.Budgets) == 0 {
@@ -143,6 +144,52 @@ func Render(p viewmodel.Pulse) string {
 	}
 	fmt.Fprintf(&b, "%s%s\n", updatedPrefix, p.At.UTC().Format("2006-01-02 15:04 UTC"))
 	return b.String()
+}
+
+// profilePrefix starts the block's line about the profile, which goes above pipelinePrefix's.
+const (
+	profilePrefix  = "> **Profile** "
+	pipelinePrefix = "> **Pipeline** "
+)
+
+// ProfileLine is the pulse's line about p: the choice in force, then the others, each a link that makes
+// it. link gives a choice's URI, "" when the vault can run none: the line then says where to choose.
+func ProfileLine(p viewmodel.Profile, link func(choice string) string) string {
+	line := profilePrefix + p.String()
+	var links, names []string
+	for _, c := range p.Choices {
+		if c == p.InForce && p.Unknown == "" {
+			continue
+		}
+		names = append(names, "`"+c+"`")
+		if uri := link(c); uri != "" {
+			links = append(links, "["+c+"]("+uri+")")
+		}
+	}
+	if len(links) == len(names) {
+		return line + " · switch to " + strings.Join(links, " · ")
+	}
+	return line + " · set `" + profileKey + "` in [[" + strings.TrimSuffix(ProjectsFile, ".md") + "]] to " + strings.Join(names, ", ")
+}
+
+// WithProfile is block, a pulse's text, with line, a ProfileLine, in place of the one it has, or above
+// the pipeline when it has none. A block with neither is returned as it is.
+func WithProfile(block, line string) string {
+	lines := strings.Split(block, "\n")
+	starts := func(prefix string) int {
+		return slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
+	}
+	if i := starts(profilePrefix); i >= 0 {
+		lines[i] = line
+	} else if i := starts(pipelinePrefix); i >= 0 {
+		lines = slices.Insert(lines, i, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// PageWithProfile is WithProfile of the pulse of page, and whether that changed it.
+func PageWithProfile(page []byte, line string) ([]byte, bool) {
+	return WithPulse(page, WithProfile(pulseBody(page), line))
 }
 
 // HasPulse reports whether page has the pulse's markers, in order.

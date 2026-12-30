@@ -51,6 +51,13 @@ A **project** the developer leaves on from the **dashboard**, in `Projects.md` (
 no key): bosun works only on active projects among those it is configured for, and the views show only theirs. _Avoid_:
 enabled project, which is bosun's config.
 
+## Profile
+
+A named list of **projects** in the worklog's config, such as `work`. With one in force, chosen by the
+developer from the **dashboard**, bosun starts its projects' issues before any other's; it leaves no
+project out, unlike **active project**. In place of a profile the developer may choose `none`, every
+project alike, or `off`, nothing new started. Not a playpen profile, which is a sandbox's.
+
 ## Part
 
 A dated chunk of a project's day: a human session, an agent batch, or a land. An agent
