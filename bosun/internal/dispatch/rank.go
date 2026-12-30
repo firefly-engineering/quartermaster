@@ -26,6 +26,7 @@ type candidate struct {
 	kind      kind
 	repo      string        // the project it is dispatched in: its section, its cap, its weight
 	issue     tracker.Issue // a batch's: the best ranked of its group
+	retried   bool          // an issue it starts has an unresolved pick failure in backoff
 	objective bool          // an unsettled objective of today's note names it
 	inProfile bool          // its project is in the profile in force
 	weight    int           // its project's weight
@@ -56,11 +57,12 @@ func priority(is tracker.Issue) int {
 
 // rank orders cs in place, first pick first:
 //
-//  1. an issue an unsettled objective of today's note names;
-//  2. an issue of a project in the profile in force, if one is;
-//  3. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
-//  4. the project's weight, higher first;
-//  5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then
+//  1. untried candidates before due retries of a failed implement pick;
+//  2. an issue an unsettled objective of today's note names;
+//  3. an issue of a project in the profile in force, if one is;
+//  4. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
+//  5. the project's weight, higher first;
+//  6. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then
 //     its number (a beadwork task: its id), lowest first.
 //
 // A beadwork task's priority P0 to P4 has been mapped onto the same scale by its tracker
@@ -73,6 +75,7 @@ func rank(cs []candidate) { slices.SortStableFunc(cs, byRank) }
 // byRank compares two candidates in rank's order.
 func byRank(a, b candidate) int {
 	return cmp.Or(
+		trueFirst(!a.retried, !b.retried),
 		trueFirst(a.objective, b.objective),
 		trueFirst(a.inProfile, b.inProfile),
 		cmp.Compare(priority(a.issue), priority(b.issue)),

@@ -192,6 +192,9 @@ func TestFailWithWaitUntilAndFailure(t *testing.T) {
 	if _, ok := nilStore.Failure("pick "); ok {
 		t.Fatal("a nil store must have no failure")
 	}
+	if nilStore.Has("pick o/a o/a#1") {
+		t.Fatal("a nil store must not have any entry")
+	}
 	c := &clock{time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
 	s := open(t, c)
 	s.FailWith("pick o/a o/a#2", "err2")
@@ -210,6 +213,9 @@ func TestFailWithWaitUntilAndFailure(t *testing.T) {
 	}
 	if msg, ok := s.Failure("pick o/c "); !ok || msg != "" {
 		t.Fatalf("Failure(o/c) = (%q, %v), want (\"\", true)", msg, ok)
+	}
+	if !s.Has("pick o/a o/a#1") || s.Has("pick o/a o/a#10") || s.Has("pick o/a o/a#") {
+		t.Fatal("Has must match exact keys only")
 	}
 
 	// Round-trip through disk preserves the recorded error.
@@ -237,8 +243,14 @@ func TestFailWithWaitUntilAndFailure(t *testing.T) {
 	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err1" {
 		t.Fatalf("expired entry must still report Failure: (%q, %v)", msg, ok)
 	}
+	if !s.Has("pick o/a o/a#1") {
+		t.Fatal("expired entry must still report Has")
+	}
 
 	s.Forget("pick o/a o/a#1")
+	if s.Has("pick o/a o/a#1") {
+		t.Fatal("Has still true after forgetting #1")
+	}
 	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err2" {
 		t.Fatalf("after forgetting #1: Failure(o/a) = (%q, %v), want (err2, true)", msg, ok)
 	}

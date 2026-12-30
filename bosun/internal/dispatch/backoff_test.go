@@ -374,6 +374,7 @@ func TestFailedBatchBacksOffItsIssues(t *testing.T) {
 	if got, err := tick(5); err != nil || !slices.Equal(got, []string{"dispatch b-1 fresh"}) {
 		t.Fatalf("t=5m: dispatched %q, err %v; want b-1", got, err)
 	}
+	en.day.Items = append(en.day.Items, worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-1", State: vocab.InReview, Ref: "o/b#1"})
 	if !slices.ContainsFunc(en.day.Items, func(it worklog.Item) bool { return it.ID == "bosun-error-o-a" }) {
 		t.Fatalf("t=5m: bosun-error-o-a was closed: %+v", en.day.Items)
 	}
@@ -394,8 +395,8 @@ func TestFailedBatchBacksOffItsIssues(t *testing.T) {
 	if got, err := tick(10); err != nil || !slices.Equal(got, []string{"dispatch bosun-batch-a-1 fresh"}) {
 		t.Fatalf("t=10m: dispatched %q, err %v; want batch dispatched", got, err)
 	}
-	if store.Waiting(pickKey("o/a", ready("o/a", 1).Ref)) || store.Waiting(pickKey("o/a", ready("o/a", 2).Ref)) {
-		t.Error("batch members still backed off after successful dispatch")
+	if store.Has(pickKey("o/a", ready("o/a", 1).Ref)) || store.Has(pickKey("o/a", ready("o/a", 2).Ref)) {
+		t.Error("batch members still in backoff after successful dispatch")
 	}
 	if slices.ContainsFunc(en.day.Items, func(it worklog.Item) bool { return it.ID == "bosun-error-o-a" }) {
 		t.Errorf("t=10m: bosun-error-o-a stayed open: %+v", en.day.Items)
@@ -593,5 +594,201 @@ func TestPrunesPickBackoffWhenNoLongerReadyOrClaimed(t *testing.T) {
 	}
 	if slices.ContainsFunc(en.day.Items, func(it worklog.Item) bool { return strings.HasPrefix(it.ID, "bosun-error-") }) {
 		t.Fatalf("error event stayed open after hand start: %+v", en.day.Items)
+	}
+}
+
+// TestDueRetryRanksAfterUntriedIssues: a due retry (single issue or batch) ranks behind untried
+// candidates even when the retried project is an objective, in the profile, or higher weight,
+// bounding starvation for project-wide refusals (and even when backoff max equals the tick).
+func TestDueRetryRanksAfterUntriedIssues(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
+	bo := openBackoff(t, time.Hour, &now)
+
+	gh := trackertest.New(t)
+	gh.Add(ready("o/a", 1))
+	gh.Add(ready("o/b", 1))
+	cfg := ghCfg(1, "o/a", "o/b")
+	cfg.Projects["o/a"].Dispatch.Weight = 10
+	profile := worklog.Profile{Name: "focus", Projects: []string{"o/a"}}
+	n := &notes{
+		day:      worklog.Day{Objectives: []worklog.Objective{{Text: "ship o/a#1", State: vocab.Todo}}},
+		failDisp: map[string]error{"a-1": errors.New("identity unsandboxed")},
+	}
+
+	// Tick 0: o/a#1 fails and enters backoff (10m).
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("t=0m: want failure for o/a#1")
+	}
+
+	// Tick at 10m: o/a#1 is due again, yet untried o/b#1 (lower weight, outside profile, not an
+	// objective) takes the single slot instead of o/a#1 starving it.
+	now = start.Add(10 * time.Minute)
+	n.log = nil
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("t=10m: unexpected error: %v", err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch b-1 fresh"}) {
+		t.Fatalf("t=10m: dispatched %q, want untried b-1 before due retry a-1", got)
+	}
+
+	// Once o/b#1 is in review (no untried work left), o/a#1 is retried on the next tick.
+	n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/b", Kind: vocab.KindIssue, ID: "b-1", State: vocab.InReview, Ref: "o/b#1"})
+	n.failDisp = nil
+	n.log = nil
+	if err := (Pass{Notes: n, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Profile: profile}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("t=10m retry: unexpected error: %v", err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch a-1 fresh"}) {
+		t.Fatalf("t=10m retry: dispatched %q, want a-1 retried once no untried work remains", got)
+	}
+
+	// Batch retry also ranks after untried issues, even with backoff max == tick.
+	noBackoff := openBackoff(t, 5*time.Minute, &now)
+	ghBatch := trackertest.New(t)
+	ghBatch.Add(under(ready("o/a", 1), "o/a", 90))
+	ghBatch.Add(under(ready("o/a", 2), "o/a", 90))
+	ghBatch.Add(ready("o/b", 2))
+	nb := &notes{failDisp: map[string]error{"bosun-batch-a-1": errors.New("identity unsandboxed")}}
+	if err := (Pass{Notes: nb, GitHub: ghBatch, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err == nil {
+		t.Fatal("batch t=0: want failure")
+	}
+	now = now.Add(5 * time.Minute)
+	nb.log = nil
+	if err := (Pass{Notes: nb, GitHub: ghBatch, Out: &strings.Builder{}, Backoff: noBackoff}).Run(t.Context(), cfg); err != nil {
+		t.Fatalf("batch t=5m: unexpected error: %v", err)
+	}
+	if got := dispatched(nb); !slices.Equal(got, []string{"dispatch b-2 fresh"}) {
+		t.Fatalf("batch t=5m: dispatched %q, want untried b-2 before due batch retry", got)
+	}
+}
+
+// TestRitualsErrPreservesPickErrorEvent: when the rituals cannot be checked, a clean merge pass in
+// the same tick must not close the project's open pick error event (which would make the next tick
+// open a -again-2 record).
+func TestRitualsErrPreservesPickErrorEvent(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
+	bo := openBackoff(t, time.Hour, &now)
+
+	gh := trackertest.New(t)
+	gh.Add(ready("o/a", 1))
+	en := &eventNotes{notes: &notes{
+		failDisp: map[string]error{"a-1": errors.New("no machine has gpu")},
+		closed:   map[string]worklog.Item{},
+	}}
+	cfg := ghCfg(1, "o/a")
+
+	runTick := func(min int, ritualsErr error) error {
+		t.Helper()
+		now = start.Add(time.Duration(min) * time.Minute)
+		rec := events.New(nil)
+		// Simulate a clean auto-merge pass clearing Error for o/a before dispatch runs.
+		rec.Clear(events.Error, "o/a")
+		err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Events: rec, Backoff: bo, RitualsErr: ritualsErr}).Run(t.Context(), cfg)
+		if ferr := rec.Flush(t.Context(), en); ferr != nil {
+			t.Fatal(ferr)
+		}
+		return err
+	}
+
+	// Tick 0: o/a#1 fails -> bosun-error-o-a opens.
+	if err := runTick(0, nil); err == nil {
+		t.Fatal("t=0m: want pick failure")
+	}
+	// Tick 1 (5m): RitualsErr returns early; bosun-error-o-a must stay open despite merge's Clear.
+	if err := runTick(5, errors.New("worklog rituals failed")); err == nil {
+		t.Fatal("t=5m: want rituals error")
+	}
+	// Tick 2 (6m): normal backed-off tick -> same record id, no -again-2.
+	if err := runTick(6, nil); err != nil {
+		t.Fatalf("t=6m: unexpected error: %v", err)
+	}
+	var ids []string
+	for _, it := range en.day.Items {
+		if strings.HasPrefix(it.ID, "bosun-error-") {
+			ids = append(ids, it.ID)
+		}
+	}
+	if !slices.Equal(ids, []string{"bosun-error-o-a"}) {
+		t.Fatalf("open error ids = %v, want [bosun-error-o-a]", ids)
+	}
+}
+
+// TestPrunesPickBackoffForRemovedOrSwitchedOffProjects: pick entries of a project switched off or
+// removed from dispatch are pruned at the start of Run (leaving other projects and non-pick keys
+// alone), so switching the project back on neither raises the old error on a capped tick nor
+// continues the old doubled interval on a new failure.
+func TestPrunesPickBackoffForRemovedOrSwitchedOffProjects(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := start
+	bo := openBackoff(t, time.Hour, &now)
+	bo.Observe("merge o/a pr-1", "fp")
+
+	gh := trackertest.New(t)
+	gh.Add(ready("o/a", 1))
+	gh.Add(ready("o/b", 1))
+	en := &eventNotes{notes: &notes{
+		failDisp: map[string]error{"a-1": errors.New("old boom"), "b-1": errors.New("b boom")},
+		closed:   map[string]worklog.Item{},
+	}}
+
+	// Tick 0: both o/a#1 and o/b#1 fail (10m wait each).
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: bo}).Run(t.Context(), ghCfg(2, "o/a", "o/b")); err == nil {
+		t.Fatal("t=0m: want failures")
+	}
+
+	// Switch o/a off (only o/b stays in cfg): o/a's pick key is pruned; o/b's and merge's stay.
+	now = start.Add(5 * time.Minute)
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Off: []string{"o/a"}}).Run(t.Context(), ghCfg(2, "o/b")); err != nil {
+		t.Fatalf("t=5m: unexpected error: %v", err)
+	}
+	if bo.Has(pickKey("o/a", ready("o/a", 1).Ref)) {
+		t.Fatal("o/a pick entry was not pruned when switched off")
+	}
+	if !bo.Has(pickKey("o/b", ready("o/b", 1).Ref)) {
+		t.Fatal("active project o/b pick entry was pruned")
+	}
+	if !bo.Has("merge o/a pr-1") {
+		t.Fatal("non-pick key was pruned")
+	}
+
+	// Switch o/a back on while capped: must not raise the old error.
+	en.day.Items = []worklog.Item{{
+		Repo: "o/b", Kind: vocab.KindIssue, ID: "b-run", State: vocab.InProgress, Ref: "o/b#9",
+		Dispatch: &vocab.Marker{Ws: "/w/b-run"}, Phase: vocab.PhaseWorking,
+	}}
+	rec := events.New(nil)
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Events: rec, Backoff: bo}).Run(t.Context(), ghCfg(1, "o/a")); err != nil {
+		t.Fatalf("t=5m capped: %v", err)
+	}
+	if err := rec.Flush(t.Context(), en); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(en.day.Items, func(it worklog.Item) bool { return strings.HasPrefix(it.ID, "bosun-error-") }) {
+		t.Fatalf("re-enabled capped project raised stale error: %+v", en.day.Items)
+	}
+
+	// A new failure on o/a#1 starts fresh at 2*tick (10m), not doubled 20m.
+	en.day.Items = nil
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: bo}).Run(t.Context(), ghCfg(1, "o/a")); err == nil {
+		t.Fatal("want fresh failure for o/a#1")
+	}
+	if next, ok := bo.WaitUntil(pickKey("o/a", ready("o/a", 1).Ref)); !ok || !next.Equal(now.Add(10*time.Minute)) {
+		t.Fatalf("WaitUntil = (%v, %v), want %v (fresh 10m interval)", next, ok, now.Add(10*time.Minute))
+	}
+
+	// Switching every dispatch project off (empty cfg, Off only) also prunes remaining pick entries.
+	if err := (Pass{Notes: en, GitHub: gh, Out: &strings.Builder{}, Backoff: bo, Off: []string{"o/a", "o/b"}}).Run(t.Context(), ghCfg(1)); err != nil {
+		t.Fatalf("all off: %v", err)
+	}
+	if bo.Has(pickKey("o/a", ready("o/a", 1).Ref)) || bo.Has(pickKey("o/b", ready("o/b", 1).Ref)) {
+		t.Fatal("pick entries remained after all projects switched off")
+	}
+	if !bo.Has("merge o/a pr-1") {
+		t.Fatal("non-pick key was pruned when all projects switched off")
 	}
 }

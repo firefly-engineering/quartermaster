@@ -112,7 +112,8 @@ func (s *Store) Observe(key, fingerprint string) {
 
 // FailWith records that a try of key failed with reason: it waits twice base, then twice as long
 // after each failure that follows, up to the cap, until Forget or Prune. Twice base is so that
-// the next tick does not try it again. Active does not shorten the wait, and a failure is no change.
+// the next tick does not try it again when the cap exceeds base. Active does not shorten the wait,
+// and a failure is no change.
 func (s *Store) FailWith(key, reason string) {
 	if s == nil {
 		return
@@ -144,6 +145,15 @@ func (s *Store) WaitUntil(key string) (time.Time, bool) {
 // Waiting reports whether key, which failed, is still to be left alone, Active or not.
 func (s *Store) Waiting(key string) bool {
 	_, ok := s.WaitUntil(key)
+	return ok
+}
+
+// Has reports whether key has an entry in the store (waiting or due).
+func (s *Store) Has(key string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.entries[key]
 	return ok
 }
 

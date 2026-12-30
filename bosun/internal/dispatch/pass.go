@@ -145,9 +145,28 @@ func (r *run) noteReady(key string, issues []tracker.Issue) {
 	}
 }
 
+// raisePickFailures re-raises the error event for each project in repos that has an unresolved
+// implement pick failure in backoff, so an early return does not let another pass's clear close it.
+func (p Pass) raisePickFailures(repos []string) {
+	for _, repo := range repos {
+		if msg, ok := p.Backoff.Failure(pickRepoPrefix(repo)); ok {
+			p.Events.Raise(events.PickFailed(repo, msg))
+		}
+	}
+}
+
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
 // project or issue is reported in the error, joined with the others, and the pass goes on.
 func (p Pass) Run(ctx context.Context, cfg config.Config) error {
+	// A project that no longer dispatches drops its pick backoff entries.
+	p.Backoff.Prune(func(k string) bool {
+		repo, ok := strings.CutPrefix(k, pickPrefix)
+		if !ok {
+			return true
+		}
+		repo, _, _ = strings.Cut(repo, " ")
+		return cfg.Projects[repo].Dispatch != nil
+	})
 	var repos []string
 	for repo, pr := range cfg.Projects {
 		if pr.Dispatch != nil {
@@ -158,29 +177,27 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		return nil
 	}
 	slices.Sort(repos)
-	if p.RitualsErr != nil {
-		return fmt.Errorf("dispatch: the rituals could not be checked, so nothing is dispatched this tick: %w", p.RitualsErr)
-	}
-
-	day, err := p.Notes.Day(ctx)
-	if err != nil {
-		return fmt.Errorf("dispatch: %w", err)
-	}
 	if p.Events == nil {
 		p.Events = events.Discard
 	}
 	opted := repos
 	repos = slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return p.Held[repo] })
+	if p.RitualsErr != nil {
+		p.raisePickFailures(repos)
+		return fmt.Errorf("dispatch: the rituals could not be checked, so nothing is dispatched this tick: %w", p.RitualsErr)
+	}
+
+	day, err := p.Notes.Day(ctx)
+	if err != nil {
+		p.raisePickFailures(repos)
+		return fmt.Errorf("dispatch: %w", err)
+	}
 	r := &run{Pass: p, cfg: cfg, day: day, opted: opted, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, pickFailed: map[string]string{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
-		for _, repo := range repos {
-			if msg, ok := r.Backoff.Failure(pickRepoPrefix(repo)); ok {
-				r.Events.Raise(events.PickFailed(repo, msg))
-			}
-		}
+		r.raisePickFailures(repos)
 		return r.say(r.gate.sayGlobal())
 	}
 	r.paceQuota(ctx)
@@ -220,7 +237,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	if !held {
 		cs = r.picks(ctx, r.unheld(repos), left)
 	}
-	n := slices.IndexFunc(cs, func(c candidate) bool { return !c.objective && !c.inProfile })
+	n := slices.IndexFunc(cs, func(c candidate) bool { return c.retried || !c.objective && !c.inProfile })
 	if n < 0 {
 		n = len(cs)
 	}
@@ -1162,6 +1179,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	}
 	c := m.candidate
 	c.tier = own
+	c.retried = r.Backoff.Has(pickKey(m.repo, m.issue.Ref))
 	c.run = func(ctx context.Context) error {
 		id, err := r.ensureRecord(ctx, m)
 		if err != nil {

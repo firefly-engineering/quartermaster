@@ -720,17 +720,19 @@ unset no state is kept, no event is raised and an open one is closed.
 
 Candidates are ranked, and the first take the free slots:
 
-1. an issue an unsettled (not `DONE` or `DROPPED`) objective of today's note names, by its ref
+1. untried candidates before due retries of a failed implement pick (any candidate whose issue, or
+   any member of a batch, has an unresolved `pick` entry in [`backoff.json`](#backoff));
+2. an issue an unsettled (not `DONE` or `DROPPED`) objective of today's note names, by its ref
    (`acme/web#7`, `acme/ENG-12`, `jira:acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear and Jira its bare
    identifier (`ENG-12`) and for a private task its bare id (`bw-a1b2`), as a
    whole word: `acme/web#7` is not in `acme/web#70`, nor `bw-a1b2` in its child `bw-a1b2.1`;
-2. an issue of a project in the [profile](#profiles) in force, when one is;
-3. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
+3. an issue of a project in the [profile](#profiles) in force, when one is;
+4. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
    GitHub's issues always have, sort last). Beadwork's P0 is urgent, P1 high, P2 medium, and P3
    and P4 low; a task with no priority sorts with the none. Jira's Highest is urgent, High high, Medium
    medium, Low and Lowest low, and a priority of another name is none;
-4. the project's `weight`, higher first;
-5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then its
+5. the project's `weight`, higher first;
+6. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then its
    number, lowest (oldest) first, then a private task's id.
 
 A batch ranks among the single issues as the best of its [group](#related-issues).
@@ -755,14 +757,16 @@ A dispatch that fails still takes its slot for the pass, so a broken setup (rex 
 most `max` issues a pass, not every ready one. A failed implement pick is then backed off
 ([`backoff.json`](#backoff), key `pick <project> <ref>`, and for a batch each issue it would
 have started): twice the tick interval, doubling up to `[backoff] max`, active or not, until a
-dispatch of it succeeds or the project is fully listed and the issue is no longer ready or has
-been claimed. While backed off it is not tried, takes no slot, prints one line naming the issue
-and when it is next tried (`dispatch: o/web#12: backed off until <RFC3339>`), and is left out
-when [grouping](#related-issues) so independent siblings still group and start while dependents
-wait on it as an open blocker; the project's `error` event stays open with backoff wording across
-backed-off, capped or held ticks (even after the wait ends while the project is not retried), and
-the stale-skip clock keeps running. A wait — a full environment, an unprepared template, busy
-machines or a record claimed meanwhile — is not a failure and is not backed off.
+dispatch of it succeeds, the project leaves dispatch (switched off or removed), or the project is
+fully listed and the issue is no longer ready or has been claimed. While backed off it is not
+tried, takes no slot, prints one line naming the issue and when it is next tried
+(`dispatch: o/web#12: backed off until <RFC3339>`), and is left out when [grouping](#related-issues)
+so independent siblings still group and start while dependents wait on it as an open blocker; once
+due again it ranks after untried candidates so due retries never starve untried work. The
+project's `error` event stays open with backoff wording across backed-off, capped, held or
+ritual-error ticks (even after the wait ends while the project is not retried), and the stale-skip
+clock keeps running. A wait — a full environment, an unprepared template, busy machines or a record
+claimed meanwhile — is not a failure and is not backed off.
 
 For each project the pick step finds at a cap, the pass prints one line naming the project,
 which cap, the count against it and the records holding the slots:
@@ -1056,11 +1060,14 @@ The batch's tier is its members' when they share one, else `complex-implementati
 its record's own, else the one its label or project gives. The rituals and the quota
 hold a batch by its own tier, not by its members'.
 
-A dispatch that fails leaves the batch and its members `TODO` and backs off each member
-([backoff](#backoff)); while backed off they are left out of grouping so independent siblings
-still group and start while dependents wait on them as open blockers. Once their backoff is over,
-a later pass groups them again, rewriting the batch or dropping it (`DROPPED`) when its issues now
-go otherwise. A member claimed since the read is a skip, never an error.
+A dispatch that fails leaves the batch and its members `TODO` and backs off each member with the
+same wait ([backoff](#backoff)); while backed off they are left out of grouping so other
+independent siblings still group and start while dependents wait on them as open blockers. Once
+their backoff is over, members of the failed batch come due together and a later pass groups them
+again, rewriting the batch or dropping it (`DROPPED`) when its issues now go otherwise. If only
+one member caused the failure (for example a `needs` label no machine has), its siblings in that
+batch stay held with it on each retry until that member is fixed, loses `ready-for-agent`, or is
+opted out of batching (`no-batch`). A member claimed since the read is a skip, never an error.
 
 ### A Linear issue with no repo
 
@@ -1400,24 +1407,30 @@ unparsable file is an empty state, and costs only a read of everything.
 The trade-off is latency: **a comment on a quiet PR may wait up to the cap before bosun sees it**
 (2 hours by default), and so may a check turning red on one nobody pushed to, or a stack that
 became mergeable by a change outside what bosun reads. A ref that changes is read every tick again
-once bosun has seen the change. To see a PR sooner, delete its entry or the file; to have no
-backoff, set `max` to the tick.
+once bosun has seen the change. To see a PR sooner, delete its entry or the file; setting `max` to
+the tick turns off backoff for PRs and failed dispatches alike, so failed triages and implement
+picks become due on the next tick (a due implement retry still ranks after untried candidates, so
+untried work is tried first).
 
 A [triage whose agent failed to start](#order-and-starts), and a [failed implement pick](#caps)
 (each issue of a failed batch included), are backed off in the same file: the first wait is
-twice the tick interval, doubling up to `[backoff] max`, so the next tick leaves it, and being
-active does not shorten it. A successful dispatch forgets the entry; a pick entry also records
-its last error (to keep the project's `error` event naming it) and is pruned when the project is
-fully listed and the issue is no longer ready or has been claimed.
+twice the tick interval (capped by `[backoff] max`), doubling up to `[backoff] max`, so when
+`max` exceeds the tick the next tick leaves it, and being active does not shorten it. A successful
+dispatch forgets the entry; a pick entry also records its last error (to keep the project's
+`error` event naming it) and is pruned when the project leaves dispatch (switched off or removed)
+or when the project is fully listed and the issue is no longer ready or has been claimed.
 
 The same latency trade-off applies to failed picks: every unclassified dispatch error is backed
 off per issue, not only permanent configuration refusals. A passing shared fault (such as rex
 down for an hour) puts up to `max` tried issues into backoff each tick, so after recovery those
 issues may wait up to `[backoff] max` before bosun retries them unless started by hand or their
 entries are dropped from `backoff.json`. Backoff is per issue rather than per project so a
-per-issue failure (needs no machine has, a stale workspace) does not hold back healthy issues of
-the same project; a project-wide refusal (such as an identity that can only run unsandboxed) still
-spends a slot per ranked issue as each enters backoff before other projects take those slots.
+per-issue failure (needs no machine has, a stale workspace) does not hold back unrelated healthy
+issues of the same project; within a failed batch, however, all members share the same backoff
+wait and regroup when due, so one failing member holds its batch siblings until fixed or opted out
+with `no-batch`. A project-wide refusal (such as an identity that can only run unsandboxed) still
+spends a slot per untried ranked issue as each enters backoff, after which due retries rank behind
+untried candidates so other projects' untried work is not starved.
 
 ```toml
 [backoff]

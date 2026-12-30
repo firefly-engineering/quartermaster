@@ -87,6 +87,27 @@ func TestRankStableOnTies(t *testing.T) {
 	}
 }
 
+// TestRankRetriedAfterUntried: due retries rank after all untried candidates, even when the retry
+// is an objective, in the profile, or higher priority/weight, while still ranking among themselves.
+func TestRankRetriedAfterUntried(t *testing.T) {
+	t.Parallel()
+	cs := []candidate{
+		{repo: "o/a", retried: true, objective: true, inProfile: true, weight: 10, issue: lin("ENG", 1, 1)},
+		{repo: "o/a", retried: true, weight: 5, issue: gh("o/a", 2, 0)},
+		{repo: "o/z", weight: -1, issue: gh("o/z", 9, 0)},
+		{repo: "o/b", inProfile: true, issue: gh("o/b", 3, 0)},
+	}
+	rank(cs)
+	var got []string
+	for _, c := range cs {
+		got = append(got, c.issue.Ref.String())
+	}
+	want := []string{"o/b#3", "o/z#9", "acme/ENG-1", "o/a#2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("order\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestChoose(t *testing.T) {
 	t.Parallel()
 	impl := func(repo string, n int) candidate {

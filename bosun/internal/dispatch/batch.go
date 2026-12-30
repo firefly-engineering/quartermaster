@@ -116,6 +116,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 	}
 	c := best
 	c.tier = tier
+	c.retried = slices.ContainsFunc(ms, func(m member) bool { return r.Backoff.Has(pickKey(repo, m.issue.Ref)) })
 	for _, m := range ms {
 		c.members = append(c.members, m.issue)
 	}
