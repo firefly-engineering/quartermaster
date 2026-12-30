@@ -161,7 +161,7 @@ func (d Deps) RitualExec(ctx context.Context, date, name string) (RitualRan, err
 	if d.Act == nil {
 		return RitualRan{}, errors.New("ritual: no way to run an action")
 	}
-	ran := RitualRan{ActionErr: d.Act(ctx, r.Action.Argv)}
+	ran := RitualRan{ActionErr: d.Act(ctx, "", r.Action.Argv)}
 	ran.State, err = d.RitualCheck(ctx, date, name)
 	return ran, err
 }

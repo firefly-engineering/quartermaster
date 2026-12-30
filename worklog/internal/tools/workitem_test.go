@@ -783,8 +783,8 @@ func TestAttentionReadsRecords(t *testing.T) {
 		{Project: "acme/web", Item: "web-22", Title: "port the cache", State: "WAITING", Why: "stuck", Text: "the agent cannot build it", Tier: "design", Ref: "acme/web#22"},
 		{Project: "acme/web", Item: "web-24", Title: "idle worker", State: "WAITING", Why: "stalled", Text: "the worker went idle"},
 		{Project: "acme/web", Item: "web-30", Title: "flaky test", State: "TODO", Why: "triage", Ref: "acme/web#30"},
-		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "publish refused", Text: "review: the reviewer's blocking recommendations: a.go:1: a new network call",
-			Choices: []string{"send back", "publish anyway"}},
+		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "review before publishing", Text: "review: the reviewer's blocking recommendations: a.go:1: a new network call",
+			Choices: []string{"review", "send back"}},
 		{Project: "acme/web", Item: "web-43", Title: "closed tab", State: "WAITING", Why: "exited", Text: "pane w1/p9 is gone"},
 		{Item: "ritual-login", Title: "login", State: "TODO", Why: "ritual"},
 	}

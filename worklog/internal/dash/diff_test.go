@@ -16,7 +16,7 @@ state: WAITING
 kind: issue
 title: Changes the CI
 repo: acme/web
-summary: "publish refused: deny: ci.yml matches the deny glob ci*"
+summary: "review before publishing: deny: ci.yml matches the deny glob ci*"
 ws: /ws/web-1
 phase: refused
 gate: deny
@@ -25,7 +25,7 @@ refusal: {count: 1, paths: [{path: ci.yml, added: 6, removed: 0}], base: "12", h
 `
 
 // The detail of a refused run asks its question and shows the diff once it is read, again for
-// another refusal; the menu and the confirmation ask the same.
+// another refusal; the menu asks the same, and neither speaks of a refusal.
 func TestRefusedRunShowsItsDiff(t *testing.T) {
 	t.Parallel()
 	o, vault := fixture(t)
@@ -47,13 +47,12 @@ func TestRefusedRunShowsItsDiff(t *testing.T) {
 	on(t, m, "web-1")
 	const question = "This run changed 1 file agents may not change without you: ci.yml (+6 -0)."
 	typed(m, "a")
-	shows(t, m, question, "1 send back")
-	typed(m, "2")
-	shows(t, m, "publish anyway web-1?", question, "Publish anyway opens the PR", "past the deny, size, review gates")
+	shows(t, m, question, "Review opens the whole change", "1 review", "2 send back")
 	typed(m, "esc")
 
 	cmd := typed(m, "enter")
 	shows(t, m, "== It asks ==", question, "being read", "matches the deny glob")
+	lacks(t, m, "refused", "anyway")
 	if cmd == nil {
 		t.Fatal("no diff is read")
 	}

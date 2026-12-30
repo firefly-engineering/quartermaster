@@ -249,7 +249,7 @@ func TestActionFormula(t *testing.T) {
 	f := action()
 	for _, want := range []string{
 		`run.isEmpty()`, `state == "DONE"`, `state == "DROPPED"`, `link(run, `,
-		`if(state == "IN_REVIEW" && pr.isEmpty() == false, "🔍 review"`, `if(kind == "ritual", link(run, "🔁 ritual")`, `blocked == true`, `"⤴ jump"`, `"▶ " + route`, `"💬 discuss"`,
+		`if(state == "IN_REVIEW" && pr.isEmpty() == false || `, `, "🔍 review", if(`, `if(kind == "ritual", link(run, "🔁 ritual")`, `blocked == true`, `"⤴ jump"`, `"▶ " + route`, `"💬 discuss"`,
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("action formula lacks %s: %s", want, f)
@@ -257,19 +257,19 @@ func TestActionFormula(t *testing.T) {
 	}
 }
 
-// A refused run's row links its two choices, each where record.Choices has it, and never jumps.
+// A stopped run's row links its choices, each where record.Choices has it, and never jumps.
 func TestChoiceFormulas(t *testing.T) {
 	t.Parallel()
 	const refusal = `(state == "WAITING" && (phase == "refused" || (phase.isEmpty() && publish == "refused")) && ws.isEmpty() == false)`
 	const gates = `(gate == "deny" || gate == "size" || gate == "review" || (phase.isEmpty() && publish == "refused" && ` +
 		`(summary.isEmpty() == false && (summary.startsWith("publish refused: deny: ") || summary.startsWith("publish refused: size: ") || summary.startsWith("publish refused: review: ")))))`
-	if f, want := publishAnyway(), `if(run.isEmpty() || !(`+refusal+` && `+gates+`), "", link(run + "--publish-anyway", "⏫ publish anyway"))`; f != want {
-		t.Errorf("publish anyway:\n%s\nwant\n%s", f, want)
+	if f, want := sendBack(), `if(run.isEmpty() || !(`+refusal+` && `+gates+`), "", link(run + "--send-back", "↩ send back"))`; f != want {
+		t.Errorf("send back:\n%s\nwant\n%s", f, want)
 	}
-	if f, want := action(), `if(`+refusal+`, link(run + "--send-back", "↩ send back"), link(run, `; !strings.Contains(f, want) {
+	if f, want := action(), `if(`+refusal+` && !`+gates+`, link(run + "--send-back", "↩ send back"), link(run, `; !strings.Contains(f, want) {
 		t.Errorf("action:\n%s\nlacks\n%s", f, want)
 	}
-	if f, want := ask(), `if(`+refusal+`, if(refusal.isEmpty(), "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + if(summary.isEmpty(), "", summary), `; !strings.HasPrefix(f, want) {
+	if f, want := ask(), `if(`+refusal+`, if(refusal.isEmpty(), if(`+gates+`, "Review it before it is published, or send it back", "Send it back") + ". " + if(summary.isEmpty(), "", summary), `; !strings.HasPrefix(f, want) {
 		t.Errorf("ask:\n%s\nlacks\n%s", f, want)
 	}
 }
@@ -288,7 +288,7 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 	for _, v := range b.Views[:len(viewmodel.PageSections)] {
 		cols := []string{record.KeyRepo, formulaAction, formulaModel, formulaAge}
 		if v.Name == viewmodel.SectionWaiting {
-			cols = []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
+			cols = []string{formulaWait, formulaSendBack, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
 		}
 		for _, col := range cols {
 			if !slices.Contains(v.Order, col) {

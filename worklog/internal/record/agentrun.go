@@ -308,9 +308,11 @@ func (a *AgentRun) waits(summary string) {
 		a.Phase = p
 		return
 	}
-	switch {
-	case strings.HasPrefix(summary, RefusedPrefix):
+	if _, ok := cutStopped(summary); ok {
 		a.refusedBy(summary)
+		return
+	}
+	switch {
 	case strings.HasPrefix(summary, ReportRefusedPrefix):
 		a.Phase = PhaseRefusedReport
 	case strings.HasPrefix(summary, StalledPrefix):
@@ -323,7 +325,8 @@ func (a *AgentRun) waits(summary string) {
 // refusedBy is a refused publish whose gate, and why its reviewer stopped, only summary says.
 func (a *AgentRun) refusedBy(summary string) {
 	a.Phase, a.Refusal = PhaseRefused, nil
-	rest, ok := strings.CutPrefix(summary, RefusedPrefix+" ")
+	rest, _ := cutStopped(summary)
+	rest, ok := strings.CutPrefix(rest, " ")
 	if !ok {
 		return
 	}

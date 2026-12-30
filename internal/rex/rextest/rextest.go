@@ -295,6 +295,7 @@ func (f *Fake) Edit(edit func(*State)) {
 //	new <label> <cwd>
 //	window new <session> <label> <cwd>
 //	window run <session> <label> <cwd> <argv, space-joined>
+//	window once <the same>, for a tab that closes when argv exits
 //	run <session> <argv, space-joined>
 //	cp <source> <destination>
 //
@@ -638,6 +639,7 @@ type call struct {
 	label, cwd, text string
 	server           string // the one -S names
 	recursive        bool
+	keepOpen         bool     // of a tab with a program: it outlives it
 	argv             []string // what run runs
 }
 
@@ -666,7 +668,11 @@ func (c call) String() string {
 	case "cp":
 		return "cp " + c.text + " " + c.target
 	case "window run":
-		return "window run " + c.session + " " + c.label + " " + c.cwd + " " + c.text
+		name := "window once "
+		if c.keepOpen {
+			name = "window run "
+		}
+		return name + c.session + " " + c.label + " " + c.cwd + " " + c.text
 	}
 	return c.name + " " + pane
 }
@@ -769,7 +775,9 @@ func parse(args []string) (call, error) {
 			c.recursive = true
 		case "--wait":
 			waits = true
-		case "--json", "--focus=false", "--keep-open", "--trim", "--unwrap":
+		case "--keep-open":
+			c.keepOpen = true
+		case "--json", "--focus=false", "--trim", "--unwrap":
 		default:
 			words = append(words, a)
 		}

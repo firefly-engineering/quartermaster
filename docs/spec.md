@@ -62,7 +62,7 @@ One binary, several subcommands:
 | `worklog dash` | the dashboard in a terminal, live: its sections, the pulse, a record's detail, and every action a row offers; refused with the `terminal` surface off ([§4.6], [ADR 0031]) |
 | `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
-| `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
+| `worklog review [--date <date>] [--hold] <record-id>` | the program of the tab a ▶ opens on an `IN_REVIEW` record, or on a run to review before it is published: tuicr on its PR, or on the run's change, then the comments to the worker, or a merge, or the publish, asked for. `--hold` keeps a failure or a warning on screen until enter ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog environment prepare <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, and print what it did ([§9.2], [ADR 0032]) |
 | `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
@@ -1127,7 +1127,7 @@ no view shows. Code: `worklog/internal/record`.
 | `conflict_round` | number | how many times the run was sent back to its worker because its first publish would conflict with trunk: what caps that loop ([§9.2]). The claim that sends it back counts it, and any other claim drops it; absent with none |
 | `decisions` | list | the decisions the run asked of a model ([§9.4]), in order, no answer included: each one's `name` (`worth_reworking` or `nothing_new`), `round` (the review round, for `nothing_new`), `question`, `answer` (`yes` or `no`) with its `probability`, or the `cause` of there being none (`capped`, `unsure` or `failed`) with a `reason` of one line, and `backend`. It holds no text of what was judged. Absent with none |
 | `gate`, `reviewer_stopped` | string | what stops the run. With `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why. Otherwise `gate` alone, the reason the summary was written for, so that it is written once for each: with `phase: refused-report` why the report was refused (`report skipped: …`), with `awaiting` or `review` what the publish was last held for (`signing failed: …`) |
-| `refusal` | mapping | with `phase: refused`, what the run's question is made of ([§4.6]), written with the refusal and never read out of the summary: `paths`, the files gate `deny` refused, at most 5, each with its `path`, the lines `added` and `removed`, `binary`, and `shown`, the name the question gives a path that is not plain as it is ([§4.6]); `count`, all of those files, or what is over the `limit` of gate `size`, counted `of` `files` or `lines`, or the open `blocking` recommendations of gate `review`; `reason`, what is wrong where no `count` says it; `oversize`, `blocking` and `unreviewed`, each `true` for what *publish anyway* would pass besides the `gate`: the size limit, open `blocking` recommendations, or a review the run is to have and has not had; and `base` and `head`, the commits the refused changes lie between. Absent on a record refused before this key |
+| `refusal` | mapping | with `phase: refused`, what the run's question is made of ([§4.6]), written with the refusal and never read out of the summary: `paths`, the files gate `deny` refused, at most 5, each with its `path`, the lines `added` and `removed`, `binary`, and `shown`, the name the question gives a path that is not plain as it is ([§4.6]); `count`, all of those files, or what is over the `limit` of gate `size`, counted `of` `files` or `lines`, or the open `blocking` recommendations of gate `review`; `reason`, what is wrong where no `count` says it; `oversize`, `blocking` and `unreviewed`, each `true` for what publishing it once reviewed would pass besides the `gate`: the size limit, open `blocking` recommendations, or a review the run is to have and has not had; and `base` and `head`, the commits the refused changes lie between. Absent on a record refused before this key |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `ticket_point` | `in_progress`, `in_review` or `done` | the last point of the work that `refresh` has answered on the record's Jira ticket ([§6], [ADR 0034]), with a move or by finding none to make, so that each is answered once; dropped by a reopen. A housekeeping key, which does not count as a change (`changed`) |
 | `reopened` | RFC 3339 time | when the issue was reopened on its tracker, as bosun last answered by reopening the record, so that one reopening starts it once |
@@ -1158,7 +1158,7 @@ for `awaiting`:
 | `refused-report` | idle or gone, its report failed a check (`stalled: report skipped: …`) | yes | yes | no |
 | `awaiting` | its changes wait to be published | no | no | no |
 | `review` | they wait on the reviewer's recommendations; `pane` is the reviewer's | no | no | yes |
-| `refused` | the publisher refused them (`publish refused: …`); `worklog publish` may try again | no | yes | no |
+| `refused` | the publisher stopped them (`publish refused: …`, or `review before publishing: …` where the developer may pass the gate); `worklog publish` may try again | no | yes | no |
 | `published` | the publisher pushed them | no | no | no |
 
 **The run's stage** (`stage`) is beside the phase, and like it is written by the run module (but
@@ -1299,19 +1299,20 @@ closes. A row has the actions of its record, whichever section it is in, the fir
 | Action | Offered on | Command |
 |---|---|---|
 | `send`, `discuss` | an open record that has none of the others first: `send` with a prompt block, else `discuss` | `worklog send … <id>` |
-| `review` | `IN_REVIEW` with a `pr` | the same |
+| `review` | `IN_REVIEW` with a `pr`, or a run to review before it is published, one stopped at a gate `--force` passes | the same |
 | `jump` | `blocked`, with a `pane`, unless `phase: refused` | the same |
 | `ritual` | a ritual whose action is a command; one whose action is a sentence offers nothing | the same |
-| `send back`, `publish anyway` | a refused run, instead of any other ([§9.1]); publishing asks for confirmation | `worklog send … <id>--send-back`, `<id>--publish-anyway` |
+| `send back` | a run the publisher stopped, instead of any but `review` ([§9.1]) | `worklog send … <id>--send-back` |
 | `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note … transition`, to `WAITING` with the summary `answer: <text>`, one line ([bosun](bosun.md#once-per-state)) |
 
-**A refused run asks a question** (`Row.Question`), made of its `gate` and its `refusal` ([§4.5]), and it is
+**A stopped run asks a question** (`Row.Question`), made of its `gate` and its `refusal` ([§4.5]), and it is
 the row's ask wherever one is shown: in Obsidian's `ask` formula, in `worklog dash` (the row, the
-record's detail, the menu of its actions and the confirmation), in `attention` and in `worklog publish --force
---confirm`. It names no glob. After it comes what each choice offered does: *publish anyway* opens the PR
-as the worker left it, *send back* starts the worker again with the refusal as its instruction. Before
-that it says what else publishing would pass: that the change is also too large, that `blocking`
-recommendations are open too, or that the changes have not been reviewed.
+record's detail and the menu of its actions) and in `attention`. It names no glob. One stopped at a gate `--force`
+passes (*deny*, *size*, *review*) is **to be reviewed before it is published** (`Record.ToReview`), and is never
+told of as refused: the question says what stopped it, then what else publishing would pass (that the change is
+also too large, that `blocking` recommendations are open too, or that no reviewer has read the changes), then
+what each choice does. *Review* opens the whole change ([§9.1]), *send back* starts the worker
+again with what stopped it as its instruction. One stopped at any other gate is refused, and is only sent back.
 
 A path is a name the worker chose. One of more than 80 characters, or with any but ASCII letters, digits
 and `._-/+@`, is named in quotes, its middle cut out and what is not printable, or could make a link or
@@ -1319,31 +1320,30 @@ HTML of it, shown as `U+FFFD`. That form is on the record (`shown`), so both sur
 
 | Gate | The question |
 |---|---|
-| `deny` | This run changed N files agents may not change without you: `<path> (+added -removed)`, …, "and others" past 5. Publish it as it is, or send it back to be redone without them? |
-| `size` | This run changed N files (or lines), more than the M it may change without you. Publish it as it is, or send it back to be made smaller? |
-| `review`, with open `blocking` items | N blocking recommendations of this run's reviewer are open. Publish it and ignore them, or send it back to have them fixed? |
-| `review`, with no review | This run's changes were not reviewed: `<reason>`. Publish them unreviewed, or send them back? |
+| `deny` | This run changed N files agents may not change without you: `<path> (+added -removed)`, …, "and others" past 5. |
+| `size` | This run changed N files (or lines), more than the M it may change without you. |
+| `review`, with open `blocking` items | N blocking recommendations of this run's reviewer are open. |
+| `review`, with no review | This run's changes were not reviewed: `<reason>`. |
 | `bookmarks`, `branch`, `project`, `format`, `sign` | what is wrong, in words of the gate's own, and the reason. This cannot be published anyway. Send it back? |
 
 A gate with no words of its own, and a record with no `refusal`, ask as before there was one: the choices
-offered, then the summary, `Send it back, or publish it anyway. publish refused: …`.
+offered, then the summary, `Review it before it is published, or send it back. review before publishing: …`.
 
-A record's detail in `worklog dash`, and `worklog publish --force --confirm`, also show the **diff** of the
+A record's detail in `worklog dash` also shows the **diff** of the
 files the `refusal` names (`run.Deps.RefusedDiff`), or why it cannot be shown. It is read from the run's
 environment (`Collect`) into a repository made for it and removed after, between the `refusal`'s
 commits, with no lock and nothing written to the project. It is hostile text: git reads
 it with no attributes of the run's, no external diff and no textconv, every control and formatting
 character is shown as `U+FFFD`, and at most 200 lines of 300 characters are shown. A file over 1 MiB is
-only said to differ, and refused files left out are counted. The repository of a
-read that was killed is removed by a later read, an hour on. The confirmation of a run with open `blocking`
-recommendations lists those that publishing ignores.
+only said to differ, and files left out are counted. The repository of a
+read that was killed is removed by a later read, an hour on.
 
 Obsidian's formulas differ where they cannot see what the code does: a `WAITING` record with a
 summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); the
 label of a send goes by `route`, not by the prompt block, though the click does what the table says;
 a ritual that is no longer configured keeps its link, and one whose id lacks `ritual-` gets the
 ritual label though the click does not run a ritual;
-and they link no `answer`, and *publish anyway* in *Waiting on you* alone. These differences are
+and they link no `answer`, and the *send back* of a run to review in *Waiting on you* alone. These differences are
 written down, record by record, in the view model's table of cases (`viewmodel/viewtest`), and a test of
 the package `dashboard` evaluates the generated base on that table: it fails on any other difference
 in the records a view has, the actions its rows link, or their icon, rank, ask, reason and age, on a view
@@ -1361,9 +1361,9 @@ The files:
   a text property with a link inside it as raw Markdown.
   The **action** is a formula, never the raw `run` URL: empty for a finished record or one with no
   `run`, else `link(run, label)`, the label `🔁 ritual` for a ritual, `🔍 review` for an
-  `IN_REVIEW` record with a `pr`, `▶ <route>` for one with a route, else `💬 discuss` ([§9.1]);
+  `IN_REVIEW` record with a `pr` and for a run to review before it is published, `▶ <route>` for one with a route, else `💬 discuss` ([§9.1]);
   `⤴ jump` when the record waits in its pane (`blocked`, with a `pane`, unless `phase: refused`), and
-  `↩ send back`, a choice's link ([§9.1]), for a refused run (`WAITING`, `phase: refused`, with a `ws`). The **model** formula is generated from the
+  `↩ send back`, a choice's link ([§9.1]), for a run stopped (`WAITING`, `phase: refused`, with a `ws`) at a gate `--force` does not pass. The **model** formula is generated from the
   config's ranked `[[model]]` list and `[tier_minimum]` ([ADR 0024]): empty when the record has no
   `model`, prefixed with `↑ ` when `model` ranks strictly above the record's tier's minimum (an
   empty or unlisted tier uses `default`), and `model` as written otherwise (at or below its
@@ -1382,14 +1382,14 @@ The files:
   - *In progress*, *In review*, *Agent queue* (`(kind == "issue" || kind == "batch") && state == "TODO" && route` not
     empty) and *Backlog* (open, grouped by `repo`).
   - *Waiting on you*, the first on the page: the agents and publishes that wait on the developer
-    for something specific, one row each, with its own columns: the action, **publish anyway**, the
+    for something specific, one row each, with its own columns: the action, **send back**, the
     title, the `repo`, the `stage`, the **ask** in full and the age. A record is in it when it is open, not an `event`, and either
     `WAITING` in a phase that waits on the developer ([§4.5]), or `phase: refused`, which a
     move out of `WAITING` removes (the ask is its question, above), or `blocked` (the ask is that its agent
-    waits at a prompt). A refused run's row asks for a choice: its
-    action is `↩ send back`, and *publish anyway* links `⏫ publish anyway` when its `gate`, or the
+    waits at a prompt). A stopped run's row asks for a choice: its
+    action is `🔍 review`, and *send back* links `↩ send back`, when its `gate`, or the
     one its summary names when it is from before that key, is one `--force` passes (*deny*, *size*,
-    *review*; [§9.2]). It never offers a jump: nothing in its pane
+    *review*; [§9.2]); otherwise its action is `↩ send back`. It never offers a jump: nothing in its pane
     can be acted on. It replaces no view: such a record is in the others too.
   - *Landed*, *Opened* and *Still moving*, which the page does not embed: a day's note does
     ([§4.1]), and each shows the records of that day. In a base embedded in a note, `this` is the
@@ -1504,13 +1504,12 @@ chosen from a menu. The dashboard then runs what `viewmodel.Action.Command` give
 it was started as, today's date, `--config` when the dashboard was given one, and always `--vault`
 with the repo it loaded (as absolute paths): `worklog send` ([§9.1]), or `worklog note transition`
 for an answer, or `worklog note profile` for the choice made in the menu that `p` opens, which starts
-on the one in force. A jump is a send too, whose process focuses the pane. A review, a ritual and
-publishing anyway open a tab carrying the same `--config` and `--vault` flags, which the dashboard
+on the one in force. A jump is a send too, whose process focuses the pane. A review and a ritual
+open a tab carrying the same `--config` and `--vault` flags, which the dashboard
 does not wait for.
 
-- **Asked first.** An action that `Confirms`, publishing anyway, names the record and what a yes
-  does, and runs on `y` alone; a terminal too small to show all of that takes no yes. The tab it
-  opens asks again, below the refusal. An action that `NeedsText`, an answer, shows the question and
+- **Asked first.** Nothing is confirmed here: a review, which may merge or publish, asks in its tab, with the
+  change in view. An action that `NeedsText`, an answer, shows the question and
   takes one line, typed or pasted; an empty one cancels. `ctrl+o` opens the text in `$VISUAL`, else
   `$EDITOR`, a shell command that may have arguments, on a temporary file: what is left there,
   trimmed, is the answer. Several lines are joined into one, which goes back to the input to be
@@ -1542,8 +1541,7 @@ One record that cannot be read hides no other: the status line names it, and its
 stays as last read and says that the record is not readable, or that it is gone. A line too long for the
 terminal is cut in the sections and wrapped in the detail. There is colour only when `NO_COLOR` is
 unset, and it is never the only sign of anything. Each action's `[label]`, on a row and in the
-detail, is coloured apart from its line in the terminal's 16 ANSI colours — a warning look when it
-`Confirms` and one common look for every other — while the label's words carry the meaning without
+detail, is coloured apart from its line in the terminal's 16 ANSI colours, while the label's words carry the meaning without
 the colour. Control and formatting characters in a record's
 text are shown as `U+FFFD`. When its input or output is not a terminal, or `TERM` is `dumb`, it
 prints the view once as plain text, uncut, and exits.
@@ -1639,7 +1637,7 @@ tool's fields.
 | `day_open` | Create today's journal ([§4.7], [ADR 0021]): the front matter, the title, the status line (`open`) and an *Objectives* table holding the previous note's unmet objectives (progress not `DONE` or `DROPPED`) as written, then, with Obsidian's surface on, the day sections *Landed*, *Opened* and *Still moving* ([§4.1]). No *Next*, no buckets and no *Carry-over*: the open work items are records, on the dashboard. The previous note is the latest dated note before today that is not empty, of the old layout or a journal; one that does not parse is refused, naming its errors. A note that already exists and is not empty — prepared ahead or lazily opened by an earlier write — is kept: it gains only the unmet objectives it lacks (by their text without a refinement stamp, so `added` is `0` after a lazy open), after its last row or in a table or section it is given, and the day sections it lacks, and its status line is rewritten as `open`; nothing else is written, and a note whose status line reads `open` already and which lacks nothing is left as it is. A note that does not parse is refused. Returns `{path, date, previous?, status, objectives, prepared, added, committed, skipped?}`, `objectives` every row of the journal's table. | `session_init_plan` |
 | `day_sections` | Add the day sections ([§4.1]) a note lacks, under its objectives, else its status line, else its title: `{date}`, required. For a note of an earlier day, of the old layout too: nothing else adds them to one, and only the developer asks for it. A note that has them is left alone; an old note's heading icons are derived again, as on any write. A date with no note is refused, but for today, whose journal it opens as any journal write does. Refused with Obsidian's surface off ([§4.6]). The CLI verb is `sections`. Returns `{path, opened?, changed, committed, skipped?}`. | — |
 | `day_read` | Return the day's note and the open records, read-only: `{date?, repo?}` → `{path, note, errors, records, warnings?}`. `note` is the journal as structured data (status, objectives, Parts by project, parse `errors`), without the day sections, which hold only embeds; a note of the old layout, read for history with `date`, also shows its buckets, *Next*, carry-over and *Bosun* (`note` keeps their fields). `records` is every open record (`state` not `DONE` or `DROPPED`, and not a ticked manual action) as it is **now**, whatever the `date`: those with a `next` rank first, by rank, then by `repo` and `id`. Given `repo` (`owner/repo`; a malformed one is refused, naming it), `records` holds only the open records whose `repo` matches, and `note` keeps `status` and `objectives`, keeps only that project's entry in `projects`, and drops `bosun`, `carry_over` and `process`; without `repo`, the output is unfiltered. Each record is a *record view*: `{id, path, link, state, title?, repo?, ref?, batch?, tier?, route?, labels?, summary?, pr?, links?, next?, run?, kind?, action?, done?, created?, closed?, prompt?: {to, body}, dispatch?: {pane, pane_machine?, ws, machine?, model, harness}}`, where `path` is `items/<id>.md` and `link` its wikilink `[[items/<id>\|<title or id>]]`. In `dispatch`, `pane_machine` is the configured machine whose rex has `pane`, and with none the pane is on this one; `machine` is the one `ws` is on, absent when that is this one and it has no name in the config ([§4.5]). The two may differ: a reviewer's pane is here, wherever the checkout is. bosun's unblock pass asks its own rex about a `pane` only when `pane_machine` is absent. A file of `items/` that is no record is skipped and named in `warnings`. A day with no journal is no error when no `date` is given and writes nothing: `note` is `null`, `path` is empty and `errors` is empty, and `records` is still the open records, as they need no journal (ADR 0021). A `date` named with no note is an error. | — |
-| `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the record whose `pane` marker records it, if any, except that a sandboxed, unattended record (`ws`, sandboxed `harness`, `unattended: true`) appears only once `blocked: true` is set or `refresh`'s `blocked-panes.json` has seen its pane blocked longer than `[refresh] blocked_after` (default 2 minutes); a blocked pane no record names, or one of an attended or unsandboxed record, or any with no state directory, still appears at once. A sandboxed, unattended pane held back that no `refresh` has timed yet is one line of `warnings`, so a stuck worker is not hidden for good when `refresh` is not running or cannot write the file. `async`: every open record (a manual action is not one), by id, with its `project` (`repo`, absent when it has none), `item` (the record id) and `pane` where known, whose `why` is the first that fits its `phase` ([§4.5]; `text` is the summary without the words that say the phase): `publish refused` (phase `refused`; `text` the question it asks, [§4.6], or the gate and why for a record with no `refusal`, `choices` what the developer can do with it, `send back` and, at a gate `--force` passes, `publish anyway`: the two links of its row, [§9.1]), `question` (`WAITING`, phase `question`), `stuck` (phase `stuck`, with the record's `tier` and `ref`), `exited` (phase `exited`; `pane` is where it was), `stalled` (any other phase that waits on the developer, `stalled` or `refused-report`; `pane` for `worklog jump`), or by `kind`: `decision`, `triage` (with its `ref`; [ADR 0018]), `ritual` (`title` is the ritual name when the id is `ritual-<name>`, else the record's title; `scope` the scope of the configured ritual of that name, empty when none is configured or the id lacks the prefix; `text` the check's reason, the record's summary; [ADR 0019]) and `event` (an event of a tick; `text` its summary; [bosun](bosun.md)). The kinds are `record.KindDecision`, `KindTriage`, `KindRitual` and `KindEvent` (§4.5); a record of kind `issue` or `send` never appears, and labels are not read. `date` is accepted and ignored: records are not dated. The rex of every configured machine is asked, and an entry's `pane_machine`, in both lists, names the one its pane is on, absent for this one: what `jump --machine` takes. `machine`, in `async` alone, is the one the run's checkout is on ([§4.5]), which may be another. One whose rex fails, or is not found, adds nothing to `in_session` and is a line of `warnings`; the rest is still returned, and a record marked `blocked` whose pane is there is in `async` with `why` `blocked`. | — |
+| `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the record whose `pane` marker records it, if any, except that a sandboxed, unattended record (`ws`, sandboxed `harness`, `unattended: true`) appears only once `blocked: true` is set or `refresh`'s `blocked-panes.json` has seen its pane blocked longer than `[refresh] blocked_after` (default 2 minutes); a blocked pane no record names, or one of an attended or unsandboxed record, or any with no state directory, still appears at once. A sandboxed, unattended pane held back that no `refresh` has timed yet is one line of `warnings`, so a stuck worker is not hidden for good when `refresh` is not running or cannot write the file. `async`: every open record (a manual action is not one), by id, with its `project` (`repo`, absent when it has none), `item` (the record id) and `pane` where known, whose `why` is the first that fits its `phase` ([§4.5]; `text` is the summary without the words that say the phase): `review before publishing` and `publish refused` (phase `refused`, at a gate `--force` passes and at any other; `text` the question it asks, [§4.6], or the gate and why for a record with no `refusal`, `choices` what the developer can do with it, `send back` and, for the first, `review` before it: the links of its row, [§9.1]), `question` (`WAITING`, phase `question`), `stuck` (phase `stuck`, with the record's `tier` and `ref`), `exited` (phase `exited`; `pane` is where it was), `stalled` (any other phase that waits on the developer, `stalled` or `refused-report`; `pane` for `worklog jump`), or by `kind`: `decision`, `triage` (with its `ref`; [ADR 0018]), `ritual` (`title` is the ritual name when the id is `ritual-<name>`, else the record's title; `scope` the scope of the configured ritual of that name, empty when none is configured or the id lacks the prefix; `text` the check's reason, the record's summary; [ADR 0019]) and `event` (an event of a tick; `text` its summary; [bosun](bosun.md)). The kinds are `record.KindDecision`, `KindTriage`, `KindRitual` and `KindEvent` (§4.5); a record of kind `issue` or `send` never appears, and labels are not read. `date` is accepted and ignored: records are not dated. The rex of every configured machine is asked, and an entry's `pane_machine`, in both lists, names the one its pane is on, absent for this one: what `jump --machine` takes. `machine`, in `async` alone, is the one the run's checkout is on ([§4.5]), which may be another. One whose rex fails, or is not found, adds nothing to `in_session` and is a line of `warnings`; the rest is still returned, and a record marked `blocked` whose pane is there is in `async` with `why` `blocked`. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective of the journal: `{date?, row?, objective?, done_when?, state?, progress?, reason?, at?}`. No `row` adds one (`objective` and `done_when` needed; `reason` and `at` refused); a `row` (1-based, table order) changes that one: a new `objective` or `done_when` is a refinement and needs `reason` (`at` the user's HH:MM, else the clock's), `state` and `progress` set its progress cell, and a `WAITING` or `DROPPED` objective needs its `progress` to say why. Opens today's journal lazily when missing (`opened: true`); refuses an explicit date other than today with no journal. Returns `{path, opened?, changed, committed, skipped?, row, objective}`. | `session_init_plan` |
 | `item_upsert` | Create or update a work item, a record ([§4.5]): `{date?, id?, repo?, ref?, title?, tier?, route?, kind?, labels?, prompt?: {to, text}, body?, state?, reopen?, unattended?, reopened?}`. There is no bucket. `ref` (`owner/repo#N`, `#N` in `repo`, `<workspace>/<TEAM>-<N>`, `jira:<site>/<KEY>-<N>` or `beadwork:owner/repo/<task>`; a bare `ENG-412` is refused) names the record: its id is derived from it (`vocab.RecordID`), a record with no ref needs `id`, a slug, and `id` given with a ref must be the derived one. A record is found by its ref, else by `id`; one that is not found is created, and needs a `title` (`created` is `date`, today by default; `state` is `TODO` unless `state` says; a GitHub or beadwork ref's `repo` is the default `repo`, and the project that tracks a Jira ref's, which the record cannot leave). On create and on update, a leading link in `title` pointing to the record's own `ref` (compared case-insensitively) is removed along with its `: ` or ` — ` separator; a leading link to any other issue is kept, and a title that would be left empty is refused. An update changes only the fields given and keeps `state`, `summary`, `next` and the dispatch marker; `state` on an existing record is refused (`item_transition` moves it). `reopen: true` first moves a finished record back to `TODO` ([§4.3](#43-transitions)); it reads the record's `pr`, when it has one, to keep it only while open, and refuses when that cannot be read. `unattended: true` makes the reopen bosun's, and `reopened` (RFC 3339, with both) is kept on the record; neither is set by hand. A ref cannot change; `"ref": null` clears it, keeping the id; `null` likewise clears `tier`, `route` and `prompt`, and `"labels": []` clears the labels. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. `prompt` writes the body's `qm-prompt` block and, on a vault with a Shell commands id and Obsidian's surface on, sets `run` (the ▶ URL, the one a note's button has) when it is empty; `body` replaces the free notes, the body outside the prompt block. `kind` is `issue`, `batch`, `decision`, `triage`, `ritual`, `event` or `send` (§4.5): a new record with a ref is an `issue` when it says none, one with no ref needs it, an update changes it when given, on a `TODO` record only (or one `reopen` just moved there), and `action` is refused (`action_upsert` writes it). `labels` are the issue's own labels and mean nothing to a view. A manual action is refused (`action_upsert`). When the record as written is `TODO`, its route starts with `/` and it has no prompt, the result's `warnings` names it: starting it cannot send that command. The write goes through all the same. Returns `{path, changed, committed, skipped?, created, record, warnings?}`; one commit, `item_upsert: create <id>` or `update <id>`. | — |
 | `batch_upsert` | Create or rewrite a **batch** whole ([§4.5], [ADR 0023]); the CLI verb is `batch`: `{date?, id, repo, title, tier?, prompt, members}`. It writes the record `id`, of kind `batch` with no ref, its `repo`, `title`, `tier` and a prompt block to `repo`, and sets `batch: <id>` on each record of `members`; a record that was a member and is not listed loses the key. One mutation: any refusal writes nothing. A member is an existing record of kind `issue` with a ref, in `repo`, not in another batch that is open, and free for the batch to claim ([§9.2]); one that is not refuses the write. So does a batch that is `IN_PROGRESS`, `DONE` or `DROPPED`, and an `id` of another kind. It moves no state: `task_dispatch` does. Returns `{path, changed, committed, skipped?, created, record, members}`; one commit, `batch_upsert: create <id>: <members>` or `update …`. | — |
@@ -1861,7 +1859,7 @@ after the same date, id and vault checks, so a vault needs no second Shell comma
 repo named `ritual-*` has another `kind`, and a record of kind `ritual` without the `ritual-` prefix
 has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When
 `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
-tab `send` opens: review, ritual and publish anyway. When an unsandboxed session or `fresh`
+tab `send` opens: review and ritual. When an unsandboxed session or `fresh`
 dispatch is prompted with `--config` or `--vault` targeting a vault other than the default config's
 (including when no default config names a vault), the closing line (`send.Closing`) also tells the
 agent to run every worklog operation for that item, reads included, through `<exe> note` carrying
@@ -1874,19 +1872,11 @@ no flags, or when the target vault matches the default config's (as plain `workl
 makes the choice, as the `profile` tool does ([§6]), after the checks of the date and the vault. A
 choice that is no `[profile.<name>]`, `none` or `off` is refused.
 
-**A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
-run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is
-refused when the record is not a refused run, or has no such choice:
+**A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a run the publisher
+stopped ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. There is one,
+and it is refused when the record is not such a run:
 
-- `<id>--send-back` dispatches the run again ([§9.2], *Sending back*);
-- `<id>--publish-anyway` publishes nothing by itself. It opens a rex tab in the project's
-  workspace running `worklog publish [--config <file>] [--vault <repo>] --force --confirm <id>`
-  (carrying any `--config` and `--vault` given to `send`), which prints the refusal,
-  each control and formatting character in it as `U+FFFD` (it may quote a file name the worker
-  chose), a line when no review of the changes is on record (a run refused at *deny* or *size*
-  stopped before its reviewer), and asks `publish <id> anyway, past every gate --force passes (deny,
-  size, review)? [y/N]`: only `y` goes on, and not when the record was refused again, for another
-  reason, while the question stood.
+- `<id>--send-back` dispatches the run again ([§9.2], *Sending back*).
 
 **Dispatch by state** ([ADR 0022]). Every open record can be sent, from its `run` in Obsidian (§4.5) or from `worklog dash`, and `send` decides what
 it does from the record as it is at click time. First, a record that waits in its pane
@@ -1894,7 +1884,7 @@ it does from the record as it is at click time. First, a record that waits in it
 <id>` does, and nothing is sent; with the pane gone, the click goes on as below. This is the ▶'s
 alone, not `prompt_send`'s. Then, in one switch:
 
-- an `IN_REVIEW` record opens the **review** (below);
+- an `IN_REVIEW` record, and a run to review before it is published, open the **review** (below);
 - a record with a prompt block sends it, by the steps below;
 - any other opens a **discussion**: the same steps send a prompt built from the record (its title,
   state, kind, summary, ref link and body) to an agent of the `design` tier's channel (step 2) in the
@@ -2038,6 +2028,30 @@ config, and a missing one is an error. Once tuicr exits, it reads the review's c
 - **No comments** asks `merge <pr>? [y/N]` in the tab. Only `y` merges: the PR, or with
   `merge-async` the top PR of the native stack it is in. Anything else leaves the record as it
   is. `refresh` moves a merged record to `DONE`.
+
+**The review of a run** that is not published yet, one stopped at a gate `--force` passes ([§9.2]), is the same
+program, `worklog review <id>`, from both dashboards and by hand. Nothing is asked before the change is in view:
+
+- It prints what stopped the run, its files and line counts among it, the `blocking` recommendations that are
+  open, and a line when no review of the changes is on record and what stopped it does not say so, with every control and formatting character as
+  `U+FFFD`. Then it runs `tuicr --revisions <base>..<head>`, on the run's whole change, from its fork point with
+  trunk to its top, as the `refusal` names them ([§4.5]).
+- tuicr's working directory is a repository made for the review (`run.Deps.ReviewCopy`), under the publisher's
+  directory in `.review`. The run's commits are fetched into it from its environment (`Collect`), a `vm` guest or
+  another machine included, as the project's checkout may hold none of them. It has no working tree, so no file or
+  attribute of the run's applies to what is shown. It is removed when the review ends; its path is the same for the
+  same change, and tuicr keeps comments by path, so those that did not get through are there at the next
+  review. A second review of the run at once is refused. A copy that a killed review left is
+  removed by a later one, a week on.
+- **Comments** send the run back ([§9.2], *Sending back*) with them, and nothing is asked. tuicr's sessions of the
+  change are then cleared, or the same change stopped again would go back unasked. One that is not sent keeps them.
+- **No comments** asks once, `publish <id> as it is, past the gates it was stopped for (<gates>)? [y/N]`. Only `y`
+  publishes, as `worklog publish --force` does, and for the commits that were read and the gates that were named alone:
+  when another gate refuses by then, as after the project's `publish` config was tightened, they all judge the run again.
+- Anything else, and a run whose report, gate or refusal changed while it was read, leaves the record as it is.
+
+Its tab closes when the program ends (`--hold`): after a failure, or a warning of the publish or the dispatch, once
+enter is pressed.
 
 Behaviour is a strict port of `worklog-send`; its self-check becomes the Go test suite.
 
@@ -2501,7 +2515,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      is a Linear issue, a Jira ticket or a private task, files nothing: its follow-ups are listed on the record and
      in the PR body.
      **The publisher** then publishes a record awaiting publication, in the same `refresh` or a
-     later one, or for one record with `worklog publish [--force [--confirm]] <id>`, a command and not a tool,
+     later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
      since forcing is the developer's call. Both have the run module settle the run, which writes the
      record itself ([§7]). The command does for that record what a `refresh` does with its run
      (a report not applied yet is taken in first) and, besides, tries a refused run again from the
@@ -2597,10 +2611,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      HTML escaped, and a last `Fixes <ref>` line when no keyword names the ref (none for a private
      task's; a Jira ticket's is a link, and is added also when a keyword names the ticket, or a batch member's, and nothing links it). The record then moves to `IN_REVIEW` with the bottom PR as `pr` and summary, `phase:
      published` and `branches` set. A refusal moves it to `WAITING` with `publish refused: <gate>:
-     <reason>`, `phase: refused`, `gate` and `refusal`, which the question it asks is made of ([§4.6]); the summary is the
+     <reason>`, or `review before publishing: <gate>: <reason>` at a gate `--force` passes, `phase: refused`, `gate` and `refusal`, which the question it asks is made of ([§4.6]); the summary is the
      publisher's reason, for the log. The checkout is kept, `attention` lists it (`publish
-     refused`), and `worklog publish --force <id>` publishes past *deny*, *size* and *review*, never past
-     *bookmarks* or *branch*. A blocking recommendation refuses the run only once no response follows
+     refused`, or `review before publishing`), and at *deny*, *size* and *review*, never at
+     *bookmarks* or *branch*, the developer may publish it: once they reviewed it, with `worklog review <id>` ([§9.1], *The review of a run*), or with
+     no question, for scripts, with `worklog publish --force <id>`. A blocking recommendation refuses the run only once no response follows
      its review (below). When `--force` passes one or more gates that refused (*deny*, *size* or
      *review*, including missing recommendations), each PR of that publish carries one sentence in its
      header beside the line about the sandboxed agent naming every gate passed and its reason as the
@@ -2608,12 +2623,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      that the developer published it with `--force`; the record lists those gate names in `forced`
      until the record closes, and the vault commit's headline says `forced past <gates>`. A `--force`
      on a run that no gate refused changes nothing: no sentence, no key and no commit suffix. One
-     confirmed (`--confirm`) is for the changes the refusal was about, its `head`: when the run has others by then,
+     made by a review is for the changes that were read, the refusal's `head`: when the run has others by then,
      the gates judge them as with no `--force`, with a warning. A later
      report of the same run, after an unblock, goes through the gates again and updates the same
      branches and PRs: one that passes every gate drops the sentence from each PR and clears `forced`,
      and one refused and forced again states the new gates.
-     **Sending back**: the developer's other choice for a refused run, a link of its row on the
+     **Sending back**: the developer's choice for any run the publisher stopped, a link of its row on the
      dashboard ([§9.1]). It is a `fresh` dispatch of the record in the same checkout, always sandboxed,
      and a new run: its claim starts a new loop of review and keeps the recommendations as
      `earlier_recommendations` (§4.5). What was refused is hostile input, as it quotes a reviewer's or a
@@ -2624,7 +2639,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      (below), holds the open `blocking` items of the last review; when there is none it is left out,
      and one from an earlier response is removed. A run whose reviewer stopped, or left a file that
      failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
-     reported again, unchanged if they stand, rather than for a change. A run whose checkout is
+     reported again, unchanged if they stand, rather than for a change. One sent back by its review is told the developer's
+     comments, each with where it is, and to undo nothing for what stopped it alone, unless a comment asks for it; with open `blocking`
+     items too, that a comment wins over one it contradicts. A run whose checkout is
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.
      **A conflict with trunk.** Before a run's first publish, and before a reviewer is started for it, the
@@ -2802,7 +2819,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        the comparison ends, the last round's and the first are not asked about, so no answer adds a
        response or a round;
      - otherwise the loop ends. An open `blocking` item, one the last review holds (a repeated one
-       too, whoever judged it so), is a refusal (gate `review`), its summary naming each one (`publish refused: review:
+       too, whoever judged it so), is a refusal (gate `review`), its summary naming each one (`review before publishing: review:
        the reviewer's blocking recommendations: <file>:<line>: <text>; …`); advice, or no item,
        publishes the run.
 

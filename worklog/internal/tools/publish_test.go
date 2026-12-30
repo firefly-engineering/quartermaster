@@ -186,106 +186,23 @@ func TestSettlingClosesTheReadReviewer(t *testing.T) {
 	}
 }
 
-// The question before a forced publish shows no control character of the refusal, which may quote a
-// file name the worker chose, names every gate it passes, and says when nobody reviewed the changes.
-func TestPublishAnywayAsks(t *testing.T) {
-	t.Parallel()
-	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
-		"state: WAITING\nkind: issue\ntitle: \"t\\e[2J\"\nrepo: o/r\nref: o/r#7\nws: /ws/x\nphase: refused\ngate: deny\n"+
-			"summary: \"publish refused: deny: a\\e[2J\\e[H\\r\\x9b2J\\u202eb matches the deny glob a*\"\n", "", "")})
-	ask := func() string {
-		t.Helper()
-		var out strings.Builder
-		if _, _, ok, err := d.PublishAnyway(t.Context(), fixtureDate, "r-7", strings.NewReader("n\n"), &out); ok || err != nil {
-			t.Fatalf("ok %v, %v", ok, err)
-		}
-		return out.String()
-	}
-	const unread = "no review of these changes is on record\n"
-	want := "t\uFFFD[2J\npublish refused: deny: a\uFFFD[2J\uFFFD[H\uFFFD\uFFFD2J\uFFFDb matches the deny glob a*\n" + unread +
-		"publish r-7 anyway, past every gate --force passes (deny, size, review)? [y/N] "
-	if got := ask(); got != want {
-		t.Errorf("got %q\nwant %q", got, want)
-	}
-
-	set := func(a publish.Answer) {
-		t.Helper()
-		if _, err := d.records().Mutate(t.Context(), fixtureDate, "test", func(tx *record.Tx) (string, error) {
-			r := d.rec(t, "r-7")
-			r.ReviewRound = 1
-			r.Recommendations = []publish.ReviewItem{{Round: 1, Answer: a,
-				Recommendation: publish.Recommendation{Class: publish.Blocking, File: "a.go", Line: 1, Text: "x"}}}
-			return "test", tx.Update(r)
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	set("")
-	if got := ask(); strings.Contains(got, unread) {
-		t.Errorf("a reviewed run: %q", got)
-	}
-	set(publish.AnswerDone) // the changes that answer it were not reviewed
-	if got := ask(); !strings.Contains(got, unread) {
-		t.Errorf("an answered review: %q", got)
-	}
-}
-
-// The question before a forced publish is the one its row asks, with the diff of what was refused, or
-// why there is none.
-func TestPublishAnywayShowsTheQuestion(t *testing.T) {
-	t.Parallel()
-	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
-		"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nws: /none/o/r/x\nphase: refused\ngate: deny\n"+
-			"refusal: {count: 1, paths: [{path: \"a\\e[2J\", added: 6, removed: 0}], base: \"12\", head: \"34\"}\n"+
-			"summary: \"publish refused: deny: a matches the deny glob a*\"\n", "", "")})
-	var out strings.Builder
-	if _, _, ok, err := d.PublishAnyway(t.Context(), fixtureDate, "r-7", strings.NewReader("n\n"), &out); ok || err != nil {
-		t.Fatalf("ok %v, %v", ok, err)
-	}
-	got := out.String()
-	for _, want := range []string{"t\nThis run changed 1 file agents may not change without you: a\uFFFD[2J (+6 -0). Publish it as it is",
-		"Publish anyway opens the PR as the worker left it.", "\nthe diff cannot be shown: ", "publish r-7 anyway"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("no %q in\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "glob") || strings.Contains(got, "\x1b") {
-		t.Errorf("got %q", got)
-	}
-}
-
-// A run refused by its review is asked about with the recommendations that publishing ignores.
-func TestPublishAnywayListsWhatItIgnores(t *testing.T) {
-	t.Parallel()
-	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
-		"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nws: /none/o/r/x\nphase: refused\ngate: review\nreview_round: 2\nrefusal: {count: 1}\n"+
-			"recommendations:\n  - {round: 1, class: blocking, file: a.go, line: 1, text: old, answer: done}\n"+
-			"  - {round: 2, class: blocking, file: b.go, line: 2, text: \"a\\e[2J lock\"}\n  - {round: 2, class: advice, file: c.go, line: 3, text: shorter}\n", "", "")})
-	var out strings.Builder
-	if _, _, ok, err := d.PublishAnyway(t.Context(), fixtureDate, "r-7", strings.NewReader("n\n"), &out); ok || err != nil {
-		t.Fatalf("ok %v, %v", ok, err)
-	}
-	if got := out.String(); !strings.Contains(got, "as its instruction.\n- b.go:2: a\uFFFD[2J lock\npublish r-7 anyway") {
-		t.Errorf("got\n%s", got)
-	}
-}
-
-func TestChoosePublishFlags(t *testing.T) {
+// The ▶ of a run to review opens `worklog review` in a tab that goes with it.
+func TestClickOpensTheReviewOfARun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		flags config.Flags
 		want  string
 	}{
-		{"no flags", config.Flags{}, "window run w1 publish r-7 /src/r /bin/worklog publish --force --confirm --date " + fixtureDate + " r-7\n"},
+		{"no flags", config.Flags{}, "window once w1 review r-7 /src/r /bin/worklog review --hold --date " + fixtureDate + " r-7\n"},
 		{"config and vault", config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"},
-			"window run w1 publish r-7 /src/r /bin/worklog publish --config /etc/worklog.toml --vault /repo --force --confirm --date " + fixtureDate + " r-7\n"},
+			"window once w1 review r-7 /src/r /bin/worklog review --config /etc/worklog.toml --vault /repo --hold --date " + fixtureDate + " r-7\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
 				"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nws: /ws/x\nphase: refused\ngate: deny\n"+
-					"summary: 'publish refused: deny: a'\n", "", "")})
+					"summary: 'review before publishing: deny: a'\n", "", "")})
 			d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: "/src/r"}}}
 			h := newFakeRex(t)
 			h.workspaces(rex.Workspace{ID: "w1", Label: "r"})
@@ -294,11 +211,14 @@ func TestChoosePublishFlags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.Choose(t.Context(), vault, fixtureDate, "r-7", record.ChoicePublish); err != nil {
+			if _, err := d.Click(t.Context(), vault, fixtureDate, "r-7"); err != nil {
 				t.Fatal(err)
 			}
 			if got := h.Writes(); got != tc.want {
 				t.Errorf("rex writes:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if _, err := d.Click(t.Context(), vault, fixtureDate, "r-7--publish-anyway"); err == nil {
+				t.Error("a link of before opens something")
 			}
 		})
 	}

@@ -32,7 +32,8 @@ import (
 // worker's runs: jj and git read the commits as data, from the project, never from the clone,
 // and never from a checkout of the worker's tree, except the formatter's scratch checkouts.
 
-// RefusedPrefix starts the summary of a record whose run the publisher refused; attention lists it.
+// RefusedPrefix starts the summary of a record whose run the publisher refused at a gate nothing passes
+// (record.StoppedPrefix); attention lists it.
 const RefusedPrefix = record.RefusedPrefix
 
 // HeldPrefix starts the summary of a record whose run's publish was held for the signing agent.
@@ -69,7 +70,7 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 	var gone *notWrittenError
 	switch {
 	case errors.As(err, &refusal):
-		o.moves(note.Waiting, RefusedPrefix+" "+refusal.Error())
+		o.moves(note.Waiting, record.StoppedPrefix(refusal.Gate)+" "+refusal.Error())
 		o.phase, o.publish, o.gate = record.PhaseRefused, PublishRefused, refusal.Gate
 		if o.refusal == nil { // refused before the gates judged it, or after
 			o.refusal = publish.Run{}.Refused(*refusal, publish.Facts{}, config.Publish{})
@@ -163,11 +164,19 @@ func (d under) publishRun(ctx context.Context, o *outcome, rec *record.Record, m
 	force := ask.Force
 	if force && ask.Head != "" && facts.Top() != ask.Head {
 		force = false
-		o.warnings = append(o.warnings, "its changes are not the ones the refusal was about any more: the gates judged them again")
+		o.warnings = append(o.warnings, "its changes are not the ones it was stopped for any more: the gates judged them again")
 	}
+	unread := facts // standing adds the review to them
 	run, err := d.standing(ctx, judged, members, p, atWork, force, &facts)
 	if err != nil {
 		return step, false, err
+	}
+	if other := unconfirmed(publish.Next(run, facts, d.Publish(p.repo)).Forced, ask.Past); other != "" {
+		o.warnings = append(o.warnings, "the "+other+" gate refuses it too, which was not confirmed: the gates judged it again")
+		facts = unread
+		if run, err = d.standing(ctx, judged, members, p, atWork, false, &facts); err != nil {
+			return step, false, err
+		}
 	}
 	asks := &asker{Deps: d.Deps, was: o.was, rec: rec, members: members, repo: p.repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}
 	step, err = asks.next(ctx, run, &facts, d.Publish(p.repo), rep.Lessons, func() ([]publish.Conflict, error) {
@@ -228,6 +237,19 @@ func (d under) publishRun(ctx context.Context, o *outcome, rec *record.Record, m
 	}
 	o.stage = step.Stage
 	return step, false, nil
+}
+
+// unconfirmed is the first gate of forced that is not in past, "" for none, or with a nil past.
+func unconfirmed(forced []publish.Refusal, past []string) string {
+	if past == nil {
+		return ""
+	}
+	for _, r := range forced {
+		if !slices.Contains(past, r.Gate) {
+			return r.Gate
+		}
+	}
+	return ""
 }
 
 // project is the publisher's view of a run's project, its fetched commits in it.

@@ -65,14 +65,15 @@ func (r *Record) RitualName() (string, bool) {
 	return name, true
 }
 
-// Choice is what the developer can make of a refused run (spec §9.2): a link of its row on the
-// dashboard, whose URL is the record's ▶ with Suffix after the id.
+// Choice is what the developer can make of a run the publisher stopped (spec §9.2). A review is what the
+// record's ▶ does; sending back is a link of its row on the dashboard, whose URL is the ▶ with Suffix
+// after the id.
 type Choice string
 
 // The choices.
 const (
-	ChoiceSendBack Choice = "send-back"      // the run goes back to an implementer, with what was refused
-	ChoicePublish  Choice = "publish-anyway" // `worklog publish --force`, once confirmed
+	ChoiceSendBack Choice = "send-back" // the run goes back to an implementer, with what stopped it
+	ChoiceReview   Choice = "review"    // `worklog review`: its change is read, then sent back or published
 )
 
 // choiceMark parts a record's id from a choice. No id holds it (CheckID).
@@ -91,17 +92,21 @@ func CutChoice(item string) (id string, c Choice) {
 	return id, Choice(after)
 }
 
-// Choices are the ones r waits on, none unless it is a run the publisher refused: publishing
-// anyway is one only where a gate that `--force` passes refused.
+// Choices are the ones r waits on, the one its ▶ makes first; none unless it is a run the publisher
+// stopped. A review, which may publish it, is one only at a gate that `--force` passes.
 func (r *Record) Choices() []Choice {
 	switch {
 	case r.State != note.Waiting || r.Phase != PhaseRefused || r.WS == "":
 		return nil
 	case runlog.Forceable(r.Gate):
-		return []Choice{ChoiceSendBack, ChoicePublish}
+		return []Choice{ChoiceReview, ChoiceSendBack}
 	}
 	return []Choice{ChoiceSendBack}
 }
+
+// ToReview reports whether r is a run the developer is to review before it is published: one the
+// publisher stopped at a gate that `--force` passes.
+func (r *Record) ToReview() bool { return slices.Contains(r.Choices(), ChoiceReview) }
 
 // Reviewed reports whether the record holds a review of the changes last reported: an item of the
 // last round that no response answered, as an answer comes with changes nobody reviewed yet. Advice

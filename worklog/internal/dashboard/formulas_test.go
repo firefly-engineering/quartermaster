@@ -102,10 +102,8 @@ func verbOf(l basestest.Link, run string) (viewmodel.Verb, error) {
 	if !ok {
 		return "", fmt.Errorf("%+v is no link of %s", l, run)
 	}
-	for _, v := range []viewmodel.Verb{viewmodel.VerbSendBack, viewmodel.VerbPublishAnyway} {
-		if choice == v.Item("") && strings.HasSuffix(l.Display, " "+v.Label()) {
-			return v, nil
-		}
+	if v := viewmodel.VerbSendBack; choice == v.Item("") && strings.HasSuffix(l.Display, " "+v.Label()) {
+		return v, nil
 	}
 	verbs := map[string]viewmodel.Verb{labelJump: viewmodel.VerbJump, labelReview: viewmodel.VerbReview, labelDiscuss: viewmodel.VerbDiscuss, labelRitual: viewmodel.VerbRitual}
 	switch v, ok := verbs[l.Display]; {
@@ -129,7 +127,7 @@ func (o obsidian) actions(v obsidianView, env basestest.Env) (out []viewmodel.Ve
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if name != actionFormula && name != waitingActionFormula && name != publishAnywayFormula || val == "" {
+		if name != actionFormula && name != waitingActionFormula && name != sendBackFormula || val == "" {
 			continue
 		}
 		l, ok := val.(basestest.Link)

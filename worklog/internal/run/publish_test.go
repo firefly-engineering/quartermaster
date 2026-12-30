@@ -544,7 +544,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	r := e.v.get("r-7")
 	if r.State != note.Waiting || r.Phase != record.PhaseRefused || r.WS != e.ws ||
-		r.Summary != "publish refused: deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**" {
+		r.Summary != "review before publishing: deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**" {
 		t.Errorf("record %+v", r)
 	}
 	if _, err := os.Stat(e.ws); err != nil {
@@ -1427,7 +1427,7 @@ func TestPublishRefusedAfterWaitingReport(t *testing.T) {
 		t.Fatalf("refused: applied %+v, skipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.Waiting || r.Phase != record.PhaseRefused || !strings.HasPrefix(r.Summary, RefusedPrefix) {
+	if r.State != note.Waiting || r.Phase != record.PhaseRefused || !strings.HasPrefix(r.Summary, record.ToReviewPrefix) {
 		t.Errorf("record %+v", r)
 	}
 	if e.originHas("feat") != "" {

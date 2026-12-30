@@ -44,7 +44,7 @@ func TestRitualOpen(t *testing.T) {
 	t.Parallel()
 	d, h := ritualRexDeps(t, new(bool))
 	acted := false
-	d.Act = func(context.Context, []string) error { acted = true; return nil }
+	d.Act = func(context.Context, string, []string) error { acted = true; return nil }
 
 	got, err := d.RitualOpen(t.Context(), "2026-10-16", "gcloud")
 	if err != nil || got.Name != "gcloud" || got.Pane != "w1/p9" {
@@ -94,7 +94,7 @@ func TestRitualExec(t *testing.T) {
 		return errCheck
 	}
 	var ran [][]string
-	d.Act = func(_ context.Context, argv []string) error {
+	d.Act = func(_ context.Context, _ string, argv []string) error {
 		ran = append(ran, argv)
 		passes = true // the developer logged in
 		return nil
@@ -125,7 +125,7 @@ func TestRitualExec(t *testing.T) {
 		t.Error("RitualExec of a sentence action succeeded")
 	}
 	passes = false
-	d.Act = func(context.Context, []string) error { return errCheck }
+	d.Act = func(context.Context, string, []string) error { return errCheck }
 	got, err = d.RitualExec(t.Context(), fixtureDate, "gcloud")
 	if err != nil || got.ActionErr == nil || !got.State.Due {
 		t.Errorf("RitualExec of a failing action = %+v, %v", got, err)

@@ -76,9 +76,9 @@ own before `{{vault_path}}`, and never put `{{_date}}` or `{{_item}}` first. It 
 prompt from your own record, and passes it to `rex` as an argument, never through a shell.
 A forged link can only resend a prompt you already wrote.
 
-An id may be followed by a choice, `--send-back` or `--publish-anyway`, for a run the publisher
-refused. No other record takes one. A forged link can at most start a sandboxed run again on work
-that was refused, or open a tab that asks you before it publishes.
+An id may be followed by a choice, `--send-back`, for a run the publisher stopped. No other record
+takes one. A forged link can at most start a sandboxed run again on work that was stopped, or open the
+review of a run, which asks you before it publishes.
 
 It also refuses to type into an agent that is `blocked`, because there the text
 could answer an approval prompt.

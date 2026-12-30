@@ -22,9 +22,8 @@ import (
 type kind int
 
 const (
-	menu    kind = iota // one of a row's actions
-	confirm             // a yes to an action that Confirms
-	input               // the text of an action that NeedsText
+	menu  kind = iota // one of a row's actions
+	input             // the text of an action that NeedsText
 )
 
 // dialog is what is asked about one record, in place of the view. It is of the row it was opened
@@ -33,7 +32,7 @@ type dialog struct {
 	kind   kind
 	row    viewmodel.Row
 	chosen int              // a menu's, in row.Actions
-	action viewmodel.Action // of a confirm and an input
+	action viewmodel.Action // an input's
 	say    string           // why it is still open, "" for nothing
 
 	before, after string // an input's text, on each side of the cursor
@@ -126,24 +125,19 @@ func (m *program) chooseProfile() {
 	m.dialog = &dialog{kind: menu, row: row, chosen: max(at, 0)}
 }
 
-// invoke starts a of row, once it is confirmed or has its text when it needs that.
+// invoke starts a of row, once it has its text when it needs that.
 func (m *program) invoke(row viewmodel.Row, a viewmodel.Action) tea.Cmd {
-	d := &dialog{row: row, action: a}
-	switch {
-	case a.Confirms():
-		d.kind = confirm
-	case a.NeedsText():
-		d.kind = input
-		if kept, ok := m.drafts[a.ID]; ok {
-			d.before, d.say = kept.text, "this text was not sent: its command failed"
-			if kept.summary != row.Summary {
-				d.say = "this text was not sent, and was written when the record said: " + clean(kept.summary)
-			}
-		}
-	default:
+	if !a.NeedsText() {
 		cmd, why := m.start(a, "")
 		m.dialog, m.said = nil, why
 		return cmd
+	}
+	d := &dialog{kind: input, row: row, action: a}
+	if kept, ok := m.drafts[a.ID]; ok {
+		d.before, d.say = kept.text, "this text was not sent: its command failed"
+		if kept.summary != row.Summary {
+			d.say = "this text was not sent, and was written when the record said: " + clean(kept.summary)
+		}
 	}
 	m.dialog = d
 	return nil
@@ -337,16 +331,6 @@ func (m *program) keyIn(d *dialog, msg tea.KeyPressMsg) tea.Cmd {
 		return m.keyInText(d, k, msg.Text)
 	case k == "q":
 		return tea.Quit
-	case d.kind == confirm:
-		switch k {
-		case "n", "N":
-			m.dialog = nil
-		case "y", "Y":
-			if _, fits := m.dialogLines(d); fits {
-				return m.submit(d)
-			}
-		}
-		return nil
 	}
 	n := len(d.row.Actions)
 	switch k {
@@ -502,8 +486,8 @@ func lastCluster(s string) (last string) {
 // prompt is what an input's text comes after.
 const prompt = "> "
 
-// dialogLines are d's lines, and whether the terminal has room for them all.
-func (m *program) dialogLines(d *dialog) (lines []line, fits bool) {
+// dialogLines are d's lines.
+func (m *program) dialogLines(d *dialog) (lines []line) {
 	add := func(st style, s string) {
 		for _, l := range strings.Split(wrap(s, m.width), "\n") {
 			lines = append(lines, line{text: l, style: st, row: -1})
@@ -524,11 +508,6 @@ func (m *program) dialogLines(d *dialog) (lines []line, fits bool) {
 			}
 			lines = append(lines, line{text: fmt.Sprintf("%s%d %s", at, i+1, clean(a.Label)), style: st, row: -1})
 		}
-	case confirm:
-		add(heading, clean(d.action.Label)+" "+d.row.ID+"? y: yes, n: no")
-		add(plain, title)
-		add(plain, clean(cmp.Or(d.row.Question, d.row.Summary)))
-		add(plain, d.action.Consequence())
 	case input:
 		add(heading, fit(clean(d.action.Label)+" "+d.row.ID+": "+title, m.width))
 		add(plain, clean(cmp.Or(d.row.Question, d.row.Summary)))
@@ -540,7 +519,7 @@ func (m *program) dialogLines(d *dialog) (lines []line, fits bool) {
 		shown, _ := d.shown(m.width)
 		lines = append(lines, line{text: prompt + shown, row: -1})
 	}
-	return lines, len(lines) <= m.room() && m.width > 0
+	return lines
 }
 
 // shown is the part of an input's text around the cursor that width has room for, and the
@@ -559,10 +538,7 @@ func (d *dialog) shown(width int) (s string, at int) {
 // dialogView is the lines of d that are shown, the last of them when there are more, and where the
 // cursor of an input is, nil for none.
 func (m *program) dialogView(d *dialog) ([]line, *tea.Cursor) {
-	lines, fits := m.dialogLines(d)
-	if d.kind == confirm && !fits {
-		return []line{{text: "too small to ask: enlarge the terminal, or n", style: alert, row: -1}}, nil
-	}
+	lines := m.dialogLines(d)
 	from := max(len(lines)-m.room(), 0)
 	if d.kind == menu { // the action the developer is on, the last being on the last line
 		from = min(from, len(lines)-len(d.row.Actions)+d.chosen)
@@ -578,11 +554,8 @@ func (m *program) dialogView(d *dialog) ([]line, *tea.Cursor) {
 
 // keys are what d takes.
 func (d *dialog) keys() string {
-	switch d.kind {
-	case menu:
+	if d.kind == menu {
 		return "up/down action  enter or its number invokes  esc back  q quit"
-	case confirm:
-		return "y yes  n no  esc back  q quit"
 	}
 	return "enter send  ctrl+o in your editor  esc cancel  ctrl+c quit"
 }

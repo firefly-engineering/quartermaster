@@ -227,7 +227,7 @@ func TestPublishReviewBlocking(t *testing.T) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if want := RefusedPrefix + " review: the reviewer's blocking recommendations: a.txt:1: reads ~/.ssh"; r.Summary != want {
+	if want := record.ToReviewPrefix + " review: the reviewer's blocking recommendations: a.txt:1: reads ~/.ssh"; r.Summary != want {
 		t.Errorf("summary %q, want %q", r.Summary, want)
 	}
 	if r.Phase != record.PhaseRefused || r.Stage != record.StageReview || r.Gate != publish.GateReview || r.ReviewerStopped != "" || !r.ReadAgentsPane() {
@@ -275,7 +275,7 @@ func TestPublishReviewRefusesTheFile(t *testing.T) {
 			e.reviewerWrites(c.file(t, commit))
 			applied, skipped := e.v.run(e.rec)
 			if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != PublishRefused ||
-				!strings.HasPrefix(applied[0].Summary, RefusedPrefix+" review: the reviewer's recommendations ") ||
+				!strings.HasPrefix(applied[0].Summary, record.ToReviewPrefix+" review: the reviewer's recommendations ") ||
 				!strings.Contains(applied[0].Summary, c.why) {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}
@@ -618,7 +618,7 @@ func TestPublishReviewRetryAfterRefusal(t *testing.T) {
 				r.Pane != reviewerPane || r.Gate != "" || r.ReviewerStopped != "" || r.ReviewRound != 1 {
 				t.Fatalf("after retry: record %+v", r)
 			}
-			if strings.Contains(r.Summary, RefusedPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
+			if strings.Contains(r.Summary, record.ToReviewPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
 				t.Errorf("summary after retry %q, want awaiting the reviewer's recommendations with no refusal", r.Summary)
 			}
 			if !vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {
@@ -713,7 +713,7 @@ func TestPublishReviewWaitingInPhaseReview(t *testing.T) {
 	e.v.run(e.rec)
 	e.rec.Review = review
 	if _, err := e.v.store.Update(t.Context(), date, "test", "r-7", func(r *record.Record) error {
-		if err := r.Move(note.Waiting, RefusedPrefix+" deny: old refusal", date); err != nil {
+		if err := r.Move(note.Waiting, record.ToReviewPrefix+" deny: old refusal", date); err != nil {
 			return err
 		}
 		r.Phase, r.Stage, r.Pane, r.ReviewRound = record.PhaseReview, record.StageReview, reviewerPane, 1
@@ -739,7 +739,7 @@ func TestPublishReviewWaitingInPhaseReview(t *testing.T) {
 	if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Stage != record.StageReview || r.Pane != reviewerPane {
 		t.Fatalf("after publish: %+v", r)
 	}
-	if strings.Contains(r.Summary, RefusedPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
+	if strings.Contains(r.Summary, record.ToReviewPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
 		t.Errorf("summary %q, want awaiting the reviewer's recommendations with no refusal", r.Summary)
 	}
 	if !vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {

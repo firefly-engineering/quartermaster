@@ -134,10 +134,10 @@ func TestUpkeepKeepsAnEditedPart(t *testing.T) {
 
 	next, warnings := keep(t, cur, Refresh)
 	b, want := decode(t, next.Base), decode(t, Base(config.Defaults()))
-	if b.Formulas[publishAnywayFormula] == "" || b.Formulas[askFormula] != want.Formulas[askFormula] {
+	if b.Formulas[sendBackFormula] == "" || b.Formulas[askFormula] != want.Formulas[askFormula] {
 		t.Errorf("formulas: %v", b.Formulas)
 	}
-	if b.Views[b.view(viewmodel.SectionNext)].Limit != 7 || b.view("Mine") < 0 || slices.Contains(b.Views[b.view(viewmodel.SectionWaiting)].Order, formulaPublish) ||
+	if b.Views[b.view(viewmodel.SectionNext)].Limit != 7 || b.view("Mine") < 0 || slices.Contains(b.Views[b.view(viewmodel.SectionWaiting)].Order, formulaSendBack) ||
 		!bytes.Contains(next.Base, []byte("displayName: Work")) {
 		t.Errorf("an edit was lost:\n%s", next.Base)
 	}

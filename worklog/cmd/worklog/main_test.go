@@ -118,7 +118,7 @@ func TestSendUsage(t *testing.T) {
 }
 
 // TestSendFlagsAndTabs: `send --config <other>` acts by that config, flags stop at the first
-// positional argument, and review, ritual and publish tabs carry the flags given and carry none
+// positional argument, and review and ritual tabs carry the flags given and carry none
 // when none were given.
 func TestSendFlagsAndTabs(t *testing.T) {
 	t.Parallel()
@@ -191,7 +191,7 @@ func TestSendFlagsAndTabs(t *testing.T) {
 		strings.Contains(out, "warning:") {
 		t.Errorf("send --config review: code %d, stdout %q, stderr %q, writes:\n%s", code, out, errb, w)
 	}
-	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs.
+	// send with --config and --vault passes both (resolved to absolute paths) to review and ritual tabs.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -201,16 +201,16 @@ func TestSendFlagsAndTabs(t *testing.T) {
 			"window run w1 review rv /src/r /bin/worklog review --config " + otherCfg + " --vault " + overRepo + " --date 2026-10-16 rv\n"},
 		{"ritual via send with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "ritual-gcloud"},
 			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --config " + otherCfg + " --vault " + overRepo + " --run --date 2026-10-16 gcloud\n"},
-		{"publish anyway with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "r-7--publish-anyway"},
-			"window run w1 publish r-7 /src/r /bin/worklog publish --config " + otherCfg + " --vault " + overRepo + " --force --confirm --date 2026-10-16 r-7\n"},
+		{"review of a run with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "r-7"},
+			"window once w1 review r-7 /src/r /bin/worklog review --config " + otherCfg + " --vault " + overRepo + " --hold --date 2026-10-16 r-7\n"},
 		{"ritual verb with flags", []string{"ritual", "--config", "other.toml", "--vault", "over-repo", "gcloud"},
 			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --config " + otherCfg + " --vault " + overRepo + " --run gcloud\n"},
 		{"review without flags", []string{"send", defVault, "2026-10-16", "rv"},
 			"window run w1 review rv /src/r /bin/worklog review --date 2026-10-16 rv\n"},
 		{"ritual via send without flags", []string{"send", defVault, "2026-10-16", "ritual-gcloud"},
 			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run --date 2026-10-16 gcloud\n"},
-		{"publish anyway without flags", []string{"send", defVault, "2026-10-16", "r-7--publish-anyway"},
-			"window run w1 publish r-7 /src/r /bin/worklog publish --force --confirm --date 2026-10-16 r-7\n"},
+		{"review of a run without flags", []string{"send", defVault, "2026-10-16", "r-7"},
+			"window once w1 review r-7 /src/r /bin/worklog review --hold --date 2026-10-16 r-7\n"},
 		{"ritual verb without flags", []string{"ritual", "gcloud"},
 			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run gcloud\n"},
 	} {
@@ -839,7 +839,7 @@ func TestRitualRunner(t *testing.T) {
 	}
 	run := ritualRunner(h)
 	if err := run(t.Context(), []string{"sh", "-c", "echo out; exit 0"}); err != nil {
-		t.Errorf("exit 0: %v", err)
+		t.Errorf("in a directory: %v", err)
 	}
 	err := run(t.Context(), []string{"sh", "-c", "echo out; echo oops >&2; exit 3"})
 	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || string(exit.Stderr) != "oops\n" {
@@ -1019,18 +1019,18 @@ func TestSendRitualPrefixedIssue(t *testing.T) {
 	fake.ClearCalls()
 	out.Reset()
 	errb.Reset()
-	if code := run([]string{"send", vault, "2026-10-16", "ritual-tools-8--publish-anyway"}, &out, &errb, h); code != 0 {
-		t.Fatalf("publish-anyway: code %d, stderr %q", code, errb.String())
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-tools-8"}, &out, &errb, h); code != 0 {
+		t.Fatalf("review: code %d, stderr %q", code, errb.String())
 	}
-	if w := fake.Writes(); !strings.Contains(w, "window run w1 publish ritual-tools-8 ") ||
-		!strings.HasSuffix(w, "/bin/worklog publish --force --confirm --date 2026-10-16 ritual-tools-8\n") {
-		t.Errorf("publish-anyway wrote:\n%s", w)
+	if w := fake.Writes(); !strings.Contains(w, "window once w1 review ritual-tools-8 ") ||
+		!strings.HasSuffix(w, "/bin/worklog review --hold --date 2026-10-16 ritual-tools-8\n") {
+		t.Errorf("review wrote:\n%s", w)
 	}
 
 	// send-back reaches choice handling (refused by SendBack rather than as an invalid record id
 	// or a missing ritual): on a non-refused record, and on a refused run whose checkout is gone.
 	for _, tc := range []struct{ item, want string }{
-		{"ritual-tools-7--send-back", "is no refused run"},
+		{"ritual-tools-7--send-back", "is no run the publisher stopped"},
 		{"ritual-tools-8--send-back", "not sent back: the run's checkout"},
 	} {
 		fake.ClearCalls()
@@ -1068,13 +1068,13 @@ func TestRitualAction(t *testing.T) {
 		return "/bin/sh", nil
 	}
 	act := ritualAction(h)
-	if err := act(t.Context(), []string{"sh", "-c", "exit 0"}); err != nil {
-		t.Errorf("exit 0: %v", err)
+	if err := act(t.Context(), "/", []string{"sh", "-c", `test "$PWD" = /`}); err != nil {
+		t.Errorf("in a directory: %v", err)
 	}
-	if err := act(t.Context(), []string{"sh", "-c", "exit 3"}); err == nil {
+	if err := act(t.Context(), "", []string{"sh", "-c", "exit 3"}); err == nil {
 		t.Error("exit 3 succeeded")
 	}
-	if err := act(t.Context(), []string{"missing"}); err == nil {
+	if err := act(t.Context(), "", []string{"missing"}); err == nil {
 		t.Error("a missing program started")
 	}
 }
@@ -1741,9 +1741,9 @@ func TestSendJumpsToAWaitingPane(t *testing.T) {
 	}
 }
 
-// A refused run's *publish anyway* link opens a tab, which shows the refusal and publishes only on
-// `y`; another vault's link, an unknown choice and a gate --force does not pass open none.
-func TestSendPublishAnyway(t *testing.T) {
+// The ▶ of a run to review opens its review in a tab; another vault's link, an unknown choice and one of
+// before open none. A review that fails waits to be read when its tab closes with it.
+func TestSendReviewsARun(t *testing.T) {
 	t.Parallel()
 	h, vault, fake := ritualHost(t)
 	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
@@ -1766,15 +1766,15 @@ func TestSendPublishAnyway(t *testing.T) {
 		var out, errb bytes.Buffer
 		return run([]string{"send", vault, "2026-10-16", item}, &out, &errb, h), out.String() + errb.String()
 	}
-	if code, said := send(vault, "web-1--publish-anyway"); code != 0 {
+	if code, said := send(vault, "web-1"); code != 0 {
 		t.Fatalf("code %d, %q", code, said)
 	}
-	if w := fake.Writes(); !strings.Contains(w, "window run w1 publish web-1 ") ||
-		!strings.HasSuffix(w, "/bin/worklog publish --force --confirm --date 2026-10-16 web-1\n") {
+	if w := fake.Writes(); !strings.Contains(w, "window once w1 review web-1 ") ||
+		!strings.HasSuffix(w, "/bin/worklog review --hold --date 2026-10-16 web-1\n") {
 		t.Errorf("rex got %q", w)
 	}
 	for _, c := range []struct{ vault, item string }{
-		{t.TempDir(), "web-1--publish-anyway"}, {vault, "web-2--publish-anyway"}, {vault, "web-1--merge"}, {vault, "Web 1--publish-anyway"},
+		{t.TempDir(), "web-1"}, {vault, "web-1--publish-anyway"}, {vault, "web-1--merge"}, {vault, "Web 1"},
 		{t.TempDir(), "web-1--send-back"}, {vault, "web-9--send-back"},
 	} {
 		if code, said := send(c.vault, c.item); code != 1 || fake.Writes() != "" {
@@ -1784,36 +1784,40 @@ func TestSendPublishAnyway(t *testing.T) {
 
 	// The issue of a repo named ritual-tools is no ritual, by its kind.
 	add("ritual-tools-7", "size")
-	if code, said := send(vault, "ritual-tools-7--publish-anyway"); code != 0 || !strings.Contains(fake.Writes(), "publish ritual-tools-7 ") {
+	if code, said := send(vault, "ritual-tools-7"); code != 0 || !strings.Contains(fake.Writes(), "review ritual-tools-7 ") {
 		t.Errorf("code %d, %q, rex got %q", code, said, fake.Writes())
 	}
-	if _, said := send(vault, "ritual-tools-7"); strings.Contains(said, "no ritual") {
-		t.Errorf("its button is taken for a ritual's: %q", said)
+	if _, said := send(vault, "web-2"); strings.Contains(fake.Writes(), "review") {
+		t.Errorf("a gate nothing passes is reviewed: %q", said)
 	}
 
 	before, err := os.ReadFile(at("web-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, answer := range []string{"", "\n", "n\n", "yes please\n"} {
-		h.stdin = strings.NewReader(answer)
+	for _, hold := range []bool{false, true} { // no review.command is set
+		h.stdin = strings.NewReader("\n")
+		args := []string{"review", "web-1"}
+		if hold {
+			args = []string{"review", "--hold", "web-1"}
+		}
 		var out, errb bytes.Buffer
-		if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code != 0 ||
-			!strings.Contains(out.String(), "publish refused: size: x\nno review of these changes is on record\npublish web-1 anyway, past every gate --force passes (deny, size, review)? [y/N] ") {
-			t.Errorf("%q: code %d, %q %q", answer, code, out.String(), errb.String())
-		}
-		if after, _ := os.ReadFile(at("web-1")); !bytes.Equal(after, before) {
-			t.Errorf("%q changed the record:\n%s", answer, after)
+		if code := run(args, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "review.command") ||
+			strings.Contains(errb.String(), "press enter") != hold {
+			t.Errorf("hold %v: code %d, %q %q", hold, code, out.String(), errb.String())
 		}
 	}
-	h.stdin = strings.NewReader("y\n")
+	if after, _ := os.ReadFile(at("web-1")); !bytes.Equal(after, before) {
+		t.Errorf("the record changed:\n%s", after)
+	}
 	var out, errb bytes.Buffer
-	// Past the question it is `worklog publish --force`, which finds no run here.
-	if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code == 0 || !strings.Contains(errb.String(), "worklog publish:") {
-		t.Errorf("y: code %d, %q %q", code, out.String(), errb.String())
+	if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code == 0 {
+		t.Error("--confirm is still taken")
 	}
-	if code := run([]string{"publish", "--confirm", "web-1"}, &out, &errb, h); code == 0 {
-		t.Error("--confirm without --force ran")
+	// For scripts it asks nothing: here it finds no run.
+	h.stdin = nil
+	if code := run([]string{"publish", "--force", "web-1"}, &out, &errb, h); code == 0 || !strings.Contains(errb.String(), "worklog publish:") {
+		t.Errorf("--force: code %d, %q %q", code, out.String(), errb.String())
 	}
 }
 

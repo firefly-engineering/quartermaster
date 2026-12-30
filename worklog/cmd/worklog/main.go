@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -142,8 +143,8 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] [--machine <name>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
-		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
-		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force [--confirm]] <record-id>\n"+
+		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] [--hold] <record-id>\n"+
+		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog dash [--config <file>] [--vault <repo>]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
@@ -392,11 +393,15 @@ func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // reviewVerb is `worklog review <id>`, the program of the tab a send on an IN_REVIEW record
-// opens (spec §9.1): tuicr on the record's PR in this terminal, then the comments sent to the
-// worker, or a merge asked for on the terminal. Not a tool: it waits on the developer.
+// opens (spec §9.1), or one whose run is to be reviewed before it is published: tuicr on the record's
+// PR, or its run's change, in this terminal, then the comments sent to the worker, or a merge or the
+// publish asked for on the terminal. --hold is for a tab that closes with it: a failure or a warning
+// then stays until enter. Not a tool: it waits on the developer.
 func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
+	var hold bool
 	cfg, rest, err := configFlagsWith("review", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.BoolVar(&hold, "hold", false, "after a failure or a warning, wait for enter before ending")
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
 	})
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
@@ -408,9 +413,19 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, res)
 		}
+		for _, w := range res.Warnings {
+			_, _ = fmt.Fprintln(stderr, "worklog review: warning:", publish.Printable(w))
+		}
+		hold = hold && (err != nil || len(res.Warnings) > 0)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog review:", err)
+	}
+	if hold && h.stdin != nil {
+		_, _ = fmt.Fprint(stderr, "press enter to close ")
+		_, _ = bufio.NewReader(h.stdin).ReadString('\n')
+	}
+	if err != nil {
 		return 1
 	}
 	return 0
@@ -418,35 +433,26 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // publishVerb is `worklog publish [--force] <id>` (spec §9.2): the publisher on one sandboxed
 // run awaiting publication, a review or refused; --force passes the deny, size and review
-// gates, and --confirm asks on the terminal first. Not a tool: forcing is the developer's call.
+// gates with no question, for scripts: `worklog review` is how a developer passes them. Not a tool:
+// forcing is the developer's call.
 func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
-	var force, confirm bool
+	var force bool
 	cfg, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
 		fs.BoolVar(&force, "force", false, "publish past the deny, size and review gates")
-		fs.BoolVar(&confirm, "confirm", false, "with --force: show why the run was refused, and ask before publishing")
 	})
-	if errors.Is(err, errUsage) || err == nil && (len(rest) != 1 || confirm && !force) {
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
 		return usage(stderr)
 	}
 	if err == nil {
 		var a qmrun.Applied
 		var warnings []string
-		yes := true
-		if confirm {
-			a, warnings, yes, err = deps(cfg, h).PublishAnyway(context.Background(), date, rest[0], h.stdin, stdout)
-		} else {
-			a, warnings, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force)
-		}
+		a, warnings, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force)
 		for _, w := range warnings {
 			_, _ = fmt.Fprintln(stderr, "worklog publish: warning:", w)
 		}
-		switch {
-		case err != nil:
-		case !yes:
-			_, err = fmt.Fprintln(stdout, "left", rest[0], "as it is")
-		default:
+		if err == nil {
 			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, a.Item, a.To, publish.Printable(a.Summary))
 		}
@@ -997,17 +1003,17 @@ func formatter(h host) func(context.Context, string, []string) error {
 	}
 }
 
-// ritualAction runs a ritual's action (ADR 0019) in the terminal main was started in: argv[0]
-// looked up on PATH, the standard streams this process's own, so the developer can answer it.
-// Only `worklog ritual --run` calls it, in the tab the developer's click opened.
-func ritualAction(h host) func(context.Context, []string) error {
-	return func(ctx context.Context, argv []string) error {
+// ritualAction runs a ritual's action (ADR 0019) in the terminal main was started in, in dir when it is
+// not "": argv[0] looked up on PATH, the standard streams this process's own, so the developer can answer it.
+// `worklog ritual --run` and `worklog review`, for tuicr, call it, in the tab the developer's click opened.
+func ritualAction(h host) func(context.Context, string, []string) error {
+	return func(ctx context.Context, dir string, argv []string) error {
 		path, err := h.lookPath(argv[0])
 		if err != nil {
 			return err
 		}
 		cmd := exec.CommandContext(ctx, path, argv[1:]...)
-		cmd.Env = h.environ
+		cmd.Dir, cmd.Env = dir, h.environ
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}

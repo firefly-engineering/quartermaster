@@ -72,9 +72,10 @@ type Deps struct {
 	StateDir string
 	Ritual   ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
 	// Act runs a ritual's action, or a review's tuicr, in the terminal it is called from, with
-	// the standard streams of that process, so the developer can answer it; nil runs none
+	// the standard streams of that process, so the developer can answer it, in dir, or where that
+	// process is when ""; nil runs none
 	// (RitualExec, Review).
-	Act func(ctx context.Context, argv []string) error
+	Act func(ctx context.Context, dir string, argv []string) error
 	// Capture runs argv, looked up on PATH, and returns its standard output: what a review reads
 	// of tuicr; nil runs none (Review).
 	Capture func(ctx context.Context, argv []string) ([]byte, error)
@@ -212,7 +213,7 @@ func All(d Deps) []Tool {
 				"program reports blocked, with the record whose dispatch marker records the pane, if any — except that a " +
 				"sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after " +
 				"(default 2m), so self-expiring prompts read as working. async: every " +
-				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, or whose publish was refused, and " +
+				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, whose run is to be reviewed before it is published, or whose publish was refused, and " +
 				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
 				"warning says so",
