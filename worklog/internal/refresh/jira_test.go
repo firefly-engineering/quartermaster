@@ -1,6 +1,7 @@
 package refresh
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 func jiraProjects() config.Projects {
@@ -327,4 +329,120 @@ func TestJiraTriageTakesLabelledTicketsAlone(t *testing.T) {
 			t.Errorf("the labelled ticket's record %+v", r)
 		}
 	}
+}
+
+// Per-branch pull request reads for a stacked Jira run use the repository's Run.Programs GH runner,
+// never Reconciler.GH (the default identity's budget runner), even when the project's read fails or
+// Run.Programs is absent.
+func TestJiraStackedBranchesUseProjectPrograms(t *testing.T) {
+	t.Parallel()
+	const (
+		b1JSON = `[{"html_url":"https://github.com/o/r/pull/5","state":"closed","merged_at":"2026-01-01T00:00:00Z","body":"Part 1"}]`
+		b2JSON = `[{"html_url":"https://github.com/o/r/pull/6","state":"closed","merged_at":"2026-01-02T00:00:00Z","body":"Fixes [ENG-1](https://acme.atlassian.net/browse/ENG-1)"}]`
+	)
+	setup := func(t *testing.T) (*vault, *trackertest.JiraServer, Reconciler) {
+		t.Helper()
+		v := newVault(t)
+		v.add("e", "state: IN_REVIEW\n"+jiraRecord+"pr: https://github.com/o/r/pull/5\nbranches: [part-1, part-2]\n")
+		srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1", Status: "In Review"})
+		gh := trackertest.New(t)
+		gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 5}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/5", Body: "Part 1"})
+		rec := jiraReconciler(t, srv, gh)
+		rec.GH = func(_ context.Context, args ...string) ([]byte, error) {
+			t.Errorf("default Reconciler.GH called with %v", args)
+			return nil, errors.New("unexpected")
+		}
+		return v, srv, rec
+	}
+
+	t.Run("reads through project programs", func(t *testing.T) {
+		t.Parallel()
+		v, srv, rec := setup(t)
+		var gotRepos []string
+		rec.Run.Programs = func(repo string) run.Programs {
+			gotRepos = append(gotRepos, repo)
+			return run.Programs{GH: func(_ context.Context, args ...string) ([]byte, error) {
+				switch strings.Join(args, " ") {
+				case "api repos/o/r/pulls?state=all&head=o%3Apart-1":
+					return []byte(b1JSON), nil
+				case "api repos/o/r/pulls?state=all&head=o%3Apart-2":
+					return []byte(b2JSON), nil
+				}
+				t.Errorf("project gh called with %v", args)
+				return nil, errors.New("unexpected")
+			}}
+		}
+		v.run(rec)
+		if !slices.Equal(gotRepos, []string{"o/r"}) {
+			t.Errorf("Programs called for %q, want [o/r]", gotRepos)
+		}
+		if r := v.get("e"); r.State != note.Done || srv.Ticket("ENG-1").Status != "Done" {
+			t.Errorf("record %s, ticket %q", r.State, srv.Ticket("ENG-1").Status)
+		}
+	})
+
+	t.Run("failed project read does not fall back", func(t *testing.T) {
+		t.Parallel()
+		v, srv, rec := setup(t)
+		rec.Run.Programs = func(string) run.Programs {
+			return run.Programs{GH: func(context.Context, ...string) ([]byte, error) {
+				return nil, errors.New("identity work: no login")
+			}}
+		}
+		_, skipped := v.run(rec)
+		if r := v.get("e"); r.State != note.InReview || srv.Ticket("ENG-1").Status != "In Review" {
+			t.Errorf("record %s, ticket %q", r.State, srv.Ticket("ENG-1").Status)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "identity work: no login") {
+			t.Errorf("skipped %+v", skipped)
+		}
+	})
+
+	t.Run("no project gh leaves stacked ticket open", func(t *testing.T) {
+		t.Parallel()
+		for name, programs := range map[string]func(string) run.Programs{
+			"nil Run.Programs": nil,
+			"nil GH":           func(string) run.Programs { return run.Programs{} },
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				v := newVault(t)
+				v.add("e", "state: IN_REVIEW\n"+jiraRecord+"pr: https://github.com/o/r/pull/5\nbranches: [part-1, part-2]\n")
+				v.add("late", "state: DONE\nkind: issue\nref: jira:acme/ENG-2\nrepo: o/r\npr: https://github.com/o/r/pull/6\nbranches: [part-1, part-2]\n")
+				srv := trackertest.NewJira(t,
+					trackertest.JiraTicket{Key: "ENG-1", Status: "In Review"},
+					trackertest.JiraTicket{Key: "ENG-2", Status: "In Review"},
+				)
+				gh := trackertest.New(t)
+				// PR 5 closes ENG-1, so skipping the branch check would mark e DONE without reading part-2.
+				gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 5}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/5", Body: fixesENG1})
+				// PR 6 closes no ticket, so a final answer would falsely close late's ticket check with a warning.
+				gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 6}, PullRequest: true, State: tracker.Merged, URL: "https://github.com/o/r/pull/6", Body: "Part 1"})
+				rec := jiraReconciler(t, srv, gh)
+				rec.GH = func(_ context.Context, args ...string) ([]byte, error) {
+					t.Errorf("default Reconciler.GH called with %v", args)
+					return nil, errors.New("unexpected")
+				}
+				rec.Run.Programs = programs
+				rs, err := v.store.List(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan := rec.Gather(t.Context(), rs)
+				_, skipped, err := v.apply(plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r := v.get("e"); r.State != note.InReview || srv.Ticket("ENG-1").Status != "In Review" {
+					t.Errorf("record %s, ticket %q", r.State, srv.Ticket("ENG-1").Status)
+				}
+				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "gh is not available") {
+					t.Errorf("skipped %+v", skipped)
+				}
+				if len(plan.warnings) != 0 || v.get("late").TicketPoint != "" {
+					t.Errorf("late finalized without reading branches: warnings %q, ticket point %q", plan.warnings, v.get("late").TicketPoint)
+				}
+			})
+		}
+	})
 }

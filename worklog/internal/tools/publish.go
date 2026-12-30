@@ -32,9 +32,9 @@ func (d Deps) published(r *record.Record) bool       { return dispatch.Published
 func (d Deps) away(r *record.Record, ws string) bool { return dispatch.Away(d.Config, r, ws) }
 func (d Deps) paneAway(r *record.Record) bool        { return dispatch.PaneAway(d.Config, r) }
 
-// programs runs h's programs, their errors naming the identity they run under. gh publishes, and
-// reads refresh's rate-limit budget; it is nil when it was not found, so a refresh without gh warns of
-// nothing here.
+// programs runs h's programs, their errors naming the identity they run under. gh publishes, reads
+// the pull requests of a Jira run's branches under the project's identity, and reads refresh's
+// rate-limit budget; it is nil when it was not found, so a refresh without gh warns of nothing here.
 func programs(h hosttools.Tools) run.Programs {
 	p := run.Programs{JJ: run.Command(h.Identity.Called("jj"), h.JJ), Git: run.Command(h.Identity.Called("git"), h.Git)}
 	if h.GH != nil {
