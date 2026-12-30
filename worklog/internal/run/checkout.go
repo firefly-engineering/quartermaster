@@ -22,10 +22,10 @@ import (
 // there. It holds the run lock meanwhile (spec §7), which the caller must not: another caller may be
 // publishing from ws, or in its project. rec is the record as the caller judged it: read again under
 // the lock, it must still be that one and hold ws, or ws stays, as a run may be at work there again.
-func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string) (reason string) {
+func (all Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string) (reason string) {
 	run := dispatch.PlacedOf(rec, ws)
 	repo := run.Repo
-	d = d.as(repo)
+	d := all.as(repo)
 	project := d.Projects.Project(repo).Path
 	if project == "" {
 		return fmt.Sprintf("removing checkout %s: neither projects.root nor projects.%q.path is set; retried next refresh", ws, repo)
@@ -116,7 +116,7 @@ func (d Deps) removeAway(run environment.Placed) error {
 // jjRemove snapshots ws when it is there, stale or not, so its last edits are in a commit, forgets
 // it in project, and deletes it. The workspace's name is ws's, as dispatch names it. Forgetting
 // a workspace already forgotten is not an error, so a deletion that failed is retried whole.
-func (d Deps) jjRemove(ctx context.Context, project, ws string, there bool) error {
+func (d under) jjRemove(ctx context.Context, project, ws string, there bool) error {
 	if there {
 		// A workspace whose commit was rewritten elsewhere, as linearising a stack does, is
 		// stale: update-stale first snapshots its edits into a commit of their own. On one not
@@ -138,7 +138,7 @@ func (d Deps) jjRemove(ctx context.Context, project, ws string, there bool) erro
 
 // gitRemove removes the worktree ws of project, never forced: git refuses a dirty one. A
 // worktree whose directory is gone is pruned.
-func (d Deps) gitRemove(ctx context.Context, project, ws string, there bool) error {
+func (d under) gitRemove(ctx context.Context, project, ws string, there bool) error {
 	if !there {
 		_, err := d.Git(ctx, "-C", project, "worktree", "prune")
 		return err

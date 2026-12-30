@@ -56,7 +56,7 @@ const (
 // a WAITING record that waits on a review (a retry that dispatches a reviewer, or one left
 // WAITING in phase review) moves back to IN_PROGRESS so refresh reads the answer and the slot
 // is held. members are a batch's.
-func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (reason string) {
+func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (reason string) {
 	fresh := o.report != ""
 	// What the publish was last held for stays with the summary that says so: a later hold for the
 	// same reason then leaves a summary reworded by hand. A report applied now replaces both.
@@ -142,7 +142,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 // still awaited: the gates passed, or the response its review asks for could not be dispatched
 // though no agent is at work. A report applied just now (o.report) has had no reviewer yet: the
 // run is judged as awaiting, whatever phase an earlier report left on rec.
-func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (step publish.Step, gated bool, err error) {
+func (d under) publishRun(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (step publish.Step, gated bool, err error) {
 	p, err := d.open(ctx, rec)
 	if err != nil {
 		return step, false, err
@@ -169,7 +169,7 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	if err != nil {
 		return step, false, err
 	}
-	asks := &asker{Deps: d, was: o.was, rec: rec, members: members, repo: p.repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}
+	asks := &asker{Deps: d.Deps, was: o.was, rec: rec, members: members, repo: p.repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}
 	step, err = asks.next(ctx, run, &facts, d.Publish(p.repo), rep.Lessons, func() ([]publish.Conflict, error) {
 		return d.conflicts(p, facts.Fork, facts.Top())
 	})
@@ -246,7 +246,7 @@ type project struct {
 }
 
 // open fetches rec's run and origin into the publisher's repository of its project.
-func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
+func (d under) open(ctx context.Context, rec *record.Record) (*project, error) {
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	p := &project{repo: owner + "/" + name, owner: owner, run: run}
 	checkout := d.Projects.Project(p.repo).Path
@@ -306,7 +306,7 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 }
 
 // facts reads what the gates judge of changes, but for their review.
-func (d Deps) facts(ctx context.Context, p *project, changes []publish.Change) (publish.Facts, error) {
+func (d under) facts(ctx context.Context, p *project, changes []publish.Change) (publish.Facts, error) {
 	facts := publish.Facts{Trunk: p.trunk}
 	// The fork point is the base the gates judge from: where the run's line leaves trunk's history,
 	// which may be behind origin's head when trunk moved while the run worked.
@@ -349,7 +349,7 @@ func (d Deps) facts(ctx context.Context, p *project, changes []publish.Change) (
 // deliver publishes changes, past every gate: it rebases, formats, signs and pushes them, opens or
 // updates their PRs, and sets o's. judged is the run's record with what this publishing did to it,
 // forced the gates passed by force, and decisions those the run asked.
-func (d Deps) deliver(ctx context.Context, o *outcome, p *project, judged *record.Record, members []*record.Record,
+func (d under) deliver(ctx context.Context, o *outcome, p *project, judged *record.Record, members []*record.Record,
 	changes []publish.Change, facts publish.Facts, forced []publish.Refusal, decisions []publish.Decision, ask Ask) error {
 	jj, gitDir, prefix, base, local, remote := p.jj, p.gitDir, p.prefix, p.base, p.local, p.remote
 	pol, below := d.Publish(p.repo), facts.Top()
@@ -515,7 +515,7 @@ func allowedRefs(rec *record.Record, members []*record.Record) publish.Refs {
 // changes. Any remaining commits are rebased onto the last matched published commit, and each
 // bookmark sitting on a matched commit moves to its published counterpart. It updates keep with
 // any resolved tracker.Me and reports whether any commit or bookmark moved.
-func (d Deps) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
+func (d under) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
 	changes []publish.Change, local, remote map[string]string, keep *publish.Keep) (bool, error) {
 	workerBelow, pubBelow := base, base
 	var lastWorker, lastPub string
@@ -594,7 +594,7 @@ func (d Deps) reusePublished(ctx context.Context, jj func(...string) (string, er
 // samePublished reports whether worker commit wID matches origin's commit pID: pID is a single-
 // parent commit on expectedParent, and wID has the same commit id, or the same tree and the same
 // description once filtered by publish.Message.
-func (d Deps) samePublished(ctx context.Context, jj func(...string) (string, error), gitDir, wID, pID, expectedParent string, keep *publish.Keep) (bool, error) {
+func (d under) samePublished(ctx context.Context, jj func(...string) (string, error), gitDir, wID, pID, expectedParent string, keep *publish.Keep) (bool, error) {
 	pTree, pParents, err := d.commitTreeParents(ctx, gitDir, pID)
 	if err != nil {
 		return false, err
@@ -629,7 +629,7 @@ func (d Deps) samePublished(ctx context.Context, jj func(...string) (string, err
 
 // filterMessage filters desc with publish.Message, resolving tracker.Me in keep.Mentions once
 // when desc holds a mention.
-func (d Deps) filterMessage(ctx context.Context, desc string, keep *publish.Keep) (string, error) {
+func (d under) filterMessage(ctx context.Context, desc string, keep *publish.Keep) (string, error) {
 	if publish.HasMention(desc) {
 		var err error
 		if keep.Mentions, err = d.resolveMe(ctx, keep.Mentions); err != nil {
@@ -640,7 +640,7 @@ func (d Deps) filterMessage(ctx context.Context, desc string, keep *publish.Keep
 }
 
 // commitTreeParents returns commit id's git tree id and parent commit ids from gitDir.
-func (d Deps) commitTreeParents(ctx context.Context, gitDir, id string) (string, []string, error) {
+func (d under) commitTreeParents(ctx context.Context, gitDir, id string) (string, []string, error) {
 	b, err := d.Git(ctx, "--git-dir", gitDir, "log", "-n", "1", "--format=%T%n%P", id)
 	if err != nil {
 		return "", nil, fmt.Errorf("reading commit %s: %w", id, err)
@@ -664,7 +664,7 @@ func commitsIn(jj func(...string) (string, error), from, to string) ([]string, e
 // lists them, so a rewrite only rebases commits already done and every id read stays valid.
 // keep's mentions may name tracker.Me: it is resolved to the developer's login through gh, once,
 // and only when a message holds a mention.
-func (d Deps) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep *publish.Keep) error {
+func (d under) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep *publish.Keep) error {
 	name, nerr := jj("config", "get", "user.name")
 	email, eerr := jj("config", "get", "user.email")
 	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
@@ -708,7 +708,7 @@ func (d Deps) rewrite(ctx context.Context, jj func(...string) (string, error), r
 }
 
 // resolveMe is logins with each tracker.Me, in any case, replaced by the developer's GitHub login.
-func (d Deps) resolveMe(ctx context.Context, logins []string) ([]string, error) {
+func (d under) resolveMe(ctx context.Context, logins []string) ([]string, error) {
 	me := func(l string) bool { return strings.EqualFold(l, tracker.Me) }
 	if !slices.ContainsFunc(logins, me) {
 		return logins, nil
@@ -785,7 +785,7 @@ func rebase(jj func(...string) (string, error), fork, base, top, bookmark string
 // fork point with trunk, to top, with git's numstat on the project's store: NUL-separated and with
 // renames split into a deletion and an addition, so a path moved out of a denied directory
 // counts too. No external diff or textconv runs.
-func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]runlog.ChangedPath, int, error) {
+func (d under) diffStat(ctx context.Context, gitDir, fork, top string) ([]runlog.ChangedPath, int, error) {
 	b, err := d.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
 		fork, top)
 	if err != nil {
@@ -822,7 +822,7 @@ var errNoPublisherDir = errors.New("no state directory for the working copies of
 
 // scratch adds to the jj repository project a workspace called name at rev, in dir, made anew, and
 // returns a cleanup that forgets it and abandons its working-copy commit; dir is the caller's to remove.
-func (d Deps) scratch(ctx context.Context, project, name, dir, rev string) (done func(), err error) {
+func (d under) scratch(ctx context.Context, project, name, dir, rev string) (done func(), err error) {
 	jj := func(args ...string) (string, error) {
 		b, err := d.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
@@ -851,7 +851,7 @@ func (d Deps) scratch(ctx context.Context, project, name, dir, rev string) (done
 // workspace of the change made beside rec's checkout (in PublisherDir for one on another machine), and squashes its edits into the change.
 // `{trunk}` in a word is a scratch workspace of trunk, so the formatter is configured from merged
 // code, never from the change. A formatter that fails is a refusal.
-func (d Deps) format(ctx context.Context, project string, rec *record.Record, argv []string, base, prefix string, changes []publish.Change) error {
+func (d under) format(ctx context.Context, project string, rec *record.Record, argv []string, base, prefix string, changes []publish.Change) error {
 	if d.Format == nil {
 		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
 	}

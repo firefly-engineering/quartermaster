@@ -40,6 +40,7 @@ type credential struct {
 	route route
 	key   string // the minter's, in the account's table
 	argv  []string
+	name  string // argv's program as an error names it, "" for its own
 }
 
 // file is the name of c's token file, and of its minter in a policy that has one. Each route has its own: a
@@ -53,15 +54,15 @@ func (r Run) credentials() []credential {
 	var out []credential
 	if r.agy() {
 		for _, to := range agyRoutes {
-			out = append(out, credential{to, "model_minter", r.Account.ModelMinter})
+			out = append(out, credential{route: to, key: "model_minter", argv: r.Account.ModelMinter})
 		}
 	} else {
-		out = append(out, credential{route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter,
-			Delivery: delivery{Env: environment.ModelToken}}, "model_minter", r.Account.ModelMinter})
+		out = append(out, credential{route: route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter,
+			Delivery: delivery{Env: environment.ModelToken}}, key: "model_minter", argv: r.Account.ModelMinter})
 	}
 	if r.Review == "" {
-		out = append(out, credential{route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter,
-			Delivery: delivery{Env: environment.GitHubToken}}, githubMinterKey, r.Account.GitHubMinter})
+		out = append(out, credential{route: route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter,
+			Delivery: delivery{Env: environment.GitHubToken}}, key: githubMinterKey, argv: r.Account.GitHubMinter, name: r.GitHubMinter})
 	}
 	return out
 }
@@ -138,7 +139,7 @@ func (b boundary) lock(ctx context.Context, c environment.Checkout) (release fun
 
 // mint is a token for cr, minted here.
 func (b boundary) mint(ctx context.Context, cr credential) (token, error) {
-	return mint(ctx, cr.key, cr.argv, b.p.Host.Env, cr.route.Host, cr.route.PathPrefix)
+	return mint(ctx, cr.key, cr.name, cr.argv, b.p.Host.Env, cr.route.Host, cr.route.PathPrefix)
 }
 
 // putToken writes minted at file on b's machine, in the place of the token there at once. The directory is there: one

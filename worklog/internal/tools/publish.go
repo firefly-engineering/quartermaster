@@ -24,12 +24,10 @@ import (
 func (d Deps) runs(date string) run.Deps {
 	// A run's reviewer and responder write no record: the run records their panes.
 	agents := d.dispatcher()
-	jj, git, gh := runners(d.Host)
 	return run.Deps{
 		Tracker: d.router(), Rex: d.Host.Rex, Machines: machine.Rexes(d.Machines),
-		JJ: jj, Git: git, GH: gh,
 		Projects: d.Config.Projects, Environment: d.Environment,
-		Settings: run.Settings{Programs: func(repo string) (jj, git, gh run.Runner) { return runners(d.Host.For(repo)) }, Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
+		Settings: run.Settings{Programs: func(repo string) run.Programs { return programs(d.Host.For(repo)) }, Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework, SendBack: agents.SendBackConflict,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
@@ -41,14 +39,15 @@ func (d Deps) published(r *record.Record) bool       { return dispatch.Published
 func (d Deps) away(r *record.Record, ws string) bool { return dispatch.Away(d.Config, r, ws) }
 func (d Deps) paneAway(r *record.Record) bool        { return dispatch.PaneAway(d.Config, r) }
 
-// runners runs h's programs, their errors naming the identity they run under. gh publishes, and
+// programs runs h's programs, their errors naming the identity they run under. gh publishes, and
 // reads refresh's rate-limit budget; it is nil when it was not found, so a refresh without gh warns of
 // nothing here.
-func runners(h hosttools.Tools) (jj, git, gh run.Runner) {
+func programs(h hosttools.Tools) run.Programs {
+	p := run.Programs{JJ: run.Command(h.Identity.Called("jj"), h.JJ), Git: run.Command(h.Identity.Called("git"), h.Git)}
 	if h.GH != nil {
-		gh = run.Command(h.Identity.Called("gh"), h.GH)
+		p.GH = run.Command(h.Identity.Called("gh"), h.GH)
 	}
-	return run.Command(h.Identity.Called("jj"), h.JJ), run.Command(h.Identity.Called("git"), h.Git), gh
+	return p
 }
 
 // Publish is `worklog publish <id>` (spec §9.2): the publisher on one record whose sandboxed run

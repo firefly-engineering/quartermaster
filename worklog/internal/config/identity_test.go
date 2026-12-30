@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,12 +33,22 @@ func TestLoadIdentity(t *testing.T) {
 	if o := cfg.Identity["other"]; o.SigningKey != "ssh-ed25519 AAAA" || len(o.GitHubMinter) != 1 {
 		t.Errorf("other = %+v", o)
 	}
-	// The directories need not be there to load; CheckLogins names each key whose identity has none.
-	if errs := cfg.CheckLogins(); len(errs) != 2 {
-		t.Errorf("logins: %v, want one for each key that names an identity", errs)
+	// The directories need not be there to load; CheckIdentities names each key whose identity has none.
+	if errs := cfg.CheckIdentities(); len(errs) != 3 {
+		t.Errorf("identities: %v, want a login for each key that names one, and work's signing key", errs)
 	}
 	identitytest.Login(t, filepath.Join(home, "gh-work"), "octo")
-	if errs := cfg.CheckLogins(); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), `projects."acme/oss": identity other: `) {
+	key := filepath.Join(home, ".ssh/work.pub")
+	if errs := cfg.CheckIdentities(); len(errs) != 2 || errs[0].Error() != `projects."acme/*": identity work: its signing_key `+key+" does not exist" {
+		t.Errorf("identities: %v, want the signing key of acme/*, and acme/oss's login", errs)
+	}
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if errs := cfg.CheckIdentities(); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), `projects."acme/oss": identity other: `) {
 		t.Errorf("logins: %v, want acme/oss's alone", errs)
 	}
 }

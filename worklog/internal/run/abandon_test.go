@@ -112,7 +112,7 @@ func TestCloseRefusedRunLeavesNoCommit(t *testing.T) {
 				// The worker rewrites what was fetched, and it is fetched again.
 				e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", "feat, reworded")
 				e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "create", "mine", "-r", "qm/issue-7/feat-") // the developer keeps "first"
-				if err := e.rec.jjFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
+				if err := e.rec.as("o/r").jjFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
 					t.Fatal(err)
 				}
 				if got := e.offTrunk(repo); strings.Contains(got, "divergent") || !strings.Contains(got, "feat, reworded") {

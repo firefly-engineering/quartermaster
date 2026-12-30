@@ -195,7 +195,7 @@ func newPubEnvOf(t *testing.T, jjProject bool) *pubEnv {
 
 	e.ws = e.clone("issue-7", jjProject)
 	e.rec = e.d
-	e.rec.GH = e.gh.run
+	setGH(&e.rec, e.gh.run)
 	e.rec.Published = boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}})
 	e.rec.Publish = func(string) config.Publish { return e.pol }
 	e.rec.Store = e.v.store
@@ -262,16 +262,16 @@ func (e *pubEnv) originParent(c string) string {
 	return strings.TrimSpace(e.do(e.git, "", "--git-dir", e.origin, "rev-parse", c+"^"))
 }
 
-// recordPushes wraps e.rec.Git so every git push refspec is recorded and returned.
+// recordPushes wraps the git of e.rec so every git push refspec is recorded and returned.
 func (e *pubEnv) recordPushes() *[]string {
 	var pushed []string
-	origGit := e.rec.Git
-	e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+	origGit := e.rec.as("o/r").Git
+	setGit(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "push") {
 			pushed = append(pushed, args[len(args)-1])
 		}
 		return origGit(ctx, args...)
-	}
+	})
 	return &pushed
 }
 
@@ -565,7 +565,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	e.do(e.git, "", "--git-dir", e.origin, "branch", "-D", "feat")
 	// A try that fails for no gate's sake leaves the run refused, to be tried again by hand.
 	broken := e.rec
-	broken.GH = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") }
+	setGH(&broken, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") })
 	before := e.v.all()
 	if applied, err := e.v.publish(broken, true); err == nil || len(applied) != 0 || e.v.all() != before {
 		t.Fatalf("publish with gh down: applied %+v, %v", applied, err)
@@ -781,9 +781,9 @@ func TestPublishRecordChangedBeforeTheWrite(t *testing.T) {
 	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 
 	// A concurrent change (e.g. a send) once the branch is claimed and pushed, as its PR is opened.
-	gh := e.rec.GH
+	gh := e.rec.as("o/r").GH
 	var oldFeat string
-	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+	setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 		if oldFeat == "" && slices.Contains(args, "POST") {
 			oldFeat = e.originHas("feat")
 			if r := e.v.get("r-7"); !slices.Equal(r.Branches, []string{"feat"}) {
@@ -797,7 +797,7 @@ func TestPublishRecordChangedBeforeTheWrite(t *testing.T) {
 			}
 		}
 		return gh(ctx, args...)
-	}
+	})
 	applied, skipped := e.v.run(e.rec)
 	if oldFeat == "" {
 		t.Fatal("feat was not pushed")
@@ -887,9 +887,9 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 			}
 			// Mutate the record during gather/Publish, before recordBranches runs (when gh reads
 			// the default branch, right before gates and recording).
-			origGH := e.rec.GH
+			origGH := e.rec.as("o/r").GH
 			mutated := false
-			e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+			setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 				if !mutated {
 					mutated = true
 					if _, err := e.v.store.Update(ctx, date, "test", "r-7", func(r *record.Record) error {
@@ -900,7 +900,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 					}
 				}
 				return origGH(ctx, args...)
-			}
+			})
 
 			if tc.pubOne {
 				applied, err := e.v.publish(e.rec, false)
@@ -940,14 +940,14 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 		e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 
-		origGit := e.rec.Git
+		origGit := e.rec.as("o/r").Git
 		failPush := true
-		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+		setGit(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 			if failPush && slices.Contains(args, "push") {
 				return nil, fmt.Errorf("simulated push failure")
 			}
 			return origGit(ctx, args...)
-		}
+		})
 
 		applied, skipped := e.v.run(e.rec)
 		if len(applied) != 1 || applied[0].Publish != PublishAwaiting {
@@ -985,9 +985,9 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
 		e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 
-		origGit := e.rec.Git
+		origGit := e.rec.as("o/r").Git
 		pushes := 0
-		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+		setGit(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 			if slices.Contains(args, "push") {
 				pushes++
 				if pushes == 2 {
@@ -995,7 +995,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 				}
 			}
 			return origGit(ctx, args...)
-		}
+		})
 
 		applied, skipped := e.v.run(e.rec)
 		if len(applied) != 1 || applied[0].Publish != PublishAwaiting || len(skipped) != 1 {
@@ -1447,9 +1447,9 @@ func TestPublishAfterWaitingConcurrentSummaryChangeSkips(t *testing.T) {
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 
-	origGH := e.rec.GH
+	origGH := e.rec.as("o/r").GH
 	mutated := false
-	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+	setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 		if !mutated {
 			mutated = true
 			if _, err := e.v.store.Update(ctx, date, "test", "r-7", func(r *record.Record) error {
@@ -1460,7 +1460,7 @@ func TestPublishAfterWaitingConcurrentSummaryChangeSkips(t *testing.T) {
 			}
 		}
 		return origGH(ctx, args...)
-	}
+	})
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "summary changed") {
@@ -1493,7 +1493,7 @@ func TestResolveMe(t *testing.T) {
 		users++
 		return []byte("dev\n"), nil
 	}
-	d := Deps{GH: gh}
+	d := under{Programs: Programs{GH: gh}}
 	got, err := d.resolveMe(t.Context(), []string{"me", "pal", "Me"})
 	if err != nil || !slices.Equal(got, []string{"dev", "pal", "dev"}) || users != 1 {
 		t.Errorf("resolveMe = %v, %v, %d reads", got, err, users)
@@ -1512,15 +1512,15 @@ func TestPublishNamesWhatAFailedWriteLost(t *testing.T) {
 	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 	items := filepath.Dir(e.v.store.Path("r-7"))
 	t.Cleanup(func() { _ = os.Chmod(items, 0o755) })
-	gh := e.rec.GH
-	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+	gh := e.rec.as("o/r").GH
+	setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "POST") {
 			if err := os.Chmod(items, 0o555); err != nil {
 				t.Error(err)
 			}
 		}
 		return gh(ctx, args...)
-	}
+	})
 	s, err := e.v.settleRead(t.Context(), e.rec, e.v.list())
 	if !errors.Is(err, fs.ErrPermission) || len(s.applied) != 0 {
 		t.Fatalf("applied %+v, err %v", s.applied, err)
@@ -1547,7 +1547,7 @@ func TestPublishAwaitingIsNotSkipped(t *testing.T) {
 	}
 
 	down := e.rec
-	down.GH = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("HTTP 502") }
+	setGH(&down, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("HTTP 502") })
 	if applied, skipped := e.v.run(down); len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "HTTP 502") {
 		t.Fatalf("GitHub down: applied %+v, skipped %+v", applied, skipped)
 	}
@@ -1562,8 +1562,7 @@ func TestPublishAwaitingIsNotSkipped(t *testing.T) {
 }
 
 // A run of a project with an identity is published under it alone: its commits carry the identity's name and
-// email and verify against its key, and gh opens the PR with its configuration directory. The programs of the
-// default identity are not run.
+// email and verify against its key, and gh opens the PR with its configuration directory.
 func TestPublishUnderAnIdentity(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
@@ -1578,26 +1577,19 @@ func TestPublishUnderAnIdentity(t *testing.T) {
 	if err := exectest.WriteScript(gh, `echo "$GH_CONFIG_DIR" >> `+dirs); err != nil {
 		t.Fatal(err)
 	}
-	e.rec.Programs = func(repo string) (jj, git, ghAs Runner) {
+	e.rec.Programs = func(repo string) Programs {
 		if repo != "o/r" {
 			t.Errorf("the programs of %s, want o/r's", repo)
 		}
 		h := hosttools.Programs{JJ: e.jj, Git: e.git, GH: gh}.Under(who, e.env, repo)
 		log := Command("gh", h.GH)
-		return Command("jj", h.JJ), Command("git", h.Git), func(ctx context.Context, args ...string) ([]byte, error) {
+		return Programs{JJ: Command("jj", h.JJ), Git: Command("git", h.Git), GH: func(ctx context.Context, args ...string) ([]byte, error) {
 			if _, err := log(ctx, args...); err != nil {
 				return nil, err
 			}
 			return e.gh.run(ctx, args...)
-		}
+		}}
 	}
-	for name, run := range map[string]*Runner{"jj": &e.rec.JJ, "git": &e.rec.Git, "gh": &e.rec.GH} {
-		*run = func(_ context.Context, args ...string) ([]byte, error) {
-			t.Errorf("%s %q ran as the default identity", name, args)
-			return nil, errors.New("not this one")
-		}
-	}
-
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}

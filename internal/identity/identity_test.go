@@ -276,6 +276,7 @@ func TestGitRefusesGitHubOverSSH(t *testing.T) {
 	for name, from := range map[string][]string{
 		"core.sshCommand": append(slices.Clone(base), "GIT_CONFIG_GLOBAL="+config),
 		"GIT_SSH_COMMAND": append(slices.Clone(base), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_SSH_COMMAND='"+ssh+"' -v"),
+		"GIT_SSH":         append(slices.Clone(base), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_SSH="+ssh),
 	} {
 		_ = os.Remove(ran)
 		env := identitytest.LoggedIn(t, "work").GitEnviron(from, "", "acme/app")
@@ -297,7 +298,7 @@ func TestGitRefusesGitHubOverSSH(t *testing.T) {
 			t.Errorf("%s: ssh ran for GitHub: %s", name, b)
 		}
 		ls("git@github-work:acme/app")
-		if b, err := os.ReadFile(ran); err != nil || !strings.HasPrefix(string(b), "-v ") || !strings.Contains(string(b), "git@github-work git-upload-pack") {
+		if b, err := os.ReadFile(ran); err != nil || strings.HasPrefix(string(b), "-v ") != (name != "GIT_SSH") || !strings.Contains(string(b), "git@github-work git-upload-pack") {
 			t.Errorf("%s: ssh ran with %q, %v, want the alias by the developer's command", name, b, err)
 		}
 	}

@@ -19,7 +19,8 @@ import (
 // changed (spec §7.2). For each owner that open records name, one search asks what was updated
 // since the owner's watermark; those refs, and those it keeps nothing of, are read in batches,
 // and every other one is judged from what was last read of it. The search is made as the owner's GitHub
-// identity: the refs of a repo that has another are read every time, and an owner with none but those is not searched. So the evidence, and what is
+// identity: the refs of a repo that has another are read every time, and an owner with none but those is not searched. What another identity read is never used: an
+// owner whose identity changed is read in full. So the evidence, and what is
 // decided from it, is that of a read of each.
 
 const (
@@ -39,8 +40,9 @@ type Watch struct {
 }
 
 type watchedOwner struct {
-	Watermark time.Time `json:"watermark"` // the start of the last refresh that read the changes
-	Full      time.Time `json:"full"`      // the start of the last full read
+	Watermark time.Time `json:"watermark"`          // the start of the last refresh that read the changes
+	Full      time.Time `json:"full"`               // the start of the last full read
+	Identity  string    `json:"identity,omitempty"` // the GitHub identity it was read as, by name; "" is the default one
 }
 
 // watchState is the state file.
@@ -117,9 +119,10 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 	for _, owner := range slices.Sorted(maps.Keys(byOwner)) {
 		refs := byOwner[owner]
 		was := old.Owners[owner]
-		full := was.Watermark.IsZero() || was.Full.IsZero() || start.Sub(was.Full) >= fullEvery ||
+		who := tracker.OwnerIdentity(w.GitHub, owner)
+		full := was.Identity != who || was.Watermark.IsZero() || was.Full.IsZero() || start.Sub(was.Full) >= fullEvery ||
 			was.Watermark.After(start) || was.Full.After(start)
-		next := watchedOwner{Watermark: start, Full: was.Full}
+		next := watchedOwner{Watermark: start, Full: was.Full, Identity: who}
 		updated := map[string]bool{}
 		// The search is one identity's: the refs of a repo read as another are read every time.
 		seen := func(key string) bool { return tracker.AsOwner(w.GitHub, refs[key].Repo, owner) }
@@ -129,7 +132,7 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 			changed, err := w.GitHub.UpdatedInOwner(ctx, owner, was.Watermark.Add(-tracker.ChangesOverlap))
 			if err != nil {
 				failed = append(failed, err.Error())
-				full, next = true, was // the watermark stays
+				full, next = true, was // the watermark stays; the identity is the same, or there was no search
 			}
 			for _, r := range changed {
 				updated[refKey(r)] = true
@@ -158,7 +161,10 @@ func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []str
 				continue
 			}
 			out.answers[key] = answer{is: issues[ref]}
-			out.state.Issues[key] = issues[ref]
+			// Kept only as the owner's identity read it: a repo's own may be dropped later.
+			if owner, _, _ := strings.Cut(strings.ToLower(ref.Repo), "/"); tracker.AsOwner(w.GitHub, ref.Repo, owner) {
+				out.state.Issues[key] = issues[ref]
+			}
 		}
 	}
 	if len(failed) == 0 {

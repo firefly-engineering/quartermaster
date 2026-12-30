@@ -1,8 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,18 +29,35 @@ func (p Project) IdentityName() string {
 	return *p.Identity
 }
 
-// CheckLogins says of each project and owner that names an identity why gh has no login of it. It reads
-// gh's configuration directories, which Load does not: a login that is gone fails its own projects alone.
-func (c Config) CheckLogins() (errs []error) {
+// CheckIdentities says of each project and owner that names an identity why gh has no login of it, and that its
+// signing key is a file that is not there. It reads the host's files, which Load does not: a login that is gone
+// fails its own projects alone.
+func (c Config) CheckIdentities() (errs []error) {
 	_ = eachProject(c.Projects, func(key string, pr Project) error {
 		if name := pr.IdentityName(); name != "" {
-			if err := c.Identity[name].LoggedIn(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%s: %w", strconv.Quote(key), err))
+			for _, err := range []error{c.Identity[name].LoggedIn(), keyIsThere(c.Identity[name])} {
+				if err != nil {
+					errs = append(errs, fmt.Errorf("projects.%s: %w", strconv.Quote(key), err))
+				}
 			}
 		}
 		return nil
 	})
 	return errs
+}
+
+// keyIsThere says why i's signing key cannot be read, when it is an absolute path. Any other form, a key itself or the
+// id of one, is for the signing backend to know.
+func keyIsThere(i identity.Identity) error {
+	if !filepath.IsAbs(i.SigningKey) {
+		return nil
+	}
+	if _, err := os.Stat(i.SigningKey); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("identity %s: its signing_key %s does not exist", i.Name, i.SigningKey)
+	} else if err != nil {
+		return fmt.Errorf("identity %s: its signing_key: %w", i.Name, err)
+	}
+	return nil
 }
 
 // validateIdentities checks that each [identity.<name>] says all that its commits carry, as what it left

@@ -729,21 +729,25 @@ developer's jj config. Under a project's identity:
 - the commits of a sandboxed run and of the publisher carry its name and email, and the publisher signs them with its key;
 - git reaches `github.com` over HTTPS with that login and no other, also for a remote whose URL is the SSH one
   (`git@github.com:…`). One in a form that would still go to GitHub over SSH, as `org-1@github.com:…`, is refused, since
-  the key could be another login's. A remote on an SSH host alias (`git@github-work:…`) is left to the developer's ssh config;
+  the key could be another login's. A remote on an SSH host alias (`git@github-work:…`) is left to the developer's ssh, by
+  `GIT_SSH_COMMAND`, `core.sshCommand` or `GIT_SSH` as git has it, and its config;
 - a sandboxed run's read-only GitHub token is minted by the account's `github_minter` run with the same `GH_CONFIG_DIR`,
   or by the identity's own `github_minter`. Either is wrapped so that each time it runs, on whichever machine the run is and
   however long after the launch, `gh auth token --user` first finds the login's own token; with none it fails, and mints no other login's.
 
 `worklog config check` refuses an identity a project names whose `gh_config_dir` is missing, or holds no login on
-`github.com`, naming the project; `--file-only` leaves that out, for a check made where the host's files are not, as in
+`github.com`, or whose `signing_key` is a path with no file there, naming the project; `--file-only` leaves that out, for a check made where the host's files are not, as in
 the home-manager module's build. The config loads all the same, and such a project fails alone: no `gh` is run for it and
 nothing of it is dispatched, with an error that names the identity, because `gh` would fall back to the
 default login's token in the system's keyring. It does so too when the directory names a login whose own token is gone,
 so each use first has `gh auth token --user` find that one; its output is dropped. `config check` runs no program and does
 not see that case. Nothing prints or logs a token.
 
-What stays on the default identity: the agent of an unsandboxed run and of a session, which works in the
-developer's own shell; the remote of a private beadwork tracker; the reads of GitHub's rate-limit budget.
+A `fresh` dispatch of such a project whose agent would be unsandboxed on this machine is refused, before anything is made:
+that agent commits, pushes and opens its PR itself, in the developer's own shell, whose login is the default one.
+
+What stays on the default identity: the agent of a session, which works in the developer's own shell, in the project's own
+checkout; the remote of a private beadwork tracker; the reads of GitHub's rate-limit budget.
 
 When a login goes while a run works, a playpen on this machine fails to mint the run's GitHub token again as it expires, and the
 run goes on without one. On another machine the worklog renews it, and with no login leaves the old one and renews the model's alone.
@@ -1772,7 +1776,8 @@ GitHub ref name:
   of (a record created or reopened since), with one GraphQL query per repository, split at 50
   issues. A query naming a number GitHub does not know fails whole, so that repository's refs
   are then read one by one.
-- The search is made as the owner's identity (§3), so the refs of a repo that has another are read every time.
+- The search is made as the owner's identity (§3), so the refs of a repo that has another are read every time, and an owner whose
+  identity is another than at the last refresh is read in full.
 - Every other record is judged from what was kept, so the moves and summaries are those a read of
   each would give.
 - **Every hour** (`fullEvery` in `worklog/internal/refresh/watch.go`), or when the owner's

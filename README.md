@@ -64,7 +64,7 @@ The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
 `~/.config/quartermaster/worklog.toml`; a missing default file is not an error.
 `worklog config check [--config <file>]` loads the config and exits 0 when valid without touching
 the vault, state directory or network. It refuses an `[identity.<name>]` that a project names and `gh` has no login
-of; `--file-only` leaves that out (the home-manager module runs it so when building `worklog.toml`). `--vault`
+of, or whose `signing_key` is a path with no file there; `--file-only` leaves that out (the home-manager module runs it so when building `worklog.toml`). `--vault`
 overrides `vault.repo`, the repo that holds the vault. `[dashboard] surfaces = ["obsidian", "terminal"]` says
 where you see the dashboard; the one you leave out writes nothing, and with no such key both are on. `[harness.<name>]` names the agent
 programs, `[[model]]` lists the models they serve, weakest first, each with its channels (a

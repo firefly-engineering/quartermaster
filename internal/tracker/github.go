@@ -56,6 +56,14 @@ func AsOwner(t any, repo, owner string) bool {
 	return !ok || i.Identity(repo) == i.Identity(ofOwner(owner))
 }
 
+// OwnerIdentity names the identity that t, a tracker, reads all of owner's repos as, "" for the default one.
+func OwnerIdentity(t any, owner string) string {
+	if i, ok := t.(Identified); ok {
+		return i.Identity(ofOwner(owner))
+	}
+	return ""
+}
+
 // ofOwner is the project of a call about all of owner's repos.
 func ofOwner(owner string) string { return owner + "/*" }
 

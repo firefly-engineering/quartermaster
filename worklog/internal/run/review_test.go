@@ -422,19 +422,19 @@ func TestPublishReviewFailureKeepsThePhaseOfWhatRuns(t *testing.T) {
 			e := newReviewEnv(t, rex.Working)
 			e.reviewerWrites(recommendations(t, []string{e.reviewing()}))
 			fail := errors.New("simulated " + c.fail + " failure")
-			git, gh := e.rec.Git, e.rec.GH
-			e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			git, gh := e.rec.as("o/r").Git, e.rec.as("o/r").GH
+			setGit(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 				if slices.Contains(args, c.fail) {
 					return nil, fail
 				}
 				return git(ctx, args...)
-			}
-			e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+			})
+			setGH(&e.rec, func(ctx context.Context, args ...string) ([]byte, error) {
 				if c.fail == "gh" {
 					return nil, fail
 				}
 				return gh(ctx, args...)
-			}
+			})
 			_, skipped := e.v.run(e.rec)
 			if !slices.ContainsFunc(skipped, func(s Skipped) bool { return strings.Contains(s.Reason, fail.Error()) }) {
 				t.Fatalf("skipped %+v", skipped)
@@ -655,7 +655,7 @@ func TestPublishReviewRetryFailsBeforeReviewer(t *testing.T) {
 			name: "gh fails before review",
 			setup: func(e *reviewEnv) {
 				e.pol.Deny = nil
-				e.rec.GH = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") }
+				setGH(&e.rec, func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") })
 			},
 			wantErr: true,
 		},

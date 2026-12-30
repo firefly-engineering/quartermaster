@@ -42,6 +42,15 @@ func TestUnderDefault(t *testing.T) {
 	}
 }
 
+// The programs of one project give those of another in turn, never their own.
+func TestForOfFor(t *testing.T) {
+	t.Parallel()
+	all := Tools{ForProject: func(repo string) Tools { return Tools{Identity: identity.Identity{Name: repo}} }}
+	if got := all.For("a/r").For("b/r").Identity.Name; got != "b/r" {
+		t.Errorf("the programs are %s's, want b/r's", got)
+	}
+}
+
 // Under an identity, gh has its directory and no token, jj its name, email and key, and neither says more in an
 // error than it did; with no login, gh does not run.
 func TestUnderIdentity(t *testing.T) {

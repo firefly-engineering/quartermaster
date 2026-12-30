@@ -123,9 +123,10 @@ type Reconciler struct {
 	// Machines are the rex clients of the other configured machines, by their names. A record's pane is
 	// looked for on its own machine's alone.
 	Machines map[string]rex.Client
-	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
-	GH       Runner          // runs gh, to read the rate-limit budget and to publish; nil reads none and publishes nothing
-	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
+	// JJ and Git check a project's private tracker, and GH reads the rate-limit budget, as the default identity;
+	// a nil GH reads none. A run's programs are its project's own (Run.Programs).
+	JJ, Git, GH Runner
+	Projects    config.Projects // where that checkout's project is, and which tracker each lists its triage from
 	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package
 	// trust): removing the checkout drops it from them.
 	TrustFiles []string

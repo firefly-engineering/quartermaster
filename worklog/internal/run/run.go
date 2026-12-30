@@ -54,8 +54,6 @@ type Deps struct {
 	Rex     rex.Client      // calls this machine's rex, about a worker's and a reviewer's pane
 	// Machines are the rex clients of the machines that are not this one, by their names.
 	Machines map[string]rex.Client
-	JJ, Git  Runner          // run jj and git
-	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
 	// Environment hands over a run's commits, report and recommendations; required.
 	Environment environment.Runs
@@ -111,21 +109,33 @@ type Settings struct {
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through gh, as the identity of the repo they are filed in.
 	Filer tracker.Filer
-	// Programs gives jj, git and gh for the work of a project, owner/repo, under its GitHub identity, in place
-	// of Deps' own; nil gives every project those.
-	Programs func(repo string) (jj, git, gh Runner)
+	// Programs gives the programs for the work of a project, owner/repo, under its GitHub identity; nil gives
+	// none. There is no other way to one (under), so nothing runs as an identity by omission.
+	Programs func(repo string) Programs
 }
 
-// as is d with the programs that the work of project repo runs with.
-func (d Deps) as(repo string) Deps {
+// Programs run jj, git and gh as one GitHub identity. One that is nil was not found; with no GH nothing is
+// published.
+type Programs struct{ JJ, Git, GH Runner }
+
+// under is Deps at the work of one project, with the programs of that project's identity. What runs one is a
+// method of under, not of Deps, so an entry that did not say whose work it does (as) does not compile.
+type under struct {
+	Deps
+	Programs
+}
+
+// as is d at the work of project repo.
+func (d Deps) as(repo string) under {
+	u := under{Deps: d}
 	if d.Programs != nil {
-		d.JJ, d.Git, d.GH = d.Programs(repo)
+		u.Programs = d.Programs(repo)
 	}
-	return d
+	return u
 }
 
 // asRun is d.as for the project of the run in ws, a checkout.
-func (d Deps) asRun(ws string) Deps { return d.as(dispatch.CheckoutAt(ws).Repo) }
+func (d Deps) asRun(ws string) under { return d.as(dispatch.CheckoutAt(ws).Repo) }
 
 // server is the rex server that has rec's pane.
 func (d Deps) server(rec *record.Record) *machine.Server {

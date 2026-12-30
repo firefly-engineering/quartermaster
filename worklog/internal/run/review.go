@@ -127,7 +127,7 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 
 // review dispatches the reviewer step asks for, of rec's run, and returns its pane.
 // commits are the changes', the top one last. members are a batch's, reviewed as one run.
-func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.Record, p *project, stage config.ReviewStage,
+func (d under) review(ctx context.Context, rec *record.Record, members []*record.Record, p *project, stage config.ReviewStage,
 	step publish.Step, changes []publish.Change, commits []string) (string, error) {
 	if d.Review == nil {
 		return "", errors.New("the run has a review stage, and no reviewer can be dispatched here")
@@ -177,7 +177,7 @@ func (d Deps) reviewTree(run environment.Placed) string {
 
 // makeReviewTree makes reviewTree anew, the files of commit top and no repository: jj writes them, which
 // runs neither a hook nor a filter that the commit could name.
-func (d Deps) makeReviewTree(ctx context.Context, p *project, run environment.Placed, top string) (string, error) {
+func (d under) makeReviewTree(ctx context.Context, p *project, run environment.Placed, top string) (string, error) {
 	if d.PublisherDir == "" {
 		return "", errNoPublisherDir
 	}
@@ -194,7 +194,7 @@ func (d Deps) makeReviewTree(ctx context.Context, p *project, run environment.Pl
 }
 
 // diff is the changes fork..top in gitDir, as a later stage's agent is given them.
-func (d Deps) diff(ctx context.Context, gitDir, fork, top string) ([]byte, error) {
+func (d under) diff(ctx context.Context, gitDir, fork, top string) ([]byte, error) {
 	return d.Git(ctx, "--git-dir", gitDir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", fork, top)
 }
 

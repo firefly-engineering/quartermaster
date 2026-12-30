@@ -216,3 +216,46 @@ func TestRefreshReadsAnotherIdentitysRepo(t *testing.T) {
 		now = now.Add(10 * time.Minute)
 	}
 }
+
+// What was read as another identity is not used: once an owner's identity changes, or a repo no longer has its own,
+// those refs are read again.
+func TestRefreshReadsAgainAsAnotherIdentity(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("r1", "state: TODO\nkind: issue\nref: a/one#1\n")
+	v.add("r2", "state: TODO\nkind: issue\nref: a/two#2\n")
+	gh := &watchGH{t: t, closed: map[tracker.Ref]bool{}}
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	for _, step := range []struct {
+		owner, two string // the identities of a/* and of a/two
+		want       []string
+	}{
+		{"", "", []string{"batch a/one 1", "batch a/two 1"}},
+		{"", "", []string{"search a"}},
+		{"work", "work", []string{"batch a/one 1", "batch a/two 1"}},
+		{"work", "work", []string{"search a"}},
+		{"work", "other", []string{"search a", "batch a/two 1"}},
+		{"work", "work", []string{"search a", "batch a/two 1"}},
+		{"work", "work", []string{"search a"}},
+	} {
+		trk := tracker.NewGitHubAs(func(project string) (string, tracker.Runner) {
+			if project == "a/two" {
+				return step.two, gh.run
+			}
+			return step.owner, gh.run
+		})
+		p := v.gather(Reconciler{Tracker: trk, Rex: rextest.New(t).Client(),
+			Watch: &Watch{GitHub: trk, Dir: dir, Now: func() time.Time { return now }}})
+		if _, _, err := v.apply(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.KeepRead(); err != nil {
+			t.Fatal(err)
+		}
+		if got := gh.take(); !slices.Equal(got, step.want) {
+			t.Errorf("%+v: calls %q", step, got)
+		}
+		now = now.Add(time.Minute)
+	}
+}

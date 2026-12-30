@@ -21,7 +21,7 @@ import (
 // copy emptied so it stays small and is never snapshotted, and the store's refs imported before
 // each use. No command runs in the checkout and none is given it as a repository: it gets no
 // .jj, and its HEAD, index and working tree stay as they are. A checkout of neither is refused.
-func (d Deps) publisherRepo(ctx context.Context, repo, project string) (string, error) {
+func (d under) publisherRepo(ctx context.Context, repo, project string) (string, error) {
 	if dispatch.IsJJ(project) {
 		return project, nil
 	}
@@ -61,7 +61,7 @@ func (d Deps) publisherRepo(ctx context.Context, repo, project string) (string, 
 
 // signingJJ runs jj, and once more when a commit it was signing lost the signing agent: a jj
 // command that fails so records nothing of its own, so args repeat safely.
-func (d Deps) signingJJ(ctx context.Context, args ...string) (out []byte, err error) {
+func (d under) signingJJ(ctx context.Context, args ...string) (out []byte, err error) {
 	err = signing.Retry(ctx, func() error {
 		out, err = d.JJ(ctx, args...)
 		return err
@@ -76,7 +76,7 @@ func (d Deps) signingJJ(ctx context.Context, args ...string) (out []byte, err er
 // repository never exports, so a branch the publisher signed and the worker then moved would be
 // a conflict on import. Either way, what an earlier fetch of the run left is abandoned first
 // (abandonRun).
-func (d Deps) fetchRun(ctx context.Context, project, pub string, run environment.Placed) error {
+func (d under) fetchRun(ctx context.Context, project, pub string, run environment.Placed) error {
 	name := run.Name
 	if pub == project {
 		return d.jjFetchRun(ctx, project, run)

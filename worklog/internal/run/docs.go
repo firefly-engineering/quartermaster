@@ -17,7 +17,7 @@ const maxLinks = 5
 // them in the git directory gitDir: never from the run's commits or its checkout. A path trunk
 // lacks is left out; a symlink is read as the file or directory of the tree it names, and left
 // out when it names none.
-func (d Deps) trunkDocs(ctx context.Context, gitDir, base string, paths []string) ([]dispatch.Doc, error) {
+func (d under) trunkDocs(ctx context.Context, gitDir, base string, paths []string) ([]dispatch.Doc, error) {
 	var docs []dispatch.Doc
 	seen := map[string]bool{}
 	// read adds what the tree has at `at`, under the name `as`, the path it was asked for.

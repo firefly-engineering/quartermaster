@@ -3019,6 +3019,25 @@ func TestFreshRefusesAnIdentityWithNoLogin(t *testing.T) {
 	}
 }
 
+// An unsandboxed agent would work as the default login, so a project with an identity is refused one, before anything is made.
+func TestFreshRefusesAnIdentityUnsandboxed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	host, who := f.d.Host, identitytest.LoggedIn(t, "work")
+	f.d.Host.ForProject = func(string) hosttools.Tools {
+		h := host
+		h.Identity = who
+		return h
+	}
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "is identity work's, and an unsandboxed agent") {
+		t.Errorf("error = %v, want the identity named", err)
+	}
+	if got := f.records(t); got != f.initial || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
+		t.Errorf("records changed, or a checkout was made: %s", got)
+	}
+}
+
 // A project whose identity's own github_minter is not there is refused before its checkout and its claim.
 func TestFreshRefusesAnIdentityWithNoMinter(t *testing.T) {
 	t.Parallel()

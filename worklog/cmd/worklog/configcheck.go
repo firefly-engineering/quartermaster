@@ -22,7 +22,7 @@ import (
 // state its surfaces, and exits 0 when it loads, and
 // prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
 // otherwise. It touches no vault, state directory, checkout or program on PATH. It also looks, unless
-// --file-only is given, for the login of each identity a project names: the home-manager module
+// --file-only is given, for the login and the signing key of each identity a project names: the home-manager module
 // checks the file where it is built, which has none of the host's files.
 func configVerb(args []string, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "check" {
@@ -31,7 +31,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgFile := fs.String("config", "", "the config file, instead of the default one")
-	fileOnly := fs.Bool("file-only", false, "check the file alone, and not the gh login of each identity")
+	fileOnly := fs.Bool("file-only", false, "check the file alone, and not the gh login and signing key of each identity")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
 	}
@@ -51,7 +51,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	envs := environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} }, vm.Paths{}, nil, "")
 	errs := dispatch.CheckEnvironments(cfg, envs)
 	if !*fileOnly {
-		errs = append(errs, cfg.CheckLogins()...)
+		errs = append(errs, cfg.CheckIdentities()...)
 	}
 	if len(errs) > 0 {
 		for _, err := range errs {

@@ -497,12 +497,16 @@ const maxMinted = 64 << 10
 // minter's answer is in no error, only what it wrote to standard error. Nothing renews a token in a guest: a playpen's broker mints again as one
 // expires, and a run here has what it started with.
 func (v VM) mint(ctx context.Context, account, repo string) ([]byte, error) {
-	a := v.cfg.Account[account]
+	a, host := v.cfg.Account[account], v.at.Host.For(repo)
+	github := "github_minter"
+	if who := host.Identity; !who.Default() {
+		github += " (" + who.MinterName(a.GitHubMinter) + ")"
+	}
 	var out []byte
 	for _, m := range []struct {
 		what, host string
 		argv       []string
-	}{{"model_minter", environment.ModelHost, a.ModelMinter}, {"github_minter", environment.GitHubHost, v.at.Host.For(repo).Minter(a.GitHubMinter)}} {
+	}{{"model_minter", environment.ModelHost, a.ModelMinter}, {github, environment.GitHubHost, host.Minter(a.GitHubMinter)}} {
 		token, err := v.mintOne(ctx, m.host, m.argv)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of account %s: %w", m.what, account, err)

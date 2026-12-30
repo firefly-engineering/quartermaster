@@ -195,6 +195,11 @@ func TestRunUnderAnIdentity(t *testing.T) {
 	if want := who.Minter([]string{"mint"}, gh); !slices.Equal(r.Account.GitHubMinter, want) || !slices.Equal(r.Account.ModelMinter, []string{"model"}) {
 		t.Errorf("minters %q and %q, want %q and the model's as it is", r.Account.GitHubMinter, r.Account.ModelMinter, want)
 	}
+	// Its failure names the program and the identity, not the env that wraps it.
+	r.Account.GitHubMinter = []string{"/bin/sh", "-c", "exit 1"}
+	if _, err := b.mint(t.Context(), r.credentials()[1]); err == nil || !strings.HasPrefix(err.Error(), "github_minter, mint as identity work: it exited with status 1") {
+		t.Errorf("a minter that fails: %v", err)
+	}
 	if name, email, err := b.p.identity(t.Context(), r, "", true); err != nil || name != who.UserName || email != who.Email {
 		t.Errorf("the commits bear %q %q, %v", name, email, err)
 	}

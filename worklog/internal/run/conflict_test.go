@@ -175,11 +175,11 @@ func TestConflictsNamesFiles(t *testing.T) {
 			commit("s1", "s2", map[string]string{"2.txt": "2\n"})
 			commit("s2", "s3", map[string]string{"1.txt": "1 again\n", odd: "3\n"})
 			look := func() []publish.Conflict {
-				p, err := e.rec.open(t.Context(), e.v.get("r-7"))
+				p, err := e.rec.as("o/r").open(t.Context(), e.v.get("r-7"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				f, err := e.rec.facts(t.Context(), p, []publish.Change{{Bookmark: "s1"}, {Bookmark: "s2"}, {Bookmark: "s3"}})
+				f, err := e.rec.as("o/r").facts(t.Context(), p, []publish.Change{{Bookmark: "s1"}, {Bookmark: "s2"}, {Bookmark: "s3"}})
 				if err != nil {
 					t.Fatal(err)
 				}

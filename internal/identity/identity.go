@@ -167,6 +167,18 @@ func (i Identity) Minter(account []string, gh string) []string {
 	return i.Argv(append([]string{"/bin/sh", "-c", script, "sh"}, account...))
 }
 
+// MinterName is the program that Minter's argv is about, as an error names it (Called), account being as Minter's:
+// the argv's own first word is only what wraps it. "" when there is none.
+func (i Identity) MinterName(account []string) string {
+	if len(i.GitHubMinter) > 0 {
+		account = i.GitHubMinter
+	}
+	if len(account) == 0 {
+		return ""
+	}
+	return i.Called(account[0])
+}
+
 // hasToken is the shell command that succeeds when gh, the executable at that path, keeps a token for user. It prints nothing.
 func hasToken(gh, user string) string {
 	line := quote(gh)
@@ -200,7 +212,7 @@ func (i Identity) GitEnviron(env []string, gh, repo string) []string {
 	}
 	const countVar = "GIT_CONFIG_COUNT"
 	n := 0 // the entries env has already
-	ssh := ""
+	ssh, sshProgram := "", ""
 	out := slices.DeleteFunc(i.Environ(env), func(kv string) bool {
 		name, value, _ := strings.Cut(kv, "=")
 		if name == countVar {
@@ -209,6 +221,9 @@ func (i Identity) GitEnviron(env []string, gh, repo string) []string {
 		if name == sshVar {
 			ssh = value
 		}
+		if name == "GIT_SSH" {
+			sshProgram = value
+		}
 		return name == countVar || name == sshVar || name == "GIT_SSH_VARIANT" || name == "GIT_TERMINAL_PROMPT"
 	})
 	for _, kv := range config {
@@ -216,16 +231,21 @@ func (i Identity) GitEnviron(env []string, gh, repo string) []string {
 		out = append(out, "GIT_CONFIG_KEY_"+at+"="+kv[0], "GIT_CONFIG_VALUE_"+at+"="+kv[1])
 		n++
 	}
-	return append(out, countVar+"="+strconv.Itoa(n), "GIT_TERMINAL_PROMPT=0", sshVar+"="+i.sshGuard(ssh), "GIT_SSH_VARIANT=ssh")
+	return append(out, countVar+"="+strconv.Itoa(n), "GIT_TERMINAL_PROMPT=0", sshVar+"="+i.sshGuard(ssh, sshProgram), "GIT_SSH_VARIANT=ssh")
 }
 
 const sshVar = "GIT_SSH_COMMAND"
 
 // sshGuard is the GIT_SSH_COMMAND that refuses GitHub's own hosts, where the developer's default key would log in,
-// and is ssh for any other: the environment's command, else git's core.sshCommand, else ssh. It is for the forms of URL that
+// and is for any other what git would run: the environment's command, else git's core.sshCommand, else program, the
+// environment's GIT_SSH, else ssh. It is for the forms of URL that
 // no prefix covers, as `org-1@github.com:o/r`. A host alias of the developer's ssh config is another host.
-func (i Identity) sshGuard(ssh string) string {
-	find := "c=$(git config --get core.sshCommand) || c=ssh"
+func (i Identity) sshGuard(ssh, program string) string {
+	last := "ssh"
+	if program != "" {
+		last = quote(quote(program)) // a path, where the others are commands: eval takes one layer off
+	}
+	find := "c=$(git config --get core.sshCommand) || c=" + last
 	if ssh != "" {
 		find = "c=" + quote(ssh)
 	}

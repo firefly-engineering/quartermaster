@@ -376,10 +376,12 @@ func startedBy(unlock func()) func() []string {
 func (b boundary) run(r environment.Run) Run {
 	h := b.cfg.Harness[r.Harness]
 	account := b.cfg.Account[h.AccountName()]
-	account.GitHubMinter = b.p.Host.For(r.Repo).Minter(account.GitHubMinter)
+	host := b.p.Host.For(r.Repo)
+	name := host.Identity.MinterName(account.GitHubMinter)
+	account.GitHubMinter = host.Minter(account.GitHubMinter)
 	run := Run{
 		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
-		Program: h.SandboxProgram(), Args: r.Args, Account: account,
+		Program: h.SandboxProgram(), Args: r.Args, Account: account, GitHubMinter: name,
 		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: h.SandboxToolchain,
 		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
 	}

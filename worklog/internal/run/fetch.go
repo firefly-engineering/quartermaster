@@ -27,7 +27,7 @@ func gitCloneFetchRefspecs(name string) []string {
 // run keep: ancestors of qm/<run>/... that are no ancestor of an immutable commit, another
 // bookmark, origin's included, a tag or a workspace's working copy, and have no descendant but
 // such commits, so nothing else is rebased. The bookmarks on them go with them.
-func (d Deps) abandonRun(ctx context.Context, repoDir, run string) error {
+func (d under) abandonRun(ctx context.Context, repoDir, run string) error {
 	if d.JJ == nil {
 		return nil
 	}
@@ -44,7 +44,7 @@ func (d Deps) abandonRun(ctx context.Context, repoDir, run string) error {
 // only the run's own, and jjFetch fetches that. It is <PublisherDir>/.fetch/<owner>/<repo>/<name>,
 // which is no publisher's repository, as no owner's name starts with a dot. One a killed fetch left is replaced: the
 // caller holds the run lock.
-func (d Deps) jjFetchRun(ctx context.Context, project string, run environment.Placed) (err error) {
+func (d under) jjFetchRun(ctx context.Context, project string, run environment.Placed) (err error) {
 	if d.PublisherDir == "" {
 		return errors.New("no state directory to fetch the run's commits through: set HOME or XDG_STATE_HOME")
 	}
@@ -64,7 +64,7 @@ func (d Deps) jjFetchRun(ctx context.Context, project string, run environment.Pl
 
 // borrow makes the bare git repository dir, which borrows the objects of project, a jj or a git
 // checkout: a fetch into it takes only what project lacks.
-func (d Deps) borrow(ctx context.Context, project, dir string) error {
+func (d under) borrow(ctx context.Context, project, dir string) error {
 	store := filepath.Join(project, ".git")
 	if dispatch.IsJJ(project) {
 		out, err := d.signingJJ(ctx, "-R", project, "--ignore-working-copy", "git", "root")
@@ -85,7 +85,7 @@ func (d Deps) borrow(ctx context.Context, project, dir string) error {
 // ever nesting fetch-back bookmarks. What an earlier fetch of the run left is abandoned first
 // (abandonRun): the versions the publisher rewrote and did not push, and those the worker has
 // since replaced.
-func (d Deps) jjFetch(ctx context.Context, project, from, name string) (err error) {
+func (d under) jjFetch(ctx context.Context, project, from, name string) (err error) {
 	if err := d.abandonRun(ctx, project, name); err != nil {
 		return err
 	}

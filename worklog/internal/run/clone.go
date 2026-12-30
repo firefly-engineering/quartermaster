@@ -28,7 +28,7 @@ import (
 // worker committed and bookmarked (jj) or put on a branch (git); uncommitted edits and
 // unbookmarked commits go with the directory. An abandoned commit is hidden, not lost: it stays in
 // the store until that is collected, to be had by its id.
-func (d Deps) cloneRemove(ctx context.Context, project string, run environment.Placed, away bool) error {
+func (d under) cloneRemove(ctx context.Context, project string, run environment.Placed, away bool) error {
 	name := run.Name
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
@@ -47,7 +47,7 @@ func (d Deps) cloneRemove(ctx context.Context, project string, run environment.P
 
 // dropRun abandons what only run keeps in repoDir, where its commits are visible, removes its bookmarks in
 // project, and deletes its checkout, through its environment when it is away.
-func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environment.Placed, away bool) error {
+func (d under) dropRun(ctx context.Context, project, repoDir string, run environment.Placed, away bool) error {
 	ws, name := run.Path, run.Name
 	if repoDir != "" {
 		if err := d.abandonRun(ctx, repoDir, name); err != nil {
@@ -67,7 +67,7 @@ func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environm
 // dropProjectBookmarks removes every fetch-back bookmark under qm/* matching drop from project
 // (and from the publisher's jj repository for a git project, when present). It is a no-op when
 // the required tool is nil or project is neither a jj nor a git checkout.
-func (d Deps) dropProjectBookmarks(ctx context.Context, project, repo string, drop func(string) bool) error {
+func (d under) dropProjectBookmarks(ctx context.Context, project, repo string, drop func(string) bool) error {
 	switch {
 	case dispatch.IsJJ(project):
 		if d.JJ == nil {
@@ -90,7 +90,7 @@ func (d Deps) dropProjectBookmarks(ctx context.Context, project, repo string, dr
 // cleanPublisherBookmarks imports git's updated refs into the publisher's jj repository for a git
 // project (if it exists and holds any qm/* bookmark) and forgets any remaining matching local
 // qm/* bookmarks there.
-func (d Deps) cleanPublisherBookmarks(ctx context.Context, repo string, drop func(string) bool) error {
+func (d under) cleanPublisherBookmarks(ctx context.Context, repo string, drop func(string) bool) error {
 	pub := d.publisherJJ(repo)
 	if pub == "" || d.JJ == nil {
 		return nil
@@ -110,7 +110,7 @@ func (d Deps) cleanPublisherBookmarks(ctx context.Context, repo string, drop fun
 
 // hasProjectBookmark reports whether dropProjectBookmarks would find a bookmark matching drop. It
 // only reads, so it needs no lock.
-func (d Deps) hasProjectBookmark(ctx context.Context, project, repo string, drop func(string) bool) (bool, error) {
+func (d under) hasProjectBookmark(ctx context.Context, project, repo string, drop func(string) bool) (bool, error) {
 	var names []string
 	var err error
 	switch {
@@ -133,13 +133,13 @@ func (d Deps) hasProjectBookmark(ctx context.Context, project, repo string, drop
 }
 
 // jjBookmarks lists the local bookmarks under qm/* in repoDir.
-func (d Deps) jjBookmarks(ctx context.Context, repoDir string) ([]string, error) {
+func (d under) jjBookmarks(ctx context.Context, repoDir string) ([]string, error) {
 	out, err := d.signingJJ(ctx, "-R", repoDir, "--ignore-working-copy", "bookmark", "list", "glob:"+qmPrefix+"*", "-T", `if(!remote, name ++ "\n")`)
 	return strings.Fields(string(out)), err
 }
 
 // gitBranches lists the local branches under refs/heads/qm/ in project, without refs/heads/.
-func (d Deps) gitBranches(ctx context.Context, project string) ([]string, error) {
+func (d under) gitBranches(ctx context.Context, project string) ([]string, error) {
 	out, err := d.Git(ctx, "-C", project, "for-each-ref", "--format=%(refname)", "refs/heads/"+qmPrefix)
 	names := strings.Fields(string(out))
 	for i, n := range names {
@@ -149,7 +149,7 @@ func (d Deps) gitBranches(ctx context.Context, project string) ([]string, error)
 }
 
 // jjForgetBookmarks forgets every local bookmark under qm/* in repoDir for which drop returns true.
-func (d Deps) jjForgetBookmarks(ctx context.Context, repoDir string, drop func(string) bool) error {
+func (d under) jjForgetBookmarks(ctx context.Context, repoDir string, drop func(string) bool) error {
 	names, err := d.jjBookmarks(ctx, repoDir)
 	if err != nil {
 		return err
@@ -169,7 +169,7 @@ func (d Deps) jjForgetBookmarks(ctx context.Context, repoDir string, drop func(s
 
 // gitDeleteBranches deletes every local branch under refs/heads/qm/ in project for which drop
 // returns true on the branch name (without refs/heads/).
-func (d Deps) gitDeleteBranches(ctx context.Context, project string, drop func(string) bool) error {
+func (d under) gitDeleteBranches(ctx context.Context, project string, drop func(string) bool) error {
 	names, err := d.gitBranches(ctx, project)
 	if err != nil {
 		return err
@@ -205,9 +205,6 @@ func staleQMBookmark(b string, live map[string]bool) bool {
 // one to remove is swept under the run lock (spec §7), as a publish there has bookmarks of its own
 // for a while; one with none takes no lock.
 func (d Deps) SweepBookmarks(ctx context.Context, recs []*record.Record, removed map[string]bool) (warnings []string) {
-	if d.JJ == nil && d.Git == nil {
-		return nil
-	}
 	liveByPath := map[string]map[string]bool{}
 	repoByPath := map[string]string{}
 	addRepo := func(repo string) string {
@@ -256,8 +253,11 @@ func (d Deps) SweepBookmarks(ctx context.Context, recs []*record.Record, removed
 }
 
 // sweepProject is dropProjectBookmarks under the run lock, taken only when there is one to drop.
-func (d Deps) sweepProject(ctx context.Context, project, repo string, drop func(string) bool) error {
-	d = d.as(repo)
+func (all Deps) sweepProject(ctx context.Context, project, repo string, drop func(string) bool) error {
+	d := all.as(repo)
+	if d.JJ == nil && d.Git == nil {
+		return nil
+	}
 	if has, err := d.hasProjectBookmark(ctx, project, repo, drop); err != nil || !has {
 		return err
 	}

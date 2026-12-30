@@ -50,12 +50,15 @@ func (t Tools) LoggedIn(ctx context.Context) error {
 }
 
 // For is the programs for the work of project repo, owner/repo, under the identity its config names.
-// Whatever reaches GitHub for a project, or makes a commit of it, runs through them.
+// Whatever reaches GitHub for a project, or makes a commit of it, runs through them. Their own For answers for
+// the project it is given in turn, not for repo.
 func (t Tools) For(repo string) Tools {
 	if t.ForProject == nil {
 		return t
 	}
-	return t.ForProject(repo)
+	out := t.ForProject(repo)
+	out.ForProject = t.ForProject
+	return out
 }
 
 // Programs are the paths of the host's programs, "" for one that was not found.

@@ -148,14 +148,14 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 // reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved, its writes dated
 // date. A router sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
 func (d Deps) reconciler(date string) refresh.Reconciler {
-	trk, runs := d.router(), d.runs(date)
+	trk, runs, own := d.router(), d.runs(date), programs(d.Host)
 	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
 	changes, _ := trk.GitHub.(tracker.ChangeReader)
 	return refresh.Reconciler{
 		Watch:        &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
 		KeptTabs:     &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
 		BlockedPanes: &refresh.BlockedPanes{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.BlockedAfter), Now: d.Now},
-		Tracker:      trk, Rex: runs.Rex, Machines: runs.Machines, JJ: runs.JJ, Git: runs.Git, GH: runs.GH,
+		Tracker:      trk, Rex: runs.Rex, Machines: runs.Machines, JJ: own.JJ, Git: own.Git, GH: own.GH,
 		Projects: runs.Projects, TrustFiles: d.Config.TrustFiles(), Environment: runs.Environment, Models: d.Config.Models, Harnesses: d.Config.Harness,
 		Sources: trk,
 		Run:     runs.Settings,
