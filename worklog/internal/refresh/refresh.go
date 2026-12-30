@@ -133,7 +133,8 @@ type Reconciler struct {
 	// looked for on its own machine's alone.
 	Machines map[string]rex.Client
 	// JJ and Git check a project's private tracker, and GH reads the rate-limit budget, as the default identity;
-	// a nil GH reads none. A run's programs are its project's own (Run.Programs).
+	// a nil GH reads none. A project's own programs (a run's, and a Jira run's per-branch pull request reads)
+	// come from Run.Programs.
 	JJ, Git, GH Runner
 	Projects    config.Projects // where that checkout's project is, and which tracker each lists its triage from
 	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package

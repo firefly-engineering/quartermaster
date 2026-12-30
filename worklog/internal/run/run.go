@@ -110,8 +110,18 @@ type Settings struct {
 	// on GitHub through gh, as the identity of the repo they are filed in.
 	Filer tracker.Filer
 	// Programs gives the programs for the work of a project, owner/repo, under its GitHub identity; nil gives
-	// none. There is no other way to one (under), so nothing runs as an identity by omission.
+	// none. Every caller resolves a project's programs through [Settings.ProgramsFor] (and under within this
+	// package), so nothing runs as an identity by omission.
 	Programs func(repo string) Programs
+}
+
+// ProgramsFor is the programs for the work of project repo, owner/repo, under its GitHub identity, or zero
+// when Programs is nil.
+func (s Settings) ProgramsFor(repo string) Programs {
+	if s.Programs == nil {
+		return Programs{}
+	}
+	return s.Programs(repo)
 }
 
 // Programs run jj, git and gh as one GitHub identity. One that is nil was not found; with no GH nothing is
@@ -127,11 +137,7 @@ type under struct {
 
 // as is d at the work of project repo.
 func (d Deps) as(repo string) under {
-	u := under{Deps: d}
-	if d.Programs != nil {
-		u.Programs = d.Programs(repo)
-	}
-	return u
+	return under{Deps: d, Programs: d.ProgramsFor(repo)}
 }
 
 // asRun is d.as for the project of the run in ws, a checkout.

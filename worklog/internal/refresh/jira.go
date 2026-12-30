@@ -143,15 +143,19 @@ func (g *gatherer) merged(ctx context.Context, rec, work *record.Record) (prURL,
 	}
 	named := publish.Closes(e.is.Body, rec.Ref)
 	undone := fmt.Sprintf("%s merged, and closes no %s", e.is.URL, rec.Ref)
-	if len(work.Branches) < 2 || g.GH == nil {
+	if len(work.Branches) < 2 {
 		if !named {
 			return "", undone, true
 		}
 		return e.is.URL, "", false
 	}
+	gh := g.Run.ProgramsFor(ref.Repo).GH
+	if gh == nil {
+		return "", "the pull requests of the other branches could not be read: gh is not available", false
+	}
 	owner, _, _ := strings.Cut(ref.Repo, "/")
 	for _, b := range work.Branches {
-		out, err := g.GH(ctx, "api", "repos/"+ref.Repo+"/pulls?state=all&head="+url.QueryEscape(owner+":"+b))
+		out, err := gh(ctx, "api", "repos/"+ref.Repo+"/pulls?state=all&head="+url.QueryEscape(owner+":"+b))
 		if err != nil {
 			return "", fmt.Sprintf("the pull request of %s could not be read: %v", b, err), false
 		}

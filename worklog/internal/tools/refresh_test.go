@@ -22,6 +22,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -1213,4 +1214,139 @@ func TestRefreshSkips(t *testing.T) {
 	if out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{""}}); err != nil || !out.Changed {
 		t.Errorf("not skipped: out %+v, %v", out, err)
 	}
+}
+
+// For a Jira ticket whose run has two or more branches, refresh reads each branch's pull requests as the
+// project's GitHub identity, never the default one's (which only reads the rate-limit budget), and reports a
+// failed read without falling back. A project on the default identity works as before.
+func TestRefreshJiraBranchesAsProjectIdentity(t *testing.T) {
+	t.Parallel()
+	const (
+		pr5JSON = `{"state":"closed","html_url":"https://github.com/o/r/pull/5","body":"Part 1 of ENG-1","pull_request":{"merged_at":"2026-01-01T00:00:00Z"}}`
+		b1JSON  = `[{"html_url":"https://github.com/o/r/pull/5","state":"closed","merged_at":"2026-01-01T00:00:00Z","body":"Part 1 of ENG-1"}]`
+		b2JSON  = `[{"html_url":"https://github.com/o/r/pull/6","state":"closed","merged_at":"2026-01-02T00:00:00Z","body":"Fixes [ENG-1](https://acme.atlassian.net/browse/ENG-1)"}]`
+		budget  = `{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000}}}`
+	)
+	jiraCfg := &config.JiraProject{Project: "acme/ENG", InProgress: "In Progress", InReview: "In Review", Done: "Done"}
+	newDeps := func(t *testing.T, id *string) (Deps, *trackertest.JiraServer) {
+		t.Helper()
+		rec := recordSrc(t, "e",
+			"state: IN_REVIEW\nkind: issue\ntitle: stacked\nrepo: o/r\nref: jira:acme/ENG-1\n"+
+				"pr: https://github.com/o/r/pull/5\nbranches: [part-1, part-2]\nrun: "+runOf("e")+"\n", "", "")
+		d := vaultDeps(t, map[string]string{"e": rec})
+		srv := trackertest.NewJira(t, trackertest.JiraTicket{Key: "ENG-1", Status: "In Review"})
+		d.Jira = srv.Tracker()
+		d.Host.Rex = rex.Client{Run: noRun(t)}
+		d.Config.Projects.Repos = map[string]config.Project{"o/r": {Identity: id, Jira: jiraCfg}}
+		return d, srv
+	}
+	answerProject := func(t *testing.T, calls *[]string, branchErr error) refresh.Runner {
+		return func(_ context.Context, args ...string) ([]byte, error) {
+			call := strings.Join(args, " ")
+			*calls = append(*calls, call)
+			switch call {
+			case "api repos/o/r/issues/5":
+				return []byte(pr5JSON), nil
+			case "api repos/o/r/pulls?state=all&head=o%3Apart-1":
+				if branchErr != nil {
+					return nil, branchErr
+				}
+				return []byte(b1JSON), nil
+			case "api repos/o/r/pulls?state=all&head=o%3Apart-2":
+				if branchErr != nil {
+					return nil, branchErr
+				}
+				return []byte(b2JSON), nil
+			}
+			t.Errorf("project gh asked for %q", call)
+			return nil, errors.New("unexpected")
+		}
+	}
+
+	runNamed := func(t *testing.T, branchErr error) (Deps, *trackertest.JiraServer, RefreshOutput, []string) {
+		t.Helper()
+		who := identitytest.LoggedIn(t, "work")
+		d, srv := newDeps(t, new("work"))
+		d.Config.Identity = map[string]identity.Identity{"work": who}
+		var defaultCalls, workCalls []string
+		d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+			call := strings.Join(args, " ")
+			defaultCalls = append(defaultCalls, call)
+			if call == "api rate_limit" {
+				return []byte(budget), nil
+			}
+			t.Errorf("default gh asked for %q", call)
+			return nil, errors.New("unexpected")
+		})
+		workGH := ghExec(answerProject(t, &workCalls, branchErr))
+		d.Host.ForProject = func(repo string) hosttools.Tools {
+			if repo == "o/r" {
+				return hosttools.Tools{Identity: who, GH: workGH}
+			}
+			return d.Host
+		}
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(defaultCalls, []string{"api rate_limit"}) {
+			t.Errorf("default gh calls = %q, want only api rate_limit", defaultCalls)
+		}
+		return d, srv, out, workCalls
+	}
+
+	t.Run("named identity", func(t *testing.T) {
+		t.Parallel()
+		d, srv, out, workCalls := runNamed(t, nil)
+		if want := []string{
+			"api repos/o/r/issues/5",
+			"api repos/o/r/pulls?state=all&head=o%3Apart-1",
+			"api repos/o/r/pulls?state=all&head=o%3Apart-2",
+		}; !slices.Equal(workCalls, want) {
+			t.Errorf("work gh calls = %q, want %q", workCalls, want)
+		}
+		if r := d.rec(t, "e"); r.State != note.Done || r.TicketPoint != record.PointDone {
+			t.Errorf("record = %s at %q, applied = %+v, skipped = %+v", r.State, r.TicketPoint, out.Applied, out.SkippedItems)
+		}
+		if got := srv.Ticket("ENG-1").Status; got != "Done" {
+			t.Errorf("ticket status = %q, want Done", got)
+		}
+	})
+
+	t.Run("named identity branch read fails without fallback", func(t *testing.T) {
+		t.Parallel()
+		d, srv, out, _ := runNamed(t, errors.New("identity work: no login"))
+		if r := d.rec(t, "e"); r.State != note.InReview {
+			t.Errorf("record = %s, want IN_REVIEW", r.State)
+		}
+		if got := srv.Ticket("ENG-1").Status; got != "In Review" {
+			t.Errorf("ticket status = %q, want In Review", got)
+		}
+		if len(out.SkippedItems) != 1 || !strings.Contains(out.SkippedItems[0].Reason, "the pull request of part-1 could not be read") || !strings.Contains(out.SkippedItems[0].Reason, "identity work: no login") {
+			t.Errorf("skipped = %+v", out.SkippedItems)
+		}
+	})
+
+	t.Run("default identity unchanged", func(t *testing.T) {
+		t.Parallel()
+		d, srv := newDeps(t, nil)
+		var calls []string
+		proj := answerProject(t, &calls, nil)
+		d.Host.GH = ghExec(func(ctx context.Context, args ...string) ([]byte, error) {
+			if slices.Equal(args, []string{"api", "rate_limit"}) {
+				return []byte(budget), nil
+			}
+			return proj(ctx, args...)
+		})
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := d.rec(t, "e"); r.State != note.Done || r.TicketPoint != record.PointDone {
+			t.Errorf("record = %s at %q, applied = %+v, skipped = %+v", r.State, r.TicketPoint, out.Applied, out.SkippedItems)
+		}
+		if got := srv.Ticket("ENG-1").Status; got != "Done" {
+			t.Errorf("ticket status = %q, want Done", got)
+		}
+	})
 }
