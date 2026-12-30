@@ -1,23 +1,16 @@
 package tools
 
 import (
-	"bufio"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"slices"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // runs is what settling a record's run takes, its writes dated date; a probe needs none.
@@ -99,85 +92,23 @@ func (d Deps) publish(ctx context.Context, date, id string, ask run.Ask) (run.Ap
 	return *res.Applied, res.Warnings, nil
 }
 
-// PublishAnyway is `worklog publish --force --confirm <id>`, the program of the tab a refused
-// run's *publish anyway* opens: it shows on out what the run asks and the diff of the files it was
-// refused for, and publishes past it only on `y`, read from in. ok is false for any other answer, which changes nothing. warnings are Publish's. A record that changed
-// while the question stood is not published: the answer was to another refusal. Nor are changes
-// other than those refused, which the gates judge anew.
-func (d Deps) PublishAnyway(ctx context.Context, date, id string, in io.Reader, out io.Writer) (a run.Applied, warnings []string, ok bool, err error) {
-	asked, err := d.publishable(id)
-	if err != nil {
-		return a, nil, false, err
-	}
-	asks := cmp.Or(viewmodel.Question(asked), asked.Summary)
-	var shown strings.Builder
-	if f := asked.Refusal; f != nil && (asked.Gate == publish.GateReview || f.Blocking) { // the question names none of them
-		for _, i := range asked.Recommendations {
-			if i.OpenBlocking(asked.ReviewRound) {
-				fmt.Fprintf(&shown, "- %s\n", publish.Printable(i.String()))
-			}
-		}
-	}
-	switch lines, err := d.RefusedDiff(ctx, asked); {
-	case err != nil:
-		fmt.Fprintf(&shown, "\nthe diff cannot be shown: %s\n\n", publish.Printable(err.Error()))
-	case len(lines) > 0:
-		fmt.Fprintf(&shown, "\n%s\n\n", strings.Join(lines, "\n"))
-	}
-	unread := ""
-	if !asked.Reviewed() {
-		unread = "no review of these changes is on record\n"
-	}
-	if _, err := fmt.Fprintf(out, "%s\n%s\n%s%spublish %s anyway, past every gate --force passes (%s)? [y/N] ",
-		publish.Printable(asked.Title), publish.Printable(asks), shown.String(), unread, id, strings.Join(publish.ForceGates, ", ")); err != nil {
-		return a, nil, false, err
-	}
-	var line string
-	if in != nil {
-		if line, err = bufio.NewReader(in).ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
-			return a, nil, false, err
-		}
-	}
-	if strings.ToLower(strings.TrimSpace(line)) != "y" {
-		return a, nil, false, nil
-	}
-	now, err := d.publishable(id)
-	if err != nil {
-		return a, nil, false, err
-	}
-	if now.Report != asked.Report || now.Summary != asked.Summary || !now.Refusal.Equal(asked.Refusal) {
-		return a, nil, false, fmt.Errorf("%s was refused again meanwhile, for another reason: nothing is published", id)
-	}
-	ask := run.Ask{Publish: true, Force: true}
-	if asked.Refusal != nil {
-		ask.Head = asked.Refusal.Head
-	}
-	a, warnings, err = d.publish(ctx, date, id, ask)
-	return a, warnings, err == nil, err
+// reviewed is the runs a review reads and publishes (review.Runs).
+type reviewed struct{ d Deps }
+
+func (v reviewed) ReviewCopy(ctx context.Context, r *record.Record) (run.ReviewCopy, error) {
+	return v.d.runs("").ReviewCopy(ctx, r)
 }
 
-// publishable is record id, when publishing it anyway is a choice the developer has.
-func (d Deps) publishable(id string) (*record.Record, error) {
-	if err := record.CheckID(id); err != nil {
-		return nil, fmt.Errorf("not a record id: %q", id)
-	}
-	if _, err := d.vault(); err != nil {
-		return nil, err
-	}
-	r, err := d.records().Get(id)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(r.Choices(), record.ChoicePublish) {
-		return nil, fmt.Errorf("%s is no run refused at a gate --force passes (it is %s, phase %q, gate %q)", id, r.State, r.Phase, r.Gate)
-	}
-	return r, nil
+// PublishReviewed is Publish, forced for the changes that were reviewed and past the gates that were
+// confirmed alone: the gates judge anything else anew.
+func (v reviewed) PublishReviewed(ctx context.Context, date string, r *record.Record, past []string) (run.Applied, []string, error) {
+	return v.d.publish(ctx, date, r.ID, run.Ask{Publish: true, Force: true, Head: r.Refusal.Head, Past: past})
 }
 
-// Choose makes choice c of the refused run of record id, which its link on the dashboard names
+// Choose makes choice c of the stopped run of record id, which its link on the dashboard names
 // (spec §9.1), and says what it did. Like a send, it checks vault, date and id, since any web page
-// can open the link's URI: a run is sent back only while it is refused, and publishing anyway only
-// opens a tab, which asks (PublishAnyway).
+// can open the link's URI: a run is sent back only while it is stopped. A review is no choice made
+// here: the record's ▶ opens it (Click).
 func (d Deps) Choose(ctx context.Context, vault, date, id string, c record.Choice) (string, error) {
 	own, err := d.vault()
 	switch {
@@ -203,25 +134,6 @@ func (d Deps) Choose(ctx context.Context, vault, date, id string, c record.Choic
 			out += "\nwarning: " + w
 		}
 		return out, nil
-	case record.ChoicePublish:
-		r, err := d.publishable(id)
-		if err != nil {
-			return "", err
-		}
-		if d.Exe == "" {
-			return "", errors.New("cannot find this worklog executable to run in the tab")
-		}
-		repo := send.DiscussionRepo(r)
-		ws, _, err := send.ProjectWorkspace(ctx, d.Host.Rex, d.Config.Projects, repo)
-		if err != nil {
-			return "", err
-		}
-		argv := append([]string{d.Exe}, d.Config.Flags.Command("publish", "--force", "--confirm", "--date", date, id)...)
-		pane, err := d.Host.Rex.TabRunIn(ctx, ws.ID, d.Config.Projects.Project(repo).Path, "publish "+id, argv)
-		if err != nil {
-			return "", fmt.Errorf("publish %s: %w", id, err)
-		}
-		return fmt.Sprintf("opened the publish of %s in %s (%s)", id, ws.Label, pane), nil
 	}
-	return "", fmt.Errorf("%q is no choice of a refused run", c)
+	return "", fmt.Errorf("%q is no choice of a stopped run", c)
 }

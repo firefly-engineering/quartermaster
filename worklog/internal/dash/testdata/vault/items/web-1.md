@@ -5,7 +5,7 @@ title: Refused by the reviewer
 repo: acme/web
 ref: acme/web#1
 tier: complex-implementation
-summary: "publish refused: review: main.go:12: the lock is never released"
+summary: "review before publishing: review: main.go:12: the lock is never released"
 model: opus
 ws: /ws/web-1
 pane: w1/p1

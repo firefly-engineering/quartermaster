@@ -25,6 +25,9 @@ type Ask struct {
 	Force   bool // past the deny, size and review gates
 	// Head is the top commit a Force is for, "" for any: the gates judge others as with no Force.
 	Head string
+	// Past are the gates a Force may pass, nil for each that --force passes: when another refuses too, they
+	// all judge as with no Force.
+	Past []string
 }
 
 // tool names the mutations made for a, in the vault's commits.

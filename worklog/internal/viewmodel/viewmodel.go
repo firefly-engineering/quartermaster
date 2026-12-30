@@ -93,7 +93,8 @@ type Why string
 
 // The reasons beside the kinds of WaitingKinds, each of which is one by its own name.
 const (
-	WhyRefused  Why = "publish refused"
+	WhyRefused  Why = "publish refused" // at a gate nothing passes
+	WhyToReview Why = "review before publishing"
 	WhyQuestion     = Why(record.PhaseQuestion)
 	WhyStuck        = Why(record.PhaseStuck)
 	WhyExited       = Why(record.PhaseExited)
@@ -130,7 +131,7 @@ type Row struct {
 	Ritual   string // the ritual's name (record.RitualName), "" unless it is one
 	Why      Why    // "" when it does not wait on the developer
 	Reason   string // the summary without the words that say Why
-	Question string // what a refused run asks, "" unless its record keeps its refusal; Ask is then the same
+	Question string // what a stopped run asks, "" unless its record keeps its refusal; Ask is then the same
 	Ask      string // what *Waiting on you* asks, "" for a row it does not have
 	WaitsFor string // what a day says it waits for, "" when it does not wait on the developer
 	Actions  []Action
@@ -140,10 +141,10 @@ type Row struct {
 const (
 	// AskBlocked is the ask when only its pane says it waits.
 	AskBlocked = "its agent waits at a prompt"
-	// A refused run's choices, before the summary, where the record does not keep what its question
+	// A stopped run's choices, before the summary, where the record does not keep what its question
 	// is made of (Row.Question).
 	AskSendBack = "Send it back"
-	AskPublish  = ", or publish it anyway"
+	AskReview   = "Review it before it is published, or send it back"
 )
 
 // Of is the dashboard of in. It reads the records alone and changes none.
@@ -261,6 +262,8 @@ func why(r *record.Record) Why {
 	switch {
 	case !r.Open() || r.Done:
 		return ""
+	case r.ToReview():
+		return WhyToReview
 	case r.Phase == record.PhaseRefused:
 		return WhyRefused
 	case r.State == note.Waiting && r.Phase.Traits().WaitsOnDeveloper:
@@ -278,13 +281,12 @@ func why(r *record.Record) Why {
 }
 
 // ask is what *Waiting on you* asks of r, which waits on the developer and has no question: the summary in full, after
-// the choices of a refused run, or that its agent waits.
+// the choices of a run the publisher stopped, or that its agent waits.
 func ask(r *record.Record) string {
-	choices := r.Choices()
 	switch {
-	case slices.Contains(choices, record.ChoicePublish):
-		return AskSendBack + AskPublish + ". " + r.Summary
-	case len(choices) > 0:
+	case r.ToReview():
+		return AskReview + ". " + r.Summary
+	case len(r.Choices()) > 0:
 		return AskSendBack + ". " + r.Summary
 	case r.State == note.Waiting && r.Asks() || r.Phase == record.PhaseRefused:
 		return r.Summary

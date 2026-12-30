@@ -148,7 +148,7 @@ at the vault's root. The page embeds the views of the base, each a filter over t
 review, then `question:`/`stuck:`, then decisions and triage, then `next` pins), *Quick feedback* and *Design
 session* (what waits on you, split by tier `design`/`architecture` or a `stuck:` summary), *In progress*, *In review*,
 *Agent queue* and *Backlog*. A record's action column is a link built from its `run` property (`🔍 review`,
-`▶ <route>`, `💬 discuss`, `🔁 ritual`, or `↩ send back` for a run the publisher refused). Open `Dashboard` in Obsidian once and the views refresh as the records change. A view or
+`▶ <route>`, `💬 discuss`, `🔁 ritual`, or `↩ send back` for a run the publisher refused; `🔍 review` is also the ▶ of a run to read before it is published). Open `Dashboard` in Obsidian once and the views refresh as the records change. A view or
 formula is yours once you edit it: `refresh` and a later run bring the others up to date and keep yours, unless `--force` is given ([spec §4.6](docs/spec.md#46-the-dashboard)).
 
 A vault of the old layout, where every open item lived in the day's note, moves over once: `worklog migrate`

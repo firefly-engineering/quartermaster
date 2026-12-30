@@ -5,6 +5,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The starts of the summaries that say why a record waits. Their writers import them and every
@@ -16,6 +17,9 @@ const (
 	ReportRefusedPrefix = StalledPrefix + " report skipped:"
 	ExitedPrefix        = "worker exited:"
 	RefusedPrefix       = "publish refused:"
+	// ToReviewPrefix is RefusedPrefix for a run the developer may publish once they reviewed it. Both
+	// are of PhaseRefused; one stopped before this prefix existed has the other.
+	ToReviewPrefix = "review before publishing:"
 	// EscalatedPrefix starts the summary of a stuck record escalated to a higher tier, which waits
 	// by hand for its re-dispatch (the worklog skill, "Escalation").
 	EscalatedPrefix = "escalated from"
@@ -30,11 +34,28 @@ const (
 	AckedPrefix      = "acked: "
 )
 
+// StoppedPrefix starts the summary of a run the publisher stopped at gate.
+func StoppedPrefix(gate string) string {
+	if runlog.Forceable(gate) {
+		return ToReviewPrefix
+	}
+	return RefusedPrefix
+}
+
+// cutStopped is what follows either prefix of a run the publisher stopped.
+func cutStopped(summary string) (rest string, ok bool) {
+	if rest, ok = strings.CutPrefix(summary, ToReviewPrefix); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(summary, RefusedPrefix)
+}
+
 // KeyOldPublish is the key the phase replaces, never written: a record not written since still
 // has it.
 const KeyOldPublish = "publish"
 
-// prefixOf starts the summary a record of phase p was given, "" for a phase with none.
+// prefixOf starts the summary a record of phase p was given, "" for a phase with none, and for
+// PhaseRefused, which has two (StoppedPrefix).
 func prefixOf(p Phase) string {
 	switch p {
 	case PhaseQuestion:
@@ -45,8 +66,6 @@ func prefixOf(p Phase) string {
 		return StalledPrefix
 	case PhaseExited:
 		return ExitedPrefix
-	case PhaseRefused:
-		return RefusedPrefix
 	}
 	return ""
 }
@@ -54,6 +73,10 @@ func prefixOf(p Phase) string {
 // Reason is r's summary without the words that say its phase: the question asked, what stopped
 // the worker or why the publish was refused.
 func (r *Record) Reason() string {
+	if r.Phase == PhaseRefused {
+		rest, _ := cutStopped(r.Summary)
+		return strings.TrimSpace(rest)
+	}
 	return strings.TrimSpace(strings.TrimPrefix(r.Summary, prefixOf(r.Phase)))
 }
 

@@ -55,8 +55,8 @@ const (
 	// waitingActionFormula is the action column of *Waiting on you*: the action under its own
 	// name, so adding the view to an edited base does not depend on that base's `action`.
 	waitingActionFormula = "waiting_action"
-	// publishAnywayFormula is the second choice of a refused run, beside the action, its first.
-	publishAnywayFormula = "publish_anyway"
+	// sendBackFormula is the second choice of a run to review, beside the action, its first.
+	sendBackFormula = "send_back"
 	// The day views' own columns, under their own names for the same reason.
 	dayItemFormula    = "day_item"
 	dayPRFormula      = "day_pr"
@@ -71,7 +71,7 @@ const (
 	formulaAge        = formulaPrefix + ageFormula
 	formulaAsk        = formulaPrefix + askFormula
 	formulaWait       = formulaPrefix + waitingActionFormula
-	formulaPublish    = formulaPrefix + publishAnywayFormula
+	formulaSendBack   = formulaPrefix + sendBackFormula
 	formulaDayItem    = formulaPrefix + dayItemFormula
 	formulaDayPR      = formulaPrefix + dayPRFormula
 	formulaDayDropped = formulaPrefix + dayDroppedFormula
@@ -90,7 +90,6 @@ const (
 	labelRitual  = "🔁 ritual"
 
 	iconSendBack = "↩ "
-	iconPublish  = "⏫ "
 )
 
 // AboveMark prefixes a record's model in the dashboard's `model` column when the model ranks
@@ -214,15 +213,15 @@ func waitsByKind() string {
 }
 
 // action is the formula of the action column: nothing for a finished record or one with no
-// `run`, else the `run` URL as a link whose label says what clicking does. A refused run's is
-// the choice to send it back. A ritual with a `run` has a command to run (ritual.Apply).
+// `run`, else the `run` URL as a link whose label says what clicking does. A stopped run's is its
+// review, or the choice to send it back where --force passes nothing. A ritual with a `run` has a command to run (ritual.Apply).
 func action() string {
-	label := fmt.Sprintf("if(%s, %q, if(%s && %s.isEmpty() == false, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
-		jumps(), labelJump, is(record.KeyState, note.InReview), record.KeyPR, labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
-	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s == %q, link(%s, %q), if(%s, %s, link(%s, %s))))",
+	label := fmt.Sprintf("if(%s, %q, if(%s && %s.isEmpty() == false || %s, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
+		jumps(), labelJump, is(record.KeyState, note.InReview), record.KeyPR, chooses(), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
+	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s == %q, link(%s, %q), if(%s && !%s, %s, link(%s, %s))))",
 		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped),
 		record.KeyKind, record.KindRitual, record.KeyRun, labelRitual,
-		chooses(), choiceLink(viewmodel.VerbSendBack, iconSendBack), record.KeyRun, label)
+		chooses(), forceable(), choiceLink(viewmodel.VerbSendBack, iconSendBack), record.KeyRun, label)
 }
 
 // chooses is the Bases twin of a record that has record.Choices.
@@ -248,10 +247,10 @@ func choiceLink(v viewmodel.Verb, icon string) string {
 	return fmt.Sprintf("link(%s + %q, %q)", record.KeyRun, v.Item(""), icon+v.Label())
 }
 
-// publishAnyway is the formula of a refused run's second choice, "" where --force passes nothing.
-func publishAnyway() string {
+// sendBack is the formula of the second choice of a run to review, "" for any other.
+func sendBack() string {
 	return fmt.Sprintf("if(%s.isEmpty() || !(%s && %s), \"\", %s)",
-		record.KeyRun, chooses(), forceable(), choiceLink(viewmodel.VerbPublishAnyway, iconPublish))
+		record.KeyRun, chooses(), forceable(), choiceLink(viewmodel.VerbSendBack, iconSendBack))
 }
 
 // asks and blocked are the two ways a record waits on the developer, the parts of
@@ -273,15 +272,15 @@ func jumps() string {
 	return fmt.Sprintf("(%s.isEmpty() == false && %s && !%s)", record.KeyPane, blocked(), refused())
 }
 
-// ask is what a row of *Waiting on you* asks: the question of a refused run, or its choices and the
+// ask is what a row of *Waiting on you* asks: the question of a stopped run, or its choices and the
 // summary in full where the record does not keep its refusal, else the summary, or
 // viewmodel.AskBlocked.
 func ask() string {
-	old := fmt.Sprintf("%q + if(%s, %q, \"\") + \". \" + %s", viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, textOf(record.KeySummary))
+	old := fmt.Sprintf("if(%s, %q, %q) + \". \" + %s", forceable(), viewmodel.AskReview, viewmodel.AskSendBack, textOf(record.KeySummary))
 	return fmt.Sprintf("if(%s, %s, if(%s, %s, %q))", chooses(), question(old), asks(), record.KeySummary, viewmodel.AskBlocked)
 }
 
-// question is the twin of the view model's: what a refused run asks, by its gate, or the expression
+// question is the twin of the view model's: what a stopped run asks, by its gate, or the expression
 // old where its record does not keep what that needs.
 func question(old string) string {
 	of := func(key string) string { return fmt.Sprintf("%s[%q]", record.KeyRefusal, key) }
@@ -289,25 +288,24 @@ func question(old string) string {
 	gate := func(g string) string { return fmt.Sprintf("%s == %q", record.KeyGate, g) }
 	count, one := of("count")+".toString()", of("count")+" == 1"
 	flag := func(key, text string) string { return fmt.Sprintf(`if(%s == true, %q, "")`, of(key), text) }
-	const does = viewmodel.AskPublishDoes + viewmodel.AskSendBackDoes
-	both := fmt.Sprintf("%s + %s + %s + %q", flag("oversize", viewmodel.AskOversize), flag("blocking", viewmodel.AskBlocking),
-		flag("unreviewed", viewmodel.AskUnreviewed), does)
+	both := fmt.Sprintf("%q + %s + %s + %s + %q", ".", flag("oversize", viewmodel.AskOversize), flag("blocking", viewmodel.AskBlocking),
+		flag("unreviewed", viewmodel.AskUnreviewed), viewmodel.AskReviewDoes)
 
 	paths := fmt.Sprintf(`%s.map(if(value["shown"].isEmpty(), value["path"], value["shown"]) + if(value["binary"] == true, " (binary)", " (+" + value["added"].toString() + " -" + value["removed"].toString() + ")")).join(", ") + if(%s > %d, %q, "")`,
 		of("paths"), of("count"), runlog.MaxRefusedPaths, viewmodel.AskOthers)
-	deny := fmt.Sprintf("if(%s, %q, %q + %s + %q) + %s + if(%s, %q, %q) + %s", one,
-		viewmodel.AskDenyOne, viewmodel.AskDeny, count, viewmodel.AskDenyMany, paths, one, viewmodel.AskDenyOneOr, viewmodel.AskDenyOr, both)
+	deny := fmt.Sprintf("if(%s, %q, %q + %s + %q) + %s + %s", one,
+		viewmodel.AskDenyOne, viewmodel.AskDeny, count, viewmodel.AskDenyMany, paths, both)
 	size := fmt.Sprintf(`%q + %s + " " + %s + %q + %s.toString() + %q + %s`,
 		viewmodel.AskSize, count, of("of"), viewmodel.AskSizeLimit, of("limit"), viewmodel.AskSizeOr, both)
-	review := fmt.Sprintf("if(%s, %q, %s + %q)", one, viewmodel.AskReviewOne+does, count, viewmodel.AskReviewMany+does)
+	review := fmt.Sprintf("if(%s, %q, %s + %q) + %s", one, viewmodel.AskReviewOne, count, viewmodel.AskReviewMany, both)
 
 	expr := old
 	for _, h := range slices.Backward(viewmodel.HardGates) {
 		expr = fmt.Sprintf("if(%s && %s, %q + %s + %q, %s)", gate(h.Gate), has("reason"),
 			h.Words, of("reason"), viewmodel.AskHardOr+viewmodel.AskSendBackDoes, expr)
 	}
-	expr = fmt.Sprintf("if(%s && %s, %q + %s + %q, %s)", gate(runlog.GateReview), has("reason"),
-		viewmodel.AskUnread, of("reason"), viewmodel.AskUnreadOr+does, expr)
+	expr = fmt.Sprintf("if(%s && %s, %q + %s + %s, %s)", gate(runlog.GateReview), has("reason"),
+		viewmodel.AskUnread, of("reason"), both, expr)
 	for _, g := range []struct{ gate, text string }{{runlog.GateReview, review}, {runlog.GateSize, size}, {runlog.GateDeny, deny}} {
 		expr = fmt.Sprintf("if(%s && %s, %s, %s)", gate(g.gate), has("count"), g.text, expr)
 	}
@@ -402,9 +400,9 @@ func waitingView() view {
 		Type: "table", Name: viewmodel.SectionWaiting,
 		Filters: &filter{And: append(open(), notEvent(),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
-		Order: []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
+		Order: []string{formulaWait, formulaSendBack, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
-			formulaWait: 130, formulaPublish: 150, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
+			formulaWait: 130, formulaSendBack: 150, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
 			formulaAsk: 520, formulaAge: 120, notePrefix + record.KeyStage: 90,
 		},
 	}
@@ -502,7 +500,7 @@ func build(cfg config.Config) base {
 			askFormula:    ask(),
 
 			waitingActionFormula: action(),
-			publishAnywayFormula: publishAnyway(),
+			sendBackFormula:      sendBack(),
 
 			dayItemFormula:    dayItem(),
 			dayPRFormula:      dayPR(),

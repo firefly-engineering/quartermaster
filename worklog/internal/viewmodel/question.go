@@ -10,34 +10,33 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
-// The words of the question a refused run asks, one form per gate, which Obsidian's `ask` formula
-// is made of too. What a form names of the refusal goes between them.
+// The words of the question a run the publisher stopped asks, one form per gate, which Obsidian's `ask`
+// formula is made of too. What a form names of the refusal goes between them.
 const (
-	AskDenyOne   = "This run changed 1 file agents may not change without you: "
-	AskDeny      = "This run changed " // the count
-	AskDenyMany  = " files agents may not change without you: "
-	AskOthers    = " and others"
-	AskDenyOneOr = ". Publish it as it is, or send it back to be redone without it?"
-	AskDenyOr    = ". Publish it as it is, or send it back to be redone without them?"
+	AskDenyOne  = "This run changed 1 file agents may not change without you: "
+	AskDeny     = "This run changed " // the count
+	AskDenyMany = " files agents may not change without you: "
+	AskOthers   = " and others"
 
 	AskSize      = "This run changed " // the count, then files or lines
 	AskSizeLimit = ", more than the "  // the limit
-	AskSizeOr    = " it may change without you. Publish it as it is, or send it back to be made smaller?"
+	AskSizeOr    = " it may change without you"
 
-	AskReviewOne  = "1 blocking recommendation of this run's reviewer is open. Publish it and ignore that one, or send it back to have it fixed?"
-	AskReviewMany = " blocking recommendations of this run's reviewer are open. Publish it and ignore them, or send it back to have them fixed?" // after the count
-	AskUnread     = "This run's changes were not reviewed: "                                                                                     // why
-	AskUnreadOr   = ". Publish them unreviewed, or send them back?"
+	AskReviewOne  = "1 blocking recommendation of this run's reviewer is open"
+	AskReviewMany = " blocking recommendations of this run's reviewer are open" // after the count
+	AskUnread     = "This run's changes were not reviewed: "                    // why
+
+	// What the review may pass besides the gate that stopped the run.
+	AskOversize   = " It is also larger than it may be without you."
+	AskBlocking   = " Blocking recommendations of its reviewer are open too."
+	AskUnreviewed = " No reviewer has read its changes."
+
+	// What the choices of a run to review do, after what stopped it.
+	AskReviewDoes = " Review opens the whole change: your comments go back to the worker, and with none you are asked once whether to publish it as it is." +
+		" Send back starts the worker again with what stopped it as its instruction."
 
 	AskHardOr = ". This cannot be published anyway. Send it back?"
-
-	// What publishing passes besides the gate that refused, after the question.
-	AskOversize   = " It is also larger than it may be without you, which publishing ignores."
-	AskBlocking   = " Blocking recommendations of its reviewer are open too, and publishing ignores them."
-	AskUnreviewed = " Its changes have not been reviewed, and publishing skips the review."
-
-	// What the choices do, after the question.
-	AskPublishDoes  = " Publish anyway opens the PR as the worker left it."
+	// AskSendBackDoes is what the choice does of a run at a gate nothing passes.
 	AskSendBackDoes = " Send back starts the worker again with the refusal as its instruction."
 )
 
@@ -54,35 +53,52 @@ var HardGates = []HardGate{
 	{runlog.GateSign, "This run's commits cannot be signed: "},
 }
 
-// Question is what the refused run of r asks: what is wrong with it, and what each of its choices
+// Question is what the stopped run of r asks: what is wrong with it, and what each of its choices
 // does. "" for a record with no choice, or one that does not keep what the question needs.
 func Question(r *record.Record) string {
-	f := r.Refusal
-	if f == nil || len(r.Choices()) == 0 {
+	if len(r.Choices()) == 0 || r.Refusal == nil {
 		return ""
 	}
-	both := also(f) + AskPublishDoes + AskSendBackDoes
-	count := strconv.Itoa(f.Count)
-	switch {
-	case r.Gate == runlog.GateDeny && f.Count == 1:
-		return AskDenyOne + paths(f) + AskDenyOneOr + both
-	case r.Gate == runlog.GateDeny && f.Count > 0:
-		return AskDeny + count + AskDenyMany + paths(f) + AskDenyOr + both
-	case r.Gate == runlog.GateSize && f.Count > 0:
-		return AskSize + count + " " + f.Of + AskSizeLimit + strconv.Itoa(f.Limit) + AskSizeOr + both
-	case r.Gate == runlog.GateReview && f.Count == 1:
-		return AskReviewOne + both
-	case r.Gate == runlog.GateReview && f.Count > 0:
-		return count + AskReviewMany + both
-	case r.Gate == runlog.GateReview && f.Reason != "":
-		return AskUnread + f.Reason + AskUnreadOr + both
+	if r.ToReview() {
+		if s := Stopped(r); s != "" {
+			return s + AskReviewDoes
+		}
+		return ""
 	}
 	for _, h := range HardGates {
-		if r.Gate == h.Gate && f.Reason != "" {
+		if f := r.Refusal; r.Gate == h.Gate && f.Reason != "" {
 			return h.Words + f.Reason + AskHardOr + AskSendBackDoes
 		}
 	}
 	return ""
+}
+
+// Stopped is what stopped r, a run to review before it is published, and what else publishing it would
+// pass; "" where its record does not say.
+func Stopped(r *record.Record) string {
+	f := r.Refusal
+	if f == nil {
+		return ""
+	}
+	var s string
+	count := strconv.Itoa(f.Count)
+	switch {
+	case r.Gate == runlog.GateDeny && f.Count == 1:
+		s = AskDenyOne + paths(f)
+	case r.Gate == runlog.GateDeny && f.Count > 0:
+		s = AskDeny + count + AskDenyMany + paths(f)
+	case r.Gate == runlog.GateSize && f.Count > 0:
+		s = AskSize + count + " " + f.Of + AskSizeLimit + strconv.Itoa(f.Limit) + AskSizeOr
+	case r.Gate == runlog.GateReview && f.Count == 1:
+		s = AskReviewOne
+	case r.Gate == runlog.GateReview && f.Count > 0:
+		s = count + AskReviewMany
+	case r.Gate == runlog.GateReview && f.Reason != "":
+		s = AskUnread + f.Reason
+	default:
+		return ""
+	}
+	return s + "." + also(f)
 }
 
 // also says what publishing passes besides the gate that refused.

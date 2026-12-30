@@ -24,7 +24,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked (with the record whose dispatch marker records it), except that a sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after"`
-	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING on the developer (its phase question, stuck, stalled, exited or refused-report, or its publish refused), and every open record labelled decision, triage, ritual or event"`
+	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING on the developer (its phase question, stuck, stalled, exited or refused-report, a run to review before publishing, or one whose publish was refused), and every open record labelled decision, triage, ritual or event"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, here or on another machine, or a record could not be read; and each sandboxed, unattended blocked pane held out of in_session that no refresh has timed yet"`
 }
 
@@ -47,8 +47,8 @@ type AsyncView struct {
 	Title   string `json:"title"`
 	State   string `json:"state"`
 	Stage   string `json:"stage,omitempty" jsonschema:"which agent's turn the item's run is at: implement, rework, review, respond or publish; absent with no run"`
-	Why     string `json:"why" jsonschema:"blocked: an item whose agent waited at a prompt when last seen, on a machine that does not answer now; question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, what it asks in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
-	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled or exited: the item's summary, without its leading question:, stuck:, stalled: or worker exited:; why publish refused: the question it asks, with what was changed and what each choice does, or for a record refused before it kept that, the summary without publish refused:; why ritual: the check's reason"`
+	Why     string `json:"why" jsonschema:"blocked: an item whose agent waited at a prompt when last seen, on a machine that does not answer now; question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; review before publishing: a sandboxed run whose changes the developer is to review before they are published, what stopped it in text; publish refused: one the publisher refused for what no review passes, why in text; decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
+	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled or exited: the item's summary, without its leading question:, stuck:, stalled: or worker exited:; why review before publishing or publish refused: the question it asks, with what was changed and what each choice does, or for a record from before it kept that, the reason in its summary; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: jump takes the item"`
@@ -56,7 +56,7 @@ type AsyncView struct {
 	PaneMachine string `json:"pane_machine,omitempty" jsonschema:"the configured machine whose rex has the pane; absent for this one"`
 	Machine     string `json:"machine,omitempty" jsonschema:"the configured machine the item's run is on; absent for this one, or with no run"`
 	// Choices are record.Choices, as a developer or their agent makes them.
-	Choices []string `json:"choices,omitempty" jsonschema:"why publish refused: what the developer can do with the run: send back (a new agent takes up what was refused, in the same checkout) and, where --force passes the gate, publish anyway (worklog publish --force <id>); each is a link of the item's row on the dashboard, and only the developer's to make"`
+	Choices []string `json:"choices,omitempty" jsonschema:"why review before publishing or publish refused: what the developer can do with the run: review (worklog review <id>, only for the first: its comments go back to a new agent, and with none it may be published) and send back (a new agent takes up what stopped it, in the same checkout); each is a link of the item's row on the dashboard, and only the developer's to make"`
 	Scope   string   `json:"scope,omitempty" jsonschema:"why ritual: what a lapse blocks, global, harness:<name> or project:<owner/repo>"`
 }
 
@@ -134,10 +134,10 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 				continue // in_session has it, from rex
 			}
 			v.Text = viewmodel.AskBlocked // as far as is known
-		case viewmodel.WhyRefused:
+		case viewmodel.WhyRefused, viewmodel.WhyToReview:
 			v.Text = cmp.Or(r.Question, r.Reason)
 			for _, a := range r.Actions {
-				if a.Verb == viewmodel.VerbSendBack || a.Verb == viewmodel.VerbPublishAnyway {
+				if a.Verb == viewmodel.VerbSendBack || a.Verb == viewmodel.VerbReview {
 					v.Choices = append(v.Choices, a.Label)
 				}
 			}

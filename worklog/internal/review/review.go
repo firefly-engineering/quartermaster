@@ -6,6 +6,9 @@
 // and only `y` merges: the PR, or with merge-async the top PR of the native stack it is in.
 // Anything else leaves the record as it is.
 //
+// A run the publisher stopped at a gate the developer may pass (record.ToReview) is reviewed the same
+// way before it is published, on its commits, as it has no PR yet: see run.go.
+//
 // Nothing here reads the environment or the cwd: main injects how tuicr runs, the answer's
 // reader and the streams.
 package review
@@ -30,6 +33,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -40,6 +44,8 @@ const tool = "review"
 // Redispatcher starts a fresh agent on a record: dispatch.Dispatcher.
 type Redispatcher interface {
 	DispatchTold(ctx context.Context, date, id string, instruction func(sandboxed bool) string) (dispatch.Result, error)
+	// SendBackTold dispatches a stopped run again, with what the developer asks of it.
+	SendBackTold(ctx context.Context, date, id, told string) (dispatch.Result, error)
 }
 
 // Reviewer runs one review. The caller resolves every field.
@@ -49,23 +55,27 @@ type Reviewer struct {
 	Host         hosttools.Tools // rex
 	Exe          string          // this worklog executable's path, for a closing line's note command; "" falls back to "worklog"
 	ClosingFlags config.Flags    // when non-zero, the --config and --vault flags a closing line tells an unsandboxed worker to pass to `worklog note` instead of the MCP tools
-	// Attach runs argv in the terminal this process holds, with its standard streams: tuicr.
+	// Attach runs argv in the terminal this process holds, with its standard streams, in dir, this
+	// process's own when "": tuicr.
 	// Capture runs argv and returns its standard output: tuicr's comments.
-	Attach  func(ctx context.Context, argv []string) error
+	Attach  func(ctx context.Context, dir string, argv []string) error
 	Capture func(ctx context.Context, argv []string) ([]byte, error)
 	GH      *ghstack.API // merges a PR; nil when gh was not found
 	Fresh   Redispatcher // re-dispatches a worker that is gone
-	In      io.Reader    // the developer's answer to the merge question
+	Runs    Runs         // reads and publishes the run of a record that has no PR yet
+	In      io.Reader    // the developer's answer to the one question, a merge or a publish
 	Out     io.Writer    // the question, and what was done
 }
 
 // Outcome is what a review did.
 type Outcome int
 
-// The outcomes: comments sent back, a PR merged, or nothing changed.
+// The outcomes: comments sent back, a PR merged, a run published or judged again, or nothing changed.
 const (
 	Sent Outcome = iota
 	Merged
+	Published
+	Judged // a run the publisher stopped again, or holds, after a yes
 	Unchanged
 )
 
@@ -74,7 +84,9 @@ type Result struct {
 	Outcome  Outcome
 	Comments int    // the comments sent
 	Pane     string // Sent: the worker's pane, or its fresh agent's
-	PR       string // the PR's URL
+	Subject  string // what was reviewed: the PR's URL, or the id of a run that has none
+	Did      string // Published and Judged: what became of the run
+	Warnings []string
 }
 
 func (r Result) String() string {
@@ -82,9 +94,11 @@ func (r Result) String() string {
 	case Sent:
 		return fmt.Sprintf("review: %d comments sent to %s", r.Comments, r.Pane)
 	case Merged:
-		return "merged " + r.PR
+		return "merged " + r.Subject
+	case Published, Judged:
+		return r.Did
 	}
-	return "left " + r.PR + " as it is"
+	return "left " + r.Subject + " as it is"
 }
 
 // Comment is one comment of a tuicr session, as `tuicr review comments` prints it.
@@ -129,7 +143,7 @@ func (p PR) URL() string {
 // Session is the slug of the PR's tuicr session.
 func (p PR) Session() string { return "gh:" + p.Ref.Repo + "/pr/" + strconv.Itoa(p.Ref.N) }
 
-// Run reviews record id, which must be IN_REVIEW and carry a pr. date, YYYY-MM-DD, names the
+// Run reviews record id, which must be IN_REVIEW and carry a pr, or be a run to review. date, YYYY-MM-DD, names the
 // commit of the record's update.
 func (v Reviewer) Run(ctx context.Context, date, id string) (Result, error) {
 	if !note.IsDate(date) {
@@ -146,8 +160,11 @@ func (v Reviewer) Run(ctx context.Context, date, id string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if r.ToReview() {
+		return v.reviewRun(ctx, date, store, r)
+	}
 	if r.State != note.InReview {
-		return Result{}, fmt.Errorf("%s is %s, not IN_REVIEW: nothing to review", id, r.State)
+		return Result{}, fmt.Errorf("%s is %s, not IN_REVIEW, nor a run to review before it is published: nothing to review", id, r.State)
 	}
 	if r.PR == "" {
 		return Result{}, fmt.Errorf("%s has no pr to review", id)
@@ -156,10 +173,10 @@ func (v Reviewer) Run(ctx context.Context, date, id string) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %w", id, err)
 	}
-	if err := v.Attach(ctx, v.tuicr("pr", pr.URL())); err != nil {
+	if err := v.Attach(ctx, "", v.tuicr("pr", pr.URL())); err != nil {
 		return Result{}, fmt.Errorf("review.command %q on %s: %w", v.Config.Review.Command[0], pr.URL(), err)
 	}
-	comments, err := v.comments(ctx, pr)
+	comments, err := v.comments(ctx, pr.Session())
 	if err != nil {
 		return Result{}, err
 	}
@@ -181,15 +198,23 @@ func (v Reviewer) tuicr(args ...string) []string {
 	return append(slices.Clone(v.Config.Review.Command), args...)
 }
 
-// comments are the comments of pr's session that ask for something: every one but praise.
-func (v Reviewer) comments(ctx context.Context, pr PR) ([]Comment, error) {
-	out, err := v.Capture(ctx, v.tuicr("review", "comments", "--session", pr.Session()))
-	if err != nil {
-		return nil, fmt.Errorf("%s review comments --session %s: %w", v.Config.Review.Command[0], pr.Session(), err)
+// ask runs tuicr's `review` with args, and reads its answer, JSON, into out.
+func (v Reviewer) ask(ctx context.Context, out any, args ...string) error {
+	b, err := v.Capture(ctx, v.tuicr(append([]string{"review"}, args...)...))
+	if err == nil {
+		err = json.Unmarshal(b, out)
 	}
+	if err != nil {
+		return fmt.Errorf("%s review %s: %w", v.Config.Review.Command[0], strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// comments are the comments of a session that ask for something: every one but praise.
+func (v Reviewer) comments(ctx context.Context, session string) ([]Comment, error) {
 	var all []Comment
-	if err := json.Unmarshal(out, &all); err != nil {
-		return nil, fmt.Errorf("%s review comments --session %s: %w", v.Config.Review.Command[0], pr.Session(), err)
+	if err := v.ask(ctx, &all, "comments", "--session", session); err != nil {
+		return nil, err
 	}
 	return slices.DeleteFunc(all, func(c Comment) bool { return c.Type == praise || strings.TrimSpace(c.Content) == "" }), nil
 }
@@ -203,22 +228,28 @@ func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 	} else {
 		fmt.Fprintf(&b, "I reviewed %s and left %d comments. Address them, push, and move the work item back to IN_REVIEW.\n", pr.URL(), len(comments))
 	}
+	list(&b, comments)
+	return b.String()
+}
+
+// list writes the comments to b, each with where it is.
+func list(b *strings.Builder, comments []Comment) {
 	for i, c := range comments {
-		fmt.Fprintf(&b, "\n%d. ", i+1)
+		path := publish.Printable(c.Path) // a name the worker chose
+		fmt.Fprintf(b, "\n%d. ", i+1)
 		if c.Type != "" && c.Type != "none" {
 			b.WriteString("[" + c.Type + "] ")
 		}
 		switch {
 		case c.Path != "" && c.StartLine > 0 && c.EndLine > c.StartLine:
-			fmt.Fprintf(&b, "%s:%d-%d: ", c.Path, c.StartLine, c.EndLine)
+			fmt.Fprintf(b, "%s:%d-%d: ", path, c.StartLine, c.EndLine)
 		case c.Path != "" && c.StartLine > 0:
-			fmt.Fprintf(&b, "%s:%d: ", c.Path, c.StartLine)
+			fmt.Fprintf(b, "%s:%d: ", path, c.StartLine)
 		case c.Path != "":
-			b.WriteString(c.Path + ": ")
+			b.WriteString(path + ": ")
 		}
 		b.WriteString(strings.TrimSpace(c.Content) + "\n")
 	}
-	return b.String()
 }
 
 // sendBack hands the comments to r's worker, and returns r to IN_PROGRESS. An unsandboxed worker
@@ -228,7 +259,7 @@ func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 // or blocked: its turn would swallow it, or answer an approval with it, and the comments stay in
 // tuicr's session for the next review.
 func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, pr PR, comments []Comment) (Result, error) {
-	res := Result{Outcome: Sent, Comments: len(comments), PR: pr.URL()}
+	res := Result{Outcome: Sent, Comments: len(comments), Subject: pr.URL()}
 	summary := fmt.Sprintf("review: %d comments sent", len(comments))
 	c := v.Host.Rex
 	alive, status := false, ""
@@ -302,7 +333,7 @@ func (v Reviewer) sandboxed(r *record.Record) bool {
 // `gh pr merge --merge`, or, when it is in a chain of PRs, through merge-async on the top PR of
 // the native stack it is in, which merges every PR beneath it too: the question names them.
 func (v Reviewer) merge(ctx context.Context, pr PR) (Result, error) {
-	res := Result{Outcome: Unchanged, PR: pr.URL()}
+	res := Result{Outcome: Unchanged, Subject: pr.URL()}
 	if v.GH == nil {
 		return res, errors.New("gh not found on PATH: a merge needs it")
 	}
@@ -317,17 +348,8 @@ func (v Reviewer) merge(ctx context.Context, pr PR) (Result, error) {
 	if len(stack) > 1 {
 		question = fmt.Sprintf("merge %s? it is in a stack: merging its top, #%d, merges %s", pr.URL(), stack.Top().Number, numbers(stack))
 	}
-	if _, err := fmt.Fprintf(v.Out, "%s [y/N] ", question); err != nil {
+	if yes, err := v.yes(question); err != nil || !yes {
 		return res, err
-	}
-	var line string
-	if v.In != nil {
-		if line, err = bufio.NewReader(v.In).ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
-			return res, err
-		}
-	}
-	if strings.ToLower(strings.TrimSpace(line)) != "y" {
-		return res, nil
 	}
 	if len(stack) > 1 {
 		err = v.GH.Merge(ctx, repo, stack.Top().Number)
@@ -339,6 +361,21 @@ func (v Reviewer) merge(ctx context.Context, pr PR) (Result, error) {
 	}
 	res.Outcome = Merged
 	return res, nil
+}
+
+// yes asks question, and reports whether the answer is `y`.
+func (v Reviewer) yes(question string) (bool, error) {
+	if _, err := fmt.Fprintf(v.Out, "%s [y/N] ", question); err != nil {
+		return false, err
+	}
+	if v.In == nil {
+		return false, nil
+	}
+	line, err := bufio.NewReader(v.In).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return strings.ToLower(strings.TrimSpace(line)) == "y", nil
 }
 
 // numbers lists the PRs of s, bottom first, as #1, #2.

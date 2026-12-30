@@ -328,10 +328,20 @@ func (c Client) TabRun(ctx context.Context, cwd, label string, argv []string) (s
 
 // TabRunIn is TabRun in session workspace, which is the current session when "".
 func (c Client) TabRunIn(ctx context.Context, workspace, cwd, label string, argv []string) (string, error) {
+	return c.tabRun(ctx, workspace, cwd, label, argv, "--keep-open")
+}
+
+// TabRunOnce is TabRunIn for a tab that closes when argv exits: what argv has to say it says, or
+// waits for the developer to have read, before it does.
+func (c Client) TabRunOnce(ctx context.Context, workspace, cwd, label string, argv []string) (string, error) {
+	return c.tabRun(ctx, workspace, cwd, label, argv)
+}
+
+func (c Client) tabRun(ctx context.Context, workspace, cwd, label string, argv []string, flags ...string) (string, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return "", errors.New("rex window new: no command to run")
 	}
-	args := []string{"window", "new", "--keep-open", "--json"}
+	args := append([]string{"window", "new"}, append(flags, "--json")...)
 	if workspace != "" {
 		args = append(args, "-s", workspace)
 	}

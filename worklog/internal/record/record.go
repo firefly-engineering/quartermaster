@@ -10,7 +10,7 @@
 // prefix.go holds the summaries' starts and the `left_triage`/`acked` flags of a record that
 // stores none (states, kinds, phases, those keys and ref ids are internal/vocab's); reopen.go is
 // the reopen itself (spec §4.3), which asks internal/vocab who may; waiting.go determines what
-// waits on the developer and the choices of a refused run ([Record.Choices], [CutChoice]).
+// waits on the developer and the choices of a stopped run ([Record.Choices], [CutChoice]).
 package record
 
 import (

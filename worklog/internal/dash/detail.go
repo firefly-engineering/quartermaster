@@ -60,7 +60,9 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 	if r.Next > 0 {
 		field(record.KeyNext, fmt.Sprint(r.Next))
 	}
-	field(record.KeyPhase, string(r.Phase))
+	if !r.ToReview() { // what it waits for says it, in other words than the publisher's
+		field(record.KeyPhase, string(r.Phase))
+	}
 	field(record.KeyStage, string(r.Stage))
 	field(record.KeyGate, r.Gate)
 	field("reviewer stopped", r.ReviewerStopped)

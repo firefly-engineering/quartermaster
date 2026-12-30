@@ -26,7 +26,7 @@
 // publish.Next says so; conflict.go finds a run whose first publish would conflict with trunk
 // and sends it back to its worker; decide.go puts decisions ("worth reworking" and "nothing new") to the
 // decision module, each asked once and kept on the record (ADR 0030); diff.go computes the diff
-// of the files a run was refused for (for `worklog dash` and `publish --confirm`); checkout.go
+// of the files a run was refused for (for `worklog dash`); reviewcopy.go the repository a stopped run is reviewed in; checkout.go
 // and clone.go remove a finished run's checkout—a clone after fetching its commits into the
 // project and abandoning those only the run keeps, with the sweep of stale fetch-back bookmarks.
 //

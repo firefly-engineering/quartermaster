@@ -11,7 +11,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // Verb is what an action does with its record.
@@ -19,26 +18,24 @@ type Verb string
 
 // The verbs.
 const (
-	VerbSend          Verb = "send"    // its prompt goes to an agent
-	VerbDiscuss       Verb = "discuss" // it has no prompt: an agent is asked to discuss it
-	VerbReview        Verb = "review"  // a tab reviews its PR
-	VerbJump          Verb = "jump"    // focus goes to its pane
-	VerbRitual        Verb = "ritual"  // a tab runs the ritual's action
-	VerbSendBack           = Verb(record.ChoiceSendBack)
-	VerbPublishAnyway      = Verb(record.ChoicePublish)
-	VerbAnswer        Verb = "answer"  // the triage that asked is told the answer
-	VerbProfile       Verb = "profile" // bosun is to work on the choice that is its Label (Profile.Row)
+	VerbSend     Verb = "send"                    // its prompt goes to an agent
+	VerbDiscuss  Verb = "discuss"                 // it has no prompt: an agent is asked to discuss it
+	VerbReview        = Verb(record.ChoiceReview) // a tab reviews its PR, or its run before that is published (record.ToReview)
+	VerbJump     Verb = "jump"                    // focus goes to its pane
+	VerbRitual   Verb = "ritual"                  // a tab runs the ritual's action
+	VerbSendBack      = Verb(record.ChoiceSendBack)
+	VerbAnswer   Verb = "answer"  // the triage that asked is told the answer
+	VerbProfile  Verb = "profile" // bosun is to work on the choice that is its Label (Profile.Row)
 )
 
 // Label is v in words.
 func (v Verb) Label() string { return record.Choice(v).Label() }
 
 // Item is what `worklog send` is handed to do v with record id: the id, and the choice after it
-// when v is one of a refused run's (record.CutChoice). For any other verb send decides what to do
-// from the record as it is by then (spec §9.1).
+// when v is to send a run back (record.CutChoice). For any other verb send decides what to do from the
+// record as it is by then (spec §9.1).
 func (v Verb) Item(id string) string {
-	switch v {
-	case VerbSendBack, VerbPublishAnyway:
+	if v == VerbSendBack {
 		return id + record.Choice(v).Suffix()
 	}
 	return id
@@ -53,20 +50,6 @@ type Action struct {
 
 // NeedsText reports whether the action takes a text of the developer's.
 func (a Action) NeedsText() bool { return a.Verb == VerbAnswer }
-
-// Confirms reports whether a surface that can ask does, naming the record and the Consequence,
-// before it runs the action's command. That command asks too, in the tab it opens, where the
-// refusal is read: Obsidian's links cannot ask, and any web page can open one.
-func (a Action) Confirms() bool { return a.Verb == VerbPublishAnyway }
-
-// Consequence is what a yes to an action that Confirms does, "" for any other.
-func (a Action) Consequence() string {
-	if !a.Confirms() {
-		return ""
-	}
-	return fmt.Sprintf("A tab opens that shows why the run was refused and asks once more. A yes there publishes its changes past the %s gates.",
-		strings.Join(runlog.ForceGates, ", "))
-}
 
 // Command is the arguments of the `worklog` command line that does a, its write dated date
 // (YYYY-MM-DD). vault is the path of the vault a was read from, which `worklog send` checks

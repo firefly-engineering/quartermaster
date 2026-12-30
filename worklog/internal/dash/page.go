@@ -194,14 +194,6 @@ func titleLine(r viewmodel.Row, row, width int) line {
 	}, width)
 }
 
-// actionStyle is the style of a's label: confirming actions warn, every other shares one look.
-func actionStyle(a viewmodel.Action) style {
-	if a.Confirms() {
-		return caution
-	}
-	return action
-}
-
 // actions formats the labels of what r offers and each label's byte span in the result, "" and nil
 // for nothing.
 func actions(r viewmodel.Row) (string, []styleSpan) {
@@ -218,7 +210,7 @@ func actions(r viewmodel.Row) (string, []styleSpan) {
 		b.WriteByte('[')
 		b.WriteString(clean(a.Label))
 		b.WriteByte(']')
-		spans = append(spans, styleSpan{from: from, to: b.Len(), style: actionStyle(a)})
+		spans = append(spans, styleSpan{from: from, to: b.Len(), style: action})
 	}
 	return b.String(), spans
 }

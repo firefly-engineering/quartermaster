@@ -82,7 +82,7 @@ func TestRefusedDiffSaysWhatItLeavesOut(t *testing.T) {
 		t.Errorf("%d lines, %v", len(lines), err)
 	}
 	r.Refusal.Count = 7
-	if lines, err = e.rec.RefusedDiff(t.Context(), r); err != nil || lines[len(lines)-1] != "(6 more refused files are not shown)" {
+	if lines, err = e.rec.RefusedDiff(t.Context(), r); err != nil || lines[len(lines)-1] != "(6 more files it was stopped for are not shown)" {
 		t.Errorf("%q, %v", lines, err)
 	}
 	r.Refusal.Count = 1
@@ -109,7 +109,7 @@ func TestSweepDiffs(t *testing.T) {
 			t.Fatal("no time set")
 		}
 	}
-	if err := sweepDiffs(dir); err != nil {
+	if err := sweep(dir, diffKept); err != nil {
 		t.Fatal(err)
 	}
 	if left := entries(t, dir); !slices.Equal(left, []string{"new"}) {
@@ -156,5 +156,35 @@ func TestForceIsForTheRefusedChanges(t *testing.T) {
 	force(now.Refusal.Head)
 	if r := e.v.get("r-7"); r.Phase != record.PhasePublished || r.Refusal != nil {
 		t.Errorf("phase %q, refusal %+v (%s)", r.Phase, r.Refusal, r.Summary)
+	}
+}
+
+// A force is for the gates that were confirmed: when another refuses since, the run is stopped again,
+// and its record names both.
+func TestForceIsForTheConfirmedGates(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{workflow: "a\n", "b.txt": "b\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "body"})
+	e.v.run(e.rec)
+	e.pol.MaxFiles = 1 // tightened after the stop
+	force := func(past ...string) Result {
+		t.Helper()
+		d := e.rec
+		d.Store, d.Date = e.v.store, date
+		r := e.v.get("r-7")
+		res, err := d.Settle(t.Context(), r, nil, Ask{Publish: true, Force: true, Head: r.Refusal.Head, Past: past})
+		if err != nil || res.Why != "" {
+			t.Fatalf("%q, %v", res.Why, err)
+		}
+		return res
+	}
+	res := force("deny")
+	if r := e.v.get("r-7"); !r.ToReview() || r.Gate != "deny" || !r.Refusal.Oversize || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "size gate") || e.originHas("feat") != "" {
+		t.Fatalf("phase %q, gate %q, refusal %+v, warnings %q", r.Phase, r.Gate, r.Refusal, res.Warnings)
+	}
+	force("deny", "size")
+	if r := e.v.get("r-7"); r.Phase != record.PhasePublished || !slices.Equal(r.Forced, []string{"deny", "size"}) {
+		t.Errorf("phase %q, forced %q (%s)", r.Phase, r.Forced, r.Summary)
 	}
 }

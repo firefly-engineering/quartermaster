@@ -90,6 +90,10 @@ func (f *freshFake) DispatchTold(ctx context.Context, date, id string, instructi
 	return dispatch.Result{Pane: "wZ/p50"}, err
 }
 
+func (f *freshFake) SendBackTold(ctx context.Context, date, id, told string) (dispatch.Result, error) {
+	return f.DispatchTold(ctx, date, id, func(bool) string { return told })
+}
+
 type fixture struct {
 	v        Reviewer
 	rex      *rextest.Fake
@@ -140,7 +144,10 @@ func setup(t *testing.T, comments, stacks, pulls, answer string) *fixture {
 			Review:      config.Review{Command: []string{"tuicr", "--theme", "x"}},
 		},
 		Engine: e, Host: hosttools.Tools{Rex: f.rex.Client()},
-		Attach: func(_ context.Context, argv []string) error { f.attached = append(f.attached, argv); return nil },
+		Attach: func(_ context.Context, _ string, argv []string) error {
+			f.attached = append(f.attached, argv)
+			return nil
+		},
 		Capture: func(_ context.Context, argv []string) ([]byte, error) {
 			f.captured = append(f.captured, argv)
 			return []byte(comments), nil
@@ -537,7 +544,7 @@ func TestNeverMergesOnError(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	g := setup(t, `[]`, loneStack, lonePulls, "y\n")
-	g.v.Attach = func(context.Context, []string) error { return errors.New("exit status 1") }
+	g.v.Attach = func(context.Context, string, []string) error { return errors.New("exit status 1") }
 	if _, err := g.v.Run(context.Background(), date, "rv"); err == nil {
 		t.Fatal("want an error")
 	}

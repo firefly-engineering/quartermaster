@@ -26,63 +26,92 @@ const (
 	maxDiffFile = "1m"
 )
 
-// RefusedDiff is what rec's run changed in the files the publisher refused, as lines for a terminal,
-// at most maxDiffLines of them: none for a run whose refusal names no file. The run's commits come
-// from its environment, into a repository made for this alone, so no lock is taken and nothing of
-// the project changes. What they hold is hostile: git reads it as data, by the commits the refusal
-// was about and with no attributes of the run's, which could hide a file, and every control
-// character is replaced (publish.Printable).
-func (all Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []string, err error) {
+// stoppedRun is a run the publisher stopped, whose commits are read through a repository made for that
+// alone: no lock of the project's is taken and nothing of it changes.
+type stoppedRun struct {
+	under
+	project   string // the project's checkout
+	name      string // the run's
+	work      environment.Collected
+	store     environment.Store
+	base, top string // the commits its change lies between
+}
+
+// toRead is the run of rec, whose refusal names its commits and whose checkout is there.
+func (all Deps) toRead(ctx context.Context, rec *record.Record) (stoppedRun, error) {
 	d := all.asRun(rec.WS)
 	f := rec.Refusal
-	if f == nil || len(f.Paths) == 0 {
-		return nil, nil
+	if f == nil {
+		return stoppedRun{}, fmt.Errorf("its record is from before it kept which commits were stopped: `worklog publish %s` judges it again, and it can be reviewed then", rec.ID)
 	}
 	for _, id := range []string{f.Base, f.Head} {
 		if _, err := hex.DecodeString(id); err != nil || id == "" {
-			return nil, fmt.Errorf("the refusal names no commit: %q", id)
+			return stoppedRun{}, fmt.Errorf("the refusal names no commit: %q", id)
 		}
 	}
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	project := d.Projects.Project(owner + "/" + name).Path
 	switch {
 	case project == "":
-		return nil, errors.New("the project's checkout is not known")
+		return stoppedRun{}, errors.New("the project's checkout is not known")
 	case d.Git == nil || d.JJ == nil:
-		return nil, errors.New("jj and git are needed to read the changes")
+		return stoppedRun{}, errors.New("jj and git are needed to read the changes")
 	case d.PublisherDir == "":
-		return nil, errors.New("no state directory to read the run's commits through: set HOME or XDG_STATE_HOME")
+		return stoppedRun{}, errors.New("no state directory to read the run's commits through: set HOME or XDG_STATE_HOME")
 	}
 	work := d.collect(dispatch.PlacedOf(rec, rec.WS))
 	store, err := work.Store(ctx)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("the run's checkout: %w", err)
+		return stoppedRun{}, fmt.Errorf("the run's checkout: %w", err)
 	case store == environment.Gone:
-		return nil, errors.New("the run's checkout is gone")
+		return stoppedRun{}, errors.New("the run's checkout is gone")
 	}
+	return stoppedRun{under: d, project: project, name: run, work: work, store: store, base: f.Base, top: f.Head}, nil
+}
 
+// into makes gitDir a bare repository that has the run's commits, wherever the run is.
+func (r stoppedRun) into(ctx context.Context, gitDir string) error {
+	if err := r.borrow(ctx, r.project, gitDir); err != nil {
+		return err
+	}
+	if r.store == environment.Own {
+		// Not under refs/heads, where one could be the repository's HEAD, whose attributes git reads.
+		if err := r.work.Fetch(ctx, gitDir, "+refs/heads/*:refs/run/*"); err != nil {
+			return fmt.Errorf("fetching the run's commits: %w", err)
+		}
+	}
+	return nil
+}
+
+// RefusedDiff is what rec's run changed in the files the publisher refused, as lines for a terminal,
+// at most maxDiffLines of them: none for a run whose refusal names no file. What its commits hold is
+// hostile: git reads it as data, by the commits the refusal was about and with no attributes of the
+// run's, which could hide a file, and every control character is replaced (publish.Printable).
+func (all Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []string, err error) {
+	f := rec.Refusal
+	if f == nil || len(f.Paths) == 0 {
+		return nil, nil
+	}
+	d, err := all.toRead(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
 	// No owner's name starts with a dot, so this is no publisher's repository.
 	parent := filepath.Join(d.PublisherDir, ".diff")
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, err
 	}
-	if err := sweepDiffs(parent); err != nil {
+	if err := sweep(parent, diffKept); err != nil {
 		return nil, err
 	}
-	repo, err := os.MkdirTemp(parent, run+"-")
+	repo, err := os.MkdirTemp(parent, d.name+"-")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(repo)) }()
-	if err := d.borrow(ctx, project, repo); err != nil {
+	if err := d.into(ctx, repo); err != nil {
 		return nil, err
-	}
-	if store == environment.Own {
-		// Not under refs/heads, where one could be the repository's HEAD, whose attributes git reads.
-		if err := work.Fetch(ctx, repo, "+refs/heads/*:refs/run/*"); err != nil {
-			return nil, fmt.Errorf("fetching the run's commits: %w", err)
-		}
 	}
 	args := []string{"--git-dir", repo, "--literal-pathspecs", "-c", "core.bigFileThreshold=" + maxDiffFile, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
 		"--no-renames", "--submodule=short", f.Base, f.Head, "--"}
@@ -103,7 +132,7 @@ func (all Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []st
 		}
 	}
 	if n := f.Count - len(f.Paths); n > 0 {
-		lines = append(lines, fmt.Sprintf("(%d more refused files are not shown)", n))
+		lines = append(lines, fmt.Sprintf("(%d more files it was stopped for are not shown)", n))
 	}
 	return lines, nil
 }
@@ -111,15 +140,15 @@ func (all Deps) RefusedDiff(ctx context.Context, rec *record.Record) (lines []st
 // diffKept is how long a repository of RefusedDiff's may be in use: far longer than any read takes.
 const diffKept = time.Hour
 
-// sweepDiffs removes from parent the repositories that killed reads left there.
-func sweepDiffs(parent string) error {
+// sweep removes from parent what killed reads left there, untouched for the time kept.
+func sweep(parent string, kept time.Duration) error {
 	left, err := os.ReadDir(parent)
 	if err != nil {
 		return err
 	}
 	for _, e := range left {
 		i, err := e.Info()
-		if err != nil || time.Since(i.ModTime()) < diffKept { // an error: another read removed it
+		if err != nil || time.Since(i.ModTime()) < kept { // an error: another read removed it
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {

@@ -139,8 +139,6 @@ func TestEveryVerbRunsItsCommand(t *testing.T) {
 			switch verb {
 			case viewmodel.VerbSendBack:
 				want[7] += "--send-back"
-			case viewmodel.VerbPublishAnyway:
-				want[7] += "--publish-anyway"
 			case viewmodel.VerbAnswer:
 				want = []string{"note", "--config", "/cfg/other.toml", "--vault", "/repo", "transition", `{"date":"2026-12-20","item":"` + x.ID + `","summary":"answer: a \"table\"","to":"WAITING"}`}
 			}
@@ -154,10 +152,7 @@ func TestEveryVerbRunsItsCommand(t *testing.T) {
 					c.none(t)
 					cmd = typed(m, string(rune('1'+i)))
 				}
-				switch verb {
-				case viewmodel.VerbPublishAnyway:
-					cmd = typed(m, "y")
-				case viewmodel.VerbAnswer:
+				if verb == viewmodel.VerbAnswer {
 					text(m, `a "table"`)
 					cmd = typed(m, "enter")
 				}
@@ -175,7 +170,7 @@ func TestEveryVerbRunsItsCommand(t *testing.T) {
 	}
 	c.none(t)
 	for _, v := range []viewmodel.Verb{viewmodel.VerbSend, viewmodel.VerbDiscuss, viewmodel.VerbReview, viewmodel.VerbJump,
-		viewmodel.VerbRitual, viewmodel.VerbSendBack, viewmodel.VerbPublishAnyway, viewmodel.VerbAnswer} {
+		viewmodel.VerbRitual, viewmodel.VerbSendBack, viewmodel.VerbAnswer} {
 		if !seen[v] {
 			t.Errorf("no case of %s", v)
 		}
@@ -187,38 +182,27 @@ func TestMenuMovesAndCloses(t *testing.T) {
 	m, c, _ := acting(t)
 	on(t, m, "web-1")
 	typed(m, "a")
-	shows(t, m, "web-1", "Refused by the reviewer", "> 1 send back", "  2 publish anyway")
+	shows(t, m, "web-1", "Refused by the reviewer", "> 1 review", "  2 send back")
 	typed(m, "down", "down")
-	shows(t, m, "  1 send back", "> 2 publish anyway")
+	shows(t, m, "  1 review", "> 2 send back")
 	typed(m, "3", "x", "esc")
-	lacks(t, m, "2 publish anyway")
-	cmd := typed(m, "a", "down", "up", "enter")
+	lacks(t, m, "2 send back")
+	cmd := typed(m, "a", "down", "enter")
 	if got := c.ran(t, m, cmd, ended{}); got[3] != "web-1--send-back" {
 		t.Errorf("ran %q", got)
 	}
 }
 
-func TestPublishAnywayAsksFirst(t *testing.T) {
+// The review of a run that is not published yet opens with nothing asked first.
+func TestReviewOfARunAsksNothing(t *testing.T) {
 	t.Parallel()
 	m, c, _ := acting(t)
 	on(t, m, "web-1")
-	for _, no := range []string{"n", "esc"} {
-		typed(m, "a", "2")
-		shows(t, m, "publish anyway web-1?", "Refused by the reviewer", "A tab opens", "past the deny, size, review gates")
-		if cmd := typed(m, "enter", "space", "x", no); cmd != nil || m.dialog != nil {
-			t.Errorf("%s: not declined", no)
-		}
+	cmd := typed(m, "a", "enter")
+	if m.dialog != nil {
+		t.Errorf("it asks:\n%s", m.screenText())
 	}
-	// A question that is not shown in full cannot be said yes to.
-	typed(m, "a", "2")
-	m.Update(tea.WindowSizeMsg{Width: 20, Height: 4})
-	if cmd := typed(m, "y"); cmd != nil {
-		t.Error("confirmed what the terminal has no room for")
-	}
-	shows(t, m, "too small")
-	c.none(t)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	if got := c.ran(t, m, typed(m, "y"), ended{}); got[3] != "web-1--publish-anyway" {
+	if got := c.ran(t, m, cmd, ended{}); got[3] != "web-1" {
 		t.Errorf("ran %q", got)
 	}
 }
@@ -369,8 +353,8 @@ func TestDialogKeepsItsRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		reread(m)
-		shows(t, m, "Refused by the reviewer", "> 1 send back")
-		if got := c.ran(t, m, typed(m, "enter"), ended{}); got[3] != "web-1--send-back" {
+		shows(t, m, "Refused by the reviewer", "> 1 review")
+		if got := c.ran(t, m, typed(m, "enter"), ended{}); got[3] != "web-1" {
 			t.Errorf("ran %q", got)
 		}
 	})
@@ -378,17 +362,17 @@ func TestDialogKeepsItsRecord(t *testing.T) {
 		t.Parallel()
 		m, c, vault := acting(t)
 		on(t, m, "web-1")
-		typed(m, "a", "2")
+		typed(m, "a")
 		if err := os.Remove(item(vault, "web-1")); err != nil {
 			t.Fatal(err)
 		}
 		reread(m)
-		shows(t, m, "publish anyway web-1?")
-		if cmd := typed(m, "y"); cmd != nil {
+		shows(t, m, "> 1 review")
+		if cmd := typed(m, "enter"); cmd != nil {
 			t.Error("runs on a record that is gone")
 		}
 		c.none(t)
-		shows(t, m, "web-1 offers no publish anyway now")
+		shows(t, m, "web-1 offers no review now")
 	})
 	t.Run("its question changes", func(t *testing.T) {
 		t.Parallel()
@@ -416,11 +400,11 @@ func TestDialogKeepsItsRecord(t *testing.T) {
 		replace(t, item(vault, "web-1"), "the lock is never released", "it does not build")
 		reread(m)
 		if cmd := typed(m, "1"); cmd != nil {
-			t.Error("sends back a refusal the developer has not read")
+			t.Error("acts on a refusal the developer has not read")
 		}
 		c.none(t)
-		shows(t, m, "it does not build", "changed", "> 1 send back")
-		if got := c.ran(t, m, typed(m, "1"), ended{}); got[3] != "web-1--send-back" {
+		shows(t, m, "it does not build", "changed", "> 1 review")
+		if got := c.ran(t, m, typed(m, "2"), ended{}); got[3] != "web-1--send-back" {
 			t.Errorf("ran %q", got)
 		}
 	})

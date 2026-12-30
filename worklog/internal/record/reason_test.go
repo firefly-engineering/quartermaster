@@ -25,6 +25,7 @@ func TestEveryReason(t *testing.T) {
 		{"stalled: report skipped: no; worker idle in pane w1/p1", PhaseRefusedReport, true, true, true, "report skipped: no; worker idle in pane w1/p1"},
 		{"worker exited: pane w1/p1 is gone", PhaseExited, true, true, true, "pane w1/p1 is gone"},
 		{"publish refused: deny: x", PhaseRefused, false, true, false, "deny: x"},
+		{"review before publishing: deny: x", PhaseRefused, false, true, false, "deny: x"},
 		{"escalated from x; stuck: no", "", false, false, false, "escalated from x; stuck: no"},
 		{"on a call", "", false, false, false, "on a call"},
 	}

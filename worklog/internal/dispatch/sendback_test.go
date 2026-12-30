@@ -94,7 +94,7 @@ func TestSendBack(t *testing.T) {
 // A run refused at a gate with no recommendations is told why, and gets no stale ones.
 func TestSentBackWithNoRecommendations(t *testing.T) {
 	t.Parallel()
-	b, err := sentBack(&record.Record{AgentRun: record.AgentRun{Phase: record.PhaseRefused}, Summary: record.RefusedPrefix + " deny: .github/x"})
+	b, err := sentBack(&record.Record{AgentRun: record.AgentRun{Phase: record.PhaseRefused}, Summary: record.RefusedPrefix + " deny: .github/x"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,41 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	}
 }
 
+// A run the developer reviewed is told their comments, and not to undo what stopped it for that alone.
+func TestSentBackWithComments(t *testing.T) {
+	t.Parallel()
+	b, err := sentBack(&record.Record{AgentRun: record.AgentRun{Phase: record.PhaseRefused, Gate: publish.GateDeny}, Summary: record.ToReviewPrefix + " deny: .github/x"},
+		"I left 1 comments.\n\n1. a.go:3: Handle nil.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.instruction, "1. a.go:3: Handle nil.") || !strings.Contains(b.instruction, "undo nothing for that alone") ||
+		strings.Contains(b.instruction, "not refused again") || strings.Contains(b.instruction, ".github/x") || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" {
+		t.Errorf("%+v", b)
+	}
+}
+
+// The developer's comments win over the reviewer's open recommendations, which they had read.
+func TestSentBackCommentsTakePrecedence(t *testing.T) {
+	t.Parallel()
+	rec := &record.Record{Summary: record.ToReviewPrefix + " review: x", AgentRun: record.AgentRun{Phase: record.PhaseRefused, Gate: publish.GateReview, ReviewRound: 1,
+		Recommendations: []publish.ReviewItem{{Round: 1, Recommendation: publish.Recommendation{Class: publish.Blocking, File: "a.go", Line: 3, Text: "split it"}}}}}
+	for told, want := range map[string]bool{"1. a.go:3: Keep it whole.": true, "": false} {
+		b, err := sentBack(rec, told)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.files[publish.AskedFile] == nil || strings.Contains(b.instruction, "take precedence") != want {
+			t.Errorf("told %q: %s", told, b.instruction)
+		}
+	}
+}
+
 // A run refused for several files is told of all its record keeps, by their own names.
 func TestSentBackNamesEveryFile(t *testing.T) {
 	t.Parallel()
 	b, err := sentBack(&record.Record{Summary: record.RefusedPrefix + " deny: ci/a matches the deny glob ci/**", AgentRun: record.AgentRun{Phase: record.PhaseRefused, Gate: publish.GateDeny,
-		Refusal: &runlog.Refusal{Count: 4, Also: runlog.Also{Oversize: true}, Paths: []runlog.ChangedPath{{Path: "ci/a"}, {Path: "ci/b\nc", Shown: "other"}}}}})
+		Refusal: &runlog.Refusal{Count: 4, Also: runlog.Also{Oversize: true}, Paths: []runlog.ChangedPath{{Path: "ci/a"}, {Path: "ci/b\nc", Shown: "other"}}}}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +170,7 @@ func TestSentBackUnjudged(t *testing.T) {
 			summaries = append(summaries, "reworded by hand")
 		}
 		for _, rec.Summary = range summaries {
-			b, err := sentBack(rec)
+			b, err := sentBack(rec, "")
 			if err != nil {
 				t.Fatal(err)
 			}

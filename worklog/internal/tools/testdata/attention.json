@@ -118,12 +118,12 @@
       "title": "refused",
       "state": "WAITING",
       "stage": "publish",
-      "why": "publish refused",
+      "why": "review before publishing",
       "text": "deny: x",
       "pane": "w1/p8",
       "choices": [
-        "send back",
-        "publish anyway"
+        "review",
+        "send back"
       ]
     },
     {

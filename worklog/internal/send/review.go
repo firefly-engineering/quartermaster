@@ -10,7 +10,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// openReview opens the review of IN_REVIEW record r (spec §9.1): a rex tab running `worklog
+// openReview opens the review of record r, IN_REVIEW or a run to review before it is published (spec
+// §9.1): a rex tab running `worklog
 // review <id>`, in the worker's workspace when its pane is alive, else in the project's, and
 // returns at once. It is the program of the tab that reads tuicr's comments and acts on them,
 // so nothing here waits on the developer, and the record is not changed.
@@ -46,8 +47,12 @@ func (s Sender) openReview(ctx context.Context, date string, r *record.Record) (
 		}
 		cwd = s.Config.Projects.Project(repo).Path
 	}
-	argv := append([]string{s.Exe}, s.Config.Flags.Command("review", "--date", date, r.ID)...)
-	pane, err := c.TabRunIn(ctx, ws.ID, cwd, "review "+r.ID, argv)
+	args, open := []string{"--date", date, r.ID}, c.TabRunIn
+	if r.ToReview() { // whose tab goes with its program, which holds what must be read
+		args, open = append([]string{"--hold"}, args...), c.TabRunOnce
+	}
+	argv := append([]string{s.Exe}, s.Config.Flags.Command("review", args...)...)
+	pane, err := open(ctx, ws.ID, cwd, "review "+r.ID, argv)
 	if err != nil {
 		return Sent{}, fmt.Errorf("review %s: %w", r.ID, err)
 	}

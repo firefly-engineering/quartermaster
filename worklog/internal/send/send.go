@@ -209,6 +209,9 @@ type action struct {
 // decided at click time (ADR 0022). A state with a flow of its own takes a case before the
 // default, which is the prompt the record carries, or, with none, a discussion.
 func (s Sender) action(r *record.Record) (action, error) {
+	if r.ToReview() {
+		return action{review: true}, nil
+	}
 	switch r.State {
 	case note.InReview:
 		// One with no pr has nothing to review, and takes the default.

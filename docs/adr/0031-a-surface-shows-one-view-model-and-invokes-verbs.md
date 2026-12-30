@@ -12,7 +12,7 @@ remote controller, would have written them a third time. So (decided with the de
   waits on the developer, next, in progress, in review, the queue, what landed, the pulse), each
   row with its fields and the actions it offers. Nothing else decides where a record shows.
 - **A surface shows that view and invokes verbs.** An action is a worklog verb and a record (send,
-  review, send back, publish anyway, jump, answer). A surface writes no record and holds no rule.
+  review, send back, jump, answer). A surface writes no record and holds no rule.
 - **Obsidian is one surface.** Its formulas cannot be generated from Go, so they stay, as a derived
   copy: a table of records covering every state and phase gives the section each belongs to, and
   both the view model and the formulas are checked against it.

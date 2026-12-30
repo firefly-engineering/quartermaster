@@ -121,7 +121,7 @@ func TestFieldsAreThoseOfObsidiansViews(t *testing.T) {
 	}
 	const inTitle = ""
 	fields := map[string]string{ // what a column's field is here
-		"formula.icon": inTitle, "formula.action": inTitle, "formula.waiting_action": inTitle, "formula.publish_anyway": inTitle,
+		"formula.icon": inTitle, "formula.action": inTitle, "formula.waiting_action": inTitle, "formula.send_back": inTitle,
 		"formula.day_item": inTitle, record.KeyTitle: inTitle,
 		record.KeyState: row.State.String(), record.KeyRepo: row.Repo, record.KeyBatch: "batch pair", record.KeyStage: "stage review",
 		record.KeySummary: row.Summary, record.KeyLinks: row.Links[0], "formula.pr": "PR " + row.PR, "formula.day_pr": "PR " + row.PR,
@@ -282,8 +282,8 @@ func TestDetailShowsOpenBlockingRecommendations(t *testing.T) {
 		t.Errorf("no open blocking recommendation:\n%s", s)
 	}
 	for _, want := range []string{
-		"Refused by the reviewer\n", "offers: [send back] [publish anyway]\n", "gate: review\n",
-		"\npublish refused: review: main.go:12: the lock is never released\n",
+		"Refused by the reviewer\n", "offers: [review] [send back]\n", "gate: review\n",
+		"\nreview before publishing: review: main.go:12: the lock is never released\n",
 		"- blocking, round 1: main.go:3: name the constant [done]\n", "- advice, round 2: util.go:7",
 		"Free notes on the run.\n", "    - an indented point\n",
 	} {
@@ -590,7 +590,7 @@ func TestColorPageGolden(t *testing.T) {
 	plainOpt := o
 	plainOpt.Color = false
 	plainModel := started(t, plainOpt)
-	press(plainModel, "down") // choose web-1 ("Refused by the reviewer"): [send back] [publish anyway]
+	press(plainModel, "down") // choose web-1 ("Refused by the reviewer"): [review] [send back]
 	plainScreen := plainModel.screenText()
 
 	colorOpt := o
@@ -623,16 +623,16 @@ func TestColorPageGolden(t *testing.T) {
 		t.Fatalf("missing chosen (%q) or unchosen (%q) refused row", chosenLine, unchosenLine)
 	}
 
-	normalAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
-	warnAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
-	chosenNormalAct := ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send back]")
-	chosenWarnAct := ansi.Style{}.Bold().ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
+	firstAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[review]")
+	secondAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
+	chosenFirstAct := ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[review]")
+	chosenSecondAct := ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send back]")
 
-	if !strings.Contains(unchosenLine, normalAct) || !strings.Contains(unchosenLine, warnAct) {
-		t.Errorf("unchosen row actions not styled as expected:\ngot: %q\nwant %q and %q", unchosenLine, normalAct, warnAct)
+	if !strings.Contains(unchosenLine, firstAct) || !strings.Contains(unchosenLine, secondAct) {
+		t.Errorf("unchosen row actions not styled as expected:\ngot: %q\nwant %q and %q", unchosenLine, firstAct, secondAct)
 	}
-	if !strings.Contains(chosenLine, chosenNormalAct) || !strings.Contains(chosenLine, chosenWarnAct) {
-		t.Errorf("chosen row actions not styled as expected:\ngot: %q\nwant %q and %q", chosenLine, chosenNormalAct, chosenWarnAct)
+	if !strings.Contains(chosenLine, chosenFirstAct) || !strings.Contains(chosenLine, chosenSecondAct) {
+		t.Errorf("chosen row actions not styled as expected:\ngot: %q\nwant %q and %q", chosenLine, chosenFirstAct, chosenSecondAct)
 	}
 	chosenTitle := ansi.Style{}.Bold().Styled("> ⏳ Refused by the reviewer  ")
 	if !strings.HasPrefix(chosenLine, chosenTitle) {
@@ -694,23 +694,23 @@ func TestNarrowRowActions(t *testing.T) {
 					}
 				}
 			}
-			// Explicit checks on mid-label cuts of web-1 ("  ⏳ …  [send back] [publish anyway]").
+			// Explicit checks on mid-label cuts of web-1 ("  ⏳ …  [review] [send back]").
 			if w == 14 {
-				wantAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send")
+				wantAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[revi")
 				if chooseRefused {
-					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send")
+					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[revi")
 				}
 				if !strings.Contains(colorScreen, wantAct) {
 					t.Errorf("w=14 chosen=%v: cut normal action not styled up to ellipsis:\ngot: %q\nwant: %q", chooseRefused, colorScreen, wantAct)
 				}
 			}
 			if w == 25 {
-				wantAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[pub")
+				wantAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send b")
 				if chooseRefused {
-					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Yellow).Styled("[pub")
+					wantAct = ansi.Style{}.Bold().ForegroundColor(ansi.Magenta).Styled("[send b")
 				}
 				if !strings.Contains(colorScreen, wantAct) {
-					t.Errorf("w=25 chosen=%v: cut confirming action not styled up to ellipsis:\ngot: %q\nwant: %q", chooseRefused, colorScreen, wantAct)
+					t.Errorf("w=25 chosen=%v: cut second action not styled up to ellipsis:\ngot: %q\nwant: %q", chooseRefused, colorScreen, wantAct)
 				}
 			}
 		}
@@ -745,12 +745,12 @@ func TestDetailActionsStyled(t *testing.T) {
 	colorOpt.Width, colorOpt.Height, colorOpt.Color = 80, 100, true
 	pm := started(t, plainOpt)
 	cm := started(t, colorOpt)
-	press(pm, "down", "enter") // detail of web-1: offers: [send back] [publish anyway]
+	press(pm, "down", "enter") // detail of web-1: offers: [review] [send back]
 	press(cm, "down", "enter")
 
-	normalAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
-	warnAct := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish anyway]")
-	wantOffers := "offers: " + normalAct + " " + warnAct
+	firstAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[review]")
+	secondAct := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send back]")
+	wantOffers := "offers: " + firstAct + " " + secondAct
 	if s := cm.screenText(); !strings.Contains(s, wantOffers+"\n") {
 		t.Errorf("detail offers line not styled like a row:\nwant: %q\ngot:\n%s", wantOffers, s)
 	}
@@ -770,28 +770,21 @@ func TestDetailActionsStyled(t *testing.T) {
 				t.Fatalf("detail w=%d: line width %d > %d: %q", w, gotW, w, l)
 			}
 		}
-		wantNormal := "[sendback]"
+		want := "[review][sendback]"
 		if strings.Contains(ps, "send back") {
-			wantNormal = "[send back]"
+			want = "[review][send back]"
 		}
-		if got := styledText(cs, ansiStyle(action)); got != wantNormal {
-			t.Fatalf("detail w=%d: styled normal action = %q, want %q\nscreen:\n%q", w, got, wantNormal, cs)
-		}
-		wantWarn := "[publishanyway]"
-		if strings.Contains(ps, "publish anyway") {
-			wantWarn = "[publish anyway]"
-		}
-		if got := styledText(cs, ansiStyle(caution)); got != wantWarn {
-			t.Fatalf("detail w=%d: styled confirming action = %q, want %q\nscreen:\n%q", w, got, wantWarn, cs)
+		if got := styledText(cs, ansiStyle(action)); got != want {
+			t.Fatalf("detail w=%d: styled actions = %q, want %q\nscreen:\n%q", w, got, want, cs)
 		}
 	}
 
-	// At width 12, "[publish anyway]" splits across lines and both halves stay in the warning colour.
-	cm.Update(tea.WindowSizeMsg{Width: 12, Height: 100})
+	// At width 8, "[send back]" splits across lines and both halves stay in the actions' colour.
+	cm.Update(tea.WindowSizeMsg{Width: 8, Height: 100})
 	ns := cm.screenText()
-	wantHalf1 := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("[publish")
-	wantHalf2 := ansi.Style{}.ForegroundColor(ansi.Yellow).Styled("anyway]")
+	wantHalf1 := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("[send")
+	wantHalf2 := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("back]")
 	if !strings.Contains(ns, wantHalf1) || !strings.Contains(ns, wantHalf2) {
-		t.Errorf("wrapped confirming action lost warning style at width 12:\ngot:\n%q", ns)
+		t.Errorf("wrapped action lost its style at width 8:\ngot:\n%q", ns)
 	}
 }

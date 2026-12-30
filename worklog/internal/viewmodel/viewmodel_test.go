@@ -127,7 +127,7 @@ func TestCasesCoverEverything(t *testing.T) {
 			t.Errorf("no case is in %s", s.Name)
 		}
 	}
-	for _, v := range []vm.Verb{vm.VerbSend, vm.VerbDiscuss, vm.VerbReview, vm.VerbJump, vm.VerbRitual, vm.VerbSendBack, vm.VerbPublishAnyway, vm.VerbAnswer} {
+	for _, v := range []vm.Verb{vm.VerbSend, vm.VerbDiscuss, vm.VerbReview, vm.VerbJump, vm.VerbRitual, vm.VerbSendBack, vm.VerbAnswer} {
 		if !offered[v] {
 			t.Errorf("no case offers %s", v)
 		}
@@ -214,8 +214,8 @@ func TestRowSaysWhatItWaitsFor(t *testing.T) {
 		"question": {"state: WAITING\nphase: question\nsummary: 'question: which?'\n",
 			vm.WhyQuestion, "which?", "question: which?", "question: which?"},
 		"report": {"state: WAITING\nphase: refused-report\nsummary: 'stalled: no'\n", vm.WhyStalled, "no", "stalled: no", "stalled: no"},
-		"refused": {"state: WAITING\nphase: refused\ngate: size\nws: /w\nsummary: 'publish refused: size: big'\n",
-			vm.WhyRefused, "size: big", "Send it back, or publish it anyway. publish refused: size: big", "publish refused: size: big"},
+		"refused": {"state: WAITING\nphase: refused\ngate: size\nws: /w\nsummary: 'review before publishing: size: big'\n",
+			vm.WhyToReview, "size: big", "Review it before it is published, or send it back. review before publishing: size: big", "review before publishing: size: big"},
 		"refused-hard": {"state: WAITING\nphase: refused\ngate: branch\nws: /w\nsummary: 'publish refused: x'\n",
 			vm.WhyRefused, "x", "Send it back. publish refused: x", "publish refused: x"},
 		"blocked": {"state: IN_PROGRESS\npane: s/p\nblocked: true\nsummary: at work\n", vm.WhyBlocked, "at work", vm.AskBlocked, vm.AskBlocked},

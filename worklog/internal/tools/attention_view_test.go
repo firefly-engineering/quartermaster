@@ -83,7 +83,7 @@ func TestAttentionAsksTheQuestion(t *testing.T) {
 	if err != nil || len(out.Async) != 1 {
 		t.Fatalf("%+v, %v", out, err)
 	}
-	if got := out.Async[0].Text; !strings.HasPrefix(got, "This run changed 1 file agents may not change without you: ci.yml (+6 -0). Publish it") {
+	if got := out.Async[0].Text; !strings.HasPrefix(got, "This run changed 1 file agents may not change without you: ci.yml (+6 -0). Review opens the whole change") {
 		t.Errorf("asks %q", got)
 	}
 }
