@@ -627,6 +627,35 @@ stages = { rework = {}, review = {} }
 	}
 }
 
+// A record whose run is on another machine's bare host is not dispatched there again once its project has an
+// identity: the refusal says how it goes on, and it does, in the same checkout, once a playpen may take it.
+func TestAwayBareRunOfAnIdentity(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, _ = f.boxedAway(t, "/work/runs")
+	f.isolated([]string{"shirka"}, config.KindHost)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	was := f.rec(t, "r-11")
+	f.identified(t)
+	f.rex.ClearCalls()
+	before := f.records(t)
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), `its checkout is on machine "shirka", and it goes on there once that machine offers "playpen"`) ||
+		strings.Contains(err.Error(), "dispatch it in") || f.records(t) != before || f.rex.Writes() != "" {
+		t.Errorf("err %v, want the way out:\n%s", err, f.rex.Writes())
+	}
+	f.isolated([]string{"shirka"}, config.KindPlaypen, config.KindHost)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); was.Environment != environment.None || r.Environment != environment.BySandbox || r.WS != was.WS || r.Machine != "shirka" {
+		t.Errorf("from %q to %q, in %s on %q", was.Environment, r.Environment, r.WS, r.Machine)
+	}
+}
+
 // A later stage goes where the run's checkout is: a response and a send-back into it, a rework into a
 // second one made on the same machine. A reviewer alone works here, on the copy it is given, once the
 // worker's tab is closed there.

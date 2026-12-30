@@ -105,6 +105,48 @@ func (c Config) Isolations(repo string) []string {
 	return nil
 }
 
+// NewRuns is what a new run of a project may get: the one place that knows that a project with a GitHub
+// identity never gets a run outside a boundary, whose agent would work as its machine's default login.
+type NewRuns struct {
+	Repo string // the project, or the owner table
+	// Isolations is those of Config.Isolations the run may get, in order. Nil leaves it to the run's
+	// harness; empty but not nil is none, when the project accepts the bare host alone and may not have it.
+	Isolations []string
+	// Bounded is true when the run must work inside a boundary, whatever the project accepts.
+	Bounded bool
+
+	cfg Config
+}
+
+// NewRuns is what a new run of the project or owner table repo may get.
+func (c Config) NewRuns(repo string) NewRuns {
+	n := NewRuns{Repo: repo, Isolations: c.Isolations(repo), Bounded: c.Projects.Project(repo).IdentityName() != "", cfg: c}
+	if n.Bounded {
+		n.Isolations = slices.DeleteFunc(slices.Clone(n.Isolations), func(kind string) bool { return kind == KindHost })
+	}
+	return n
+}
+
+// Accepted is n with all that the project accepts, as if it had no identity.
+func (n NewRuns) Accepted() NewRuns {
+	n.Isolations, n.Bounded = n.cfg.Isolations(n.Repo), false
+	return n
+}
+
+// On reports whether the run may start on harness, isolated as kind, "" for as the harness says.
+func (n NewRuns) On(kind, harness string) bool {
+	switch kind {
+	case "":
+		return !n.Bounded || n.cfg.CanBox(n.Repo, harness)
+	case KindHost:
+		return !n.Bounded
+	}
+	return n.cfg.BoxableIn(kind, harness)
+}
+
+// None reports whether the project accepts isolations and its new runs may get none of them.
+func (n NewRuns) None() bool { return n.Isolations != nil && len(n.Isolations) == 0 }
+
 // Placed reports whether a new run of repo is given its machine and isolation by package placement:
 // with neither machines nor an `isolation`, its environment or its harness alone says where it works.
 func (c Config) Placed(repo string) bool {
@@ -140,18 +182,18 @@ func (c Config) Candidate(name string) placement.Machine {
 	return out
 }
 
-// bareHere reports whether a new run of repo may be given this machine's bare host: the project accepts it
+// bareHere reports whether a new run of repo may be given this machine's bare host: NewRuns has it
 // and this machine is in its pool and offers it. Its needs are not looked at, so it holds for a project
 // whose runs a playpen here takes first.
 func (c Config) bareHere(repo string) bool {
-	return slices.Contains(c.Isolations(repo), KindHost) && slices.ContainsFunc(c.Pool(repo), func(name string) bool {
+	return slices.Contains(c.NewRuns(repo).Isolations, KindHost) && slices.ContainsFunc(c.Pool(repo), func(name string) bool {
 		return !c.Elsewhere(name) && slices.Contains(c.Candidate(name).Capabilities, KindHost)
 	})
 }
 
 // bareElsewhere reports whether a new run of repo may be given a bare host, and only another machine's.
 func (c Config) bareElsewhere(repo string) bool {
-	return slices.Contains(c.Isolations(repo), KindHost) && !c.bareHere(repo)
+	return slices.Contains(c.NewRuns(repo).Isolations, KindHost) && !c.bareHere(repo)
 }
 
 // ClaimOf is what a run of repo isolated as kind is claimed in: the environment its project names

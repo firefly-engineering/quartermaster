@@ -3020,22 +3020,93 @@ func TestFreshRefusesAnIdentityWithNoLogin(t *testing.T) {
 	}
 }
 
-// An unsandboxed agent would work as the default login, so a project with an identity is refused one, before anything is made.
-func TestFreshRefusesAnIdentityUnsandboxed(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
+// identified has o/r's work done under identity work, in the configuration and in the programs it runs with.
+func (f *fixture) identified(t *testing.T) {
+	t.Helper()
 	host, who := f.d.Host, identitytest.LoggedIn(t, "work")
 	f.d.Host.ForProject = func(string) hosttools.Tools {
 		h := host
 		h.Identity = who
 		return h
 	}
+	f.d.Config.Identity = map[string]identity.Identity{"work": who}
+	p := f.d.Config.Projects.Repos["o/r"]
+	p.Identity = new("work")
+	f.d.Config.Projects.Repos["o/r"] = p
+}
+
+// refusesUnsandboxed checks that a fresh dispatch of o/r#11 is refused as its agent would be unsandboxed, and
+// leaves no tab, checkout or claim.
+func (f *fixture) refusesUnsandboxed(t *testing.T) {
+	t.Helper()
+	before := f.records(t)
 	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "is identity work's, and an unsandboxed agent") {
-		t.Errorf("error = %v, want the identity named", err)
+	if err == nil || !strings.Contains(err.Error(), "the work of o/r is identity work's, and an unsandboxed agent") ||
+		!strings.Contains(err.Error(), "have its runs sandboxed") || errors.Is(err, ErrBusy) {
+		t.Errorf("error = %v, want the project, the identity and the way out", err)
 	}
-	if got := f.records(t); got != f.initial || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
-		t.Errorf("records changed, or a checkout was made: %s", got)
+	if f.started() || f.records(t) != before || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
+		t.Errorf("a tab, a claim or a checkout was made: %s", f.rex.Writes())
+	}
+}
+
+// An unsandboxed agent would work as the default login, so a project with an identity is refused one, before
+// anything is made: whatever says it is unsandboxed, and on another machine too.
+func TestFreshRefusesAnIdentityUnsandboxed(t *testing.T) {
+	t.Parallel()
+	for name, unsandboxed := range map[string]func(*testing.T, *fixture){
+		"by its harness":     func(*testing.T, *fixture) {},
+		"by its environment": func(_ *testing.T, f *fixture) { f.names(config.Environment{Kind: config.KindHost}) },
+		"by its isolation":   func(t *testing.T, f *fixture) { f.pooled(t) },
+		"by its harness, on a machine with a name": func(t *testing.T, f *fixture) {
+			f.pooled(t)
+			f.isolated([]string{"ash"})
+		},
+		"by the one harness its machine declares": func(t *testing.T, f *fixture) {
+			f.pooled(t)
+			f.isolated([]string{"ash"})
+			boxed := f.d.Config.Harness["glm"]
+			boxed.Sandbox = config.SandboxPlaypen
+			f.d.Config.Harness["boxed"] = boxed
+			f.d.Config.Models[0].Channels = append(f.d.Config.Models[0].Channels, config.Channel{Harness: "boxed"})
+			f.machine("ash", func(m *config.Machine) { m.Capabilities = append(m.Capabilities, "glm") })
+		},
+		"elsewhere": func(t *testing.T, f *fixture) {
+			f.pooled(t)
+			f.isolated([]string{"shirka"}, config.KindHost)
+		},
+		"as no machine offers a sandbox": func(t *testing.T, f *fixture) {
+			f.pooled(t)
+			f.isolated([]string{"shirka"}, config.KindPlaypen, config.KindHost)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			unsandboxed(t, f)
+			f.identified(t)
+			f.refusesUnsandboxed(t)
+		})
+	}
+}
+
+// A sandboxed channel of the tier is taken over an unsandboxed one before it.
+func TestFreshIdentityTakesTheSandboxedChannel(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	boxed := f.d.Config.Harness["glm"]
+	bare := boxed
+	bare.Sandbox = ""
+	f.d.Config.Harness = map[string]config.Harness{"bare": bare, "boxed": boxed}
+	f.d.Config.Models = []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "bare"}, {Harness: "boxed"}}}}
+	f.d.Config.TierMinimum = map[string]string{config.DefaultTier: "m"}
+	f.identified(t)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); r.Harness != "boxed" || r.Environment != environment.BySandbox {
+		t.Errorf("on harness %q in %q", r.Harness, r.Environment)
 	}
 }
 

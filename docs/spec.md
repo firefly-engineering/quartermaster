@@ -518,7 +518,7 @@ A `fresh` dispatch chooses the machine and the isolation, before the channel and
    `["playpen"]` alone never does. On one machine, only the project's own `needs` move a run from a boundary
    to the host: where a boundary gives those, a label it does not satisfy, or a harness it cannot run, makes
    the machine unfit instead. A label may still choose another machine, and one that offers only `host` then
-   runs it bare. When none can, the dispatch fails, and says of each what it lacks.
+   runs it bare. A project with a GitHub identity is never given `host` ("Identities", below). When none can, the dispatch fails, and says of each what it lacks.
 3. **Which of them is free:** a machine at its cap is passed over, and so is one whose rex server does not
    answer within ten seconds, or whose preflight fails: its `workspace_root` is not there, or it lacks something
    it declares that the run needs, a need, its isolation or every harness the run may start on. A lack the run does not
@@ -542,14 +542,16 @@ playpen it starts on a `claude` or an `antigravity` harness, as playpen's proxy 
 `claude` one alone, whose agent is handed minted tokens in its environment. The harness must be installed on that machine, on the
 `PATH` of its rex tabs, and for a playpen `nix` and `playpen` too. A playpen there never shares the project's store. Such a run goes through its project's stages as a sandboxed one does, which a bare run on
 this machine does not. So a project with a `rework` or a `review` stage may accept `host` only when this machine is not in
-its pool or does not declare `host`, whatever the project needs: any other config does not load. A record whose checkout was left on this
+its pool or does not declare `host`, whatever the project needs: any other config does not load. One with a GitHub
+identity may accept it anywhere, as its new runs never get it ("Identities", below). A record whose checkout was left on this
 machine's host goes back to it all the same, and that run goes through none. [§9.2] says how the run is made, collected and removed.
 
 `worklog config check` names each project whose needs no machine of its pool could give, each with a tier no
 machine of its pool has a harness for, and each whose runs another machine would isolate by neither `playpen` nor `host`: a
 dispatch there is refused rather than given the next isolation. It names each machine with a `rex` and no
 `workspace_root` too. It warns of each machine on which a
-project's own `needs` cost its runs a boundary that its `isolation` prefers to `host` and the machine offers.
+project's own `needs` cost its runs a boundary that its `isolation` prefers to `host` and the machine offers, and of each
+project whose identity has its fresh dispatches refused, with the tiers ("Identities", below).
 
 `[dispatch.unattended_label_prefixes]`, optional, maps each unattended agent role — the stage names
 of the shared vocabulary that run an agent, plus triage (`implement`, `rework`, `review`, `respond`,
@@ -602,7 +604,7 @@ rework's `tier` is its second implementer's, the record's own by default; one th
 channel that is sandboxed for the project, by its environment or by a harness that sets `sandbox`, or, for a project
 whose `isolation` accepts another machine's `host`, one that can work there. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
 may run it needs a channel that is sandboxed for the project too, or, for a project that accepts another machine's `host`,
-one playpen can run. Its `rounds`, 2 by default and at
+one playpen can run. A project with a GitHub identity never gets a `host`, so for one these are the channels of a boundary it accepts. Its `rounds`, 2 by default and at
 least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last, which
 only blocks when an earlier one was answered (the final review, §9.2). Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
@@ -749,8 +751,20 @@ default login's token in the system's keyring. It does so too when the directory
 so each use first has `gh auth token --user` find that one; its output is dropped. `config check` runs no program and does
 not see that case. Nothing prints or logs a token.
 
-A `fresh` dispatch of such a project whose agent would be unsandboxed on this machine is refused, before anything is made:
-that agent commits, pushes and opens its PR itself, in the developer's own shell, whose login is the default one.
+A `fresh` dispatch never starts such a project's agent unsandboxed, on this machine or another's bare host: that agent
+works in the shell of its machine's user, whose login is the default one, and on this machine it pushes and opens its PR
+itself. So `host` is dropped from the isolations the project accepts, and a harness that would not sandbox the run from its
+tier's channels: a machine, an isolation or a channel that does sandbox it is picked instead, though the project
+prefers the other, and is waited for when it is busy. With none, the dispatch is refused, before a checkout, a tab or a claim is made, with an
+error that names the project and the identity and says to have its runs sandboxed. When the run would have lacked
+something on the bare host too, the error says what it lacks and nothing of the identity. `worklog config check` does not
+refuse a project whose fresh dispatches, at some tier or all, are refused for this, as its sessions work: it warns of it.
+
+A run already claimed on another machine's bare host, as before its project had an identity, goes on there through its
+send-backs and stages. A new `fresh` dispatch of its record, such as an unblock, is refused as any other is: no run moves
+between machines, and no session here can use that checkout, so the error says how to go on. Once that machine offers
+`playpen` and the project's `isolation` accepts it, the dispatch goes on in the same checkout; or the record is dropped,
+and reopened once `refresh` has removed the checkout, to start over without that work.
 
 What stays on the default identity: the agent of a session, which works in the developer's own shell, in the project's own
 checkout; the remote of a private beadwork tracker; `refresh`'s read of GitHub's rate-limit budget, for its warning. bosun reads

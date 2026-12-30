@@ -1631,6 +1631,52 @@ needs = ["nix"]
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
 	}
 
+	// A project whose identity has its fresh dispatches refused is a warning, as its sessions work: at every
+	// tier, or at the one whose harness playpen cannot run.
+	const identified = `[identity.work]
+gh_config_dir = "/gh/work"
+name = "W"
+email = "w@example.com"
+signing_key = "key"
+[harness.claude]
+kind = "claude"
+sandbox = "playpen"
+[harness.pi]
+kind = "omp"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[tier_minimum]
+default = "small"
+architecture = "big"
+[[model]]
+name = "small"
+channels = [{ harness = "claude" }]
+[[model]]
+name = "big"
+`
+	for body, want := range map[string]string{
+		`channels = [{ harness = "claude" }]
+[machine.ash]
+capabilities = ["nix", "playpen", "host"]
+[projects."o/*"]
+identity = "work"
+isolation = ["playpen", "host"]
+needs = ["nix"]
+[projects."o/default"]
+identity = ""
+`: `projects."o/*": its fresh dispatches at tier architecture, default are refused`,
+		`channels = [{ harness = "pi" }]
+[projects."o/*"]
+identity = "work"
+`: `projects."o/*": its fresh dispatches at tier architecture are refused`,
+	} {
+		code, stderr = checkConfigArgs(t, identified+body, "--file-only")
+		if code != 0 || !strings.Contains(stderr, "worklog config check: warning: "+want+": its work is identity work's") || strings.Count(stderr, "fresh dispatches") != 1 {
+			t.Errorf("code %d, stderr:\n%s\nwant %s", code, stderr, want)
+		}
+	}
+
 	// What only a run on another machine wants: a directory there, a project that accepts its bare host, and
 	// a harness that can be handed its tokens.
 	code, stderr = checkConfig(t, `[harness.agy]
@@ -1668,6 +1714,12 @@ isolation = ["host"]
 // checkConfig is `worklog config check` of body, which prints nothing on stdout and looks for no program.
 func checkConfig(t *testing.T, body string) (code int, stderr string) {
 	t.Helper()
+	return checkConfigArgs(t, body)
+}
+
+// checkConfigArgs is checkConfig with more arguments.
+func checkConfigArgs(t *testing.T, body string, args ...string) (code int, stderr string) {
+	t.Helper()
 	h := testHost(t)
 	h.lookPath = func(name string) (string, error) {
 		t.Errorf("config check looked up %q on PATH", name)
@@ -1678,7 +1730,7 @@ func checkConfig(t *testing.T, body string) (code int, stderr string) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	code = run([]string{"config", "check", "--config", f}, &out, &errb, h)
+	code = run(append([]string{"config", "check", "--config", f}, args...), &out, &errb, h)
 	if out.Len() != 0 {
 		t.Errorf("stdout %q", out.String())
 	}
@@ -1836,7 +1888,7 @@ func TestConfigCheckIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"config", "check", "--file-only", "--config", f}, &out, &errb, testHost(t)); code != 0 || strings.Contains(errb.String(), "identity") {
+	if code := run([]string{"config", "check", "--file-only", "--config", f}, &out, &errb, testHost(t)); code != 0 || strings.Contains(errb.String(), "gh_config_dir") {
 		t.Errorf("--file-only: code %d, stderr %q", code, &errb)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -75,6 +76,53 @@ func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 		return run(ctx, args...)
 	}
 	return func() int { mu.Lock(); defer mu.Unlock(); return n }
+}
+
+// isolated gives o/r that pool, and has it accept those isolations.
+func (f *fixture) isolated(pool []string, isolation ...string) {
+	p := f.d.Config.Projects.Repos["o/r"]
+	p.Pool, p.Isolation = pool, isolation
+	f.d.Config.Projects.Repos["o/r"] = p
+}
+
+// A project with an identity goes to the machine of its pool that sandboxes it, not to a bare one before
+// it, and waits for that one when it is full.
+func TestFreshIdentityTakesTheSandboxedMachine(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	asked := f.pooled(t)
+	f.isolated([]string{"shirka", "ash"}, config.KindHost, config.KindPlaypen)
+	f.identified(t)
+	f.members(t)
+	f.running(t, "r-1")
+	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
+	before := f.records(t)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, ErrBusy) || f.records(t) != before {
+		t.Errorf("err %v, want a wait for ash", err)
+	}
+	f.machine("ash", func(m *config.Machine) { m.Max = 2 })
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); r.Machine != "ash" || r.Environment != environment.BySandbox || asked() != 0 {
+		t.Errorf("on machine %q in %q, shirka asked %d times", r.Machine, r.Environment, asked())
+	}
+}
+
+// The refusal of an unsandboxed run is said only when the bare host would have done.
+func TestFreshIdentityRefusalSaysWhatWouldHelp(t *testing.T) {
+	t.Parallel()
+	for label, said := range map[string]bool{"needs:linux": true, "needs:x86_64": false} {
+		f := newFixture(t)
+		f.pooled(t, label)
+		f.isolated([]string{"shirka", "ash"}, config.KindPlaypen, config.KindHost)
+		f.identified(t)
+		_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+		if err == nil || !strings.Contains(err.Error(), "no machine of its pool can take it") || strings.Contains(err.Error(), "unsandboxed agent") != said {
+			t.Errorf("%s: err %v, want the identity said: %v", label, err, said)
+		}
+	}
 }
 
 // stocked gives m nix and the directory root.
@@ -400,6 +448,7 @@ func TestRunEnvironment(t *testing.T) {
 	f.pooled(t)
 	cfg := f.d.Config
 	cfg.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+	cfg.Identity = map[string]identity.Identity{"work": {Name: "work"}}
 	both := []string{config.KindPlaypen, config.KindHost}
 	for name, c := range map[string]struct {
 		p    config.Project
@@ -412,6 +461,7 @@ func TestRunEnvironment(t *testing.T) {
 		"a named playpen":     {config.Project{Isolation: both[:1], Environment: "box"}, "box"},
 		"one or the other":    {config.Project{Isolation: both, Pool: []string{"shirka", "ash"}}, ""},
 		"no machine takes it": {config.Project{Isolation: both, Needs: []string{"aarch64"}, Environment: "box"}, "box"},
+		"an identity's":       {config.Project{Isolation: both, Pool: []string{"shirka", "ash"}, Identity: new("work")}, environment.BySandbox},
 	} {
 		cfg.Projects.Repos = map[string]config.Project{"o/r": c.p}
 		if got := RunEnvironment(cfg, f.d.Environment, "o/r"); got != c.want {
@@ -531,6 +581,15 @@ func TestRunAccounts(t *testing.T) {
 		cfg.Projects.Repos = map[string]config.Project{"o/r": {Needs: c.needs, Isolation: c.isolation}}
 		if got := RunAccounts(cfg, f.d.Environment, "o/r"); !slices.Equal(got, c.want) {
 			t.Errorf("needs %q in %q: accounts %q, want %q", c.needs, c.isolation, got, c.want)
+		}
+	}
+	// With an identity, only those that can be sandboxed, when any can: with none its dispatch says so.
+	cfg.Identity = map[string]identity.Identity{"work": {Name: "work"}}
+	cfg.Projects.Repos = map[string]config.Project{"o/r": {Identity: new("work")}}
+	for sandbox, want := range map[string][]string{config.SandboxPlaypen: {"claude"}, "": {"claude", "omp"}} {
+		cfg.Harness = map[string]config.Harness{"claude": {Kind: "claude", Sandbox: sandbox}, "omp": {Kind: "omp"}}
+		if got := RunAccounts(cfg, f.d.Environment, "o/r"); !slices.Equal(got, want) {
+			t.Errorf("under an identity, with sandbox %q: accounts %q, want %q", sandbox, got, want)
 		}
 	}
 }

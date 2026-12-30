@@ -154,7 +154,9 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	// An environment that is known decides for every harness, so none need be known yet.
 	// A later stage on another machine's bare host is in no boundary all the same.
 	inside := place.Name != "" && place.Boxed("")
-	if inside || l.sandboxed && !at.away {
+	// A new run of a project with an identity, which place refused if it could only be unsandboxed.
+	mustBox := !l.sandboxed && d.Config.NewRuns(l.repo).Bounded
+	if inside || mustBox || l.sandboxed && !at.away {
 		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
 	}
 	if l.machine != "" {
@@ -190,10 +192,6 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		return none, fmt.Errorf("%s: not dispatched: machine %q: %w", l.id, at.name, ErrElsewhere)
 	case l.sandboxed && !boxed && !at.away:
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
-	case !boxed && !at.away && !d.Host.Identity.Default():
-		// Its agent would commit, push and open its PR itself, from a shell that has the default login.
-		return none, fmt.Errorf("%s: not dispatched: the work of %s is identity %s's, and an unsandboxed agent on %s would do it as your default GitHub login: "+
-			"have its runs sandboxed, or dispatch it in %s mode", l.id, l.repo, d.Host.Identity.Name, on, Session)
 	}
 	if place.Name == "" {
 		if err := fit(on.HarnessName); err != nil {
