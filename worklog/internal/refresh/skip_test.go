@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -13,6 +14,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
+
+// only is a Reconciler's Skip that has repos.
+func only(repos ...string) func(string) bool {
+	return func(repo string) bool { return slices.Contains(repos, repo) }
+}
 
 // The records of a skipped project stay as they are, whatever their kind and state, and nothing is asked
 // about them, while another project's are reconciled.
@@ -39,6 +45,10 @@ func TestSkippedProject(t *testing.T) {
 		"held-7": "state: DONE\nkind: triage\npane: w1/p7\nold_panes: [w1/p6]\n",
 	}
 	before := map[string]string{}
+	// One that names no project is its ref's.
+	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/held", N: 8}, Title: "t", State: tracker.Closed, Reason: tracker.Completed})
+	v.add("held-8", "title: t\nref: o/held#8\nstate: TODO\nkind: issue\n")
+	before["held-8"] = v.raw("held-8")
 	for i, id := range []string{"held-1", "held-2", "held-3", "held-4", "held-5", "held-6", "held-7"} {
 		add(id, "o/held", i+1, held[id])
 		before[id] = v.raw(id)
@@ -49,7 +59,7 @@ func TestSkippedProject(t *testing.T) {
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 9}, Title: "a candidate"})
 
 	applied, skipped := v.run(Reconciler{Tracker: gh, Sources: tracker.Router{GitHub: gh}, Rex: rx.Client(), Git: noGit,
-		Projects: repos("o/held"), Skip: []string{"O/Held"}})
+		Projects: repos("o/held"), Skip: only("o/held")})
 	if want := []string{"r-1 TODO>DONE", "r-9 >TODO", "r-2 TODO>DONE"}; !slices.Equal(ids(applied), want) {
 		t.Errorf("applied %q, want %q", ids(applied), want)
 	}
@@ -84,13 +94,14 @@ func TestSkippedProjectSharesATeam(t *testing.T) {
 	team := func(name string) config.Project { return config.Project{Linear: &config.LinearTeam{Team: name}} }
 	projects := config.Projects{Repos: map[string]config.Project{"a/held": team("acme/ENG"), "b/same": team("acme/ENG"), "c/other": team("acme/OPS")}}
 	router := tracker.Router{Linear: lin}
-	applied, _ := v.run(Reconciler{Tracker: router, Sources: router, Rex: rextest.New(t).Client(), Projects: projects, Skip: []string{"a/held"}})
+	applied, _ := v.run(Reconciler{Tracker: router, Sources: router, Rex: rextest.New(t).Client(), Projects: projects, Skip: only("a/held")})
 	if want := []string{"acme-ops-2 >TODO"}; !slices.Equal(ids(applied), want) {
 		t.Errorf("applied %q, want %q", ids(applied), want)
 	}
 }
 
-// A skipped project's refs are not in what is read of GitHub, and are read again once it is not skipped.
+// A skipped project's refs are not in what is read of GitHub. When the owner was searched meanwhile for another
+// project, they are read again once it is not skipped, as a change to them may have gone by.
 func TestSkippedProjectIsNotWatched(t *testing.T) {
 	t.Parallel()
 	v := newVault(t)
@@ -104,7 +115,7 @@ func TestSkippedProjectIsNotWatched(t *testing.T) {
 		{[]string{"a/two"}, []string{"search a"}},
 		{nil, []string{"search a", "batch a/two 1"}},
 	} {
-		rec.Skip = step.skip
+		rec.Skip = only(step.skip...)
 		p := v.gather(rec)
 		if err := p.KeepRead(); err != nil {
 			t.Fatal(err)
@@ -112,6 +123,58 @@ func TestSkippedProjectIsNotWatched(t *testing.T) {
 		if got := gh.take(); !slices.Equal(got, step.want) {
 			t.Errorf("skipping %q: calls %q, want %q", step.skip, got, step.want)
 		}
+	}
+}
+
+// Skipping every project that an owner's search covers keeps what was read of them and the watermark, also when a
+// repo of another identity is still read: the first refresh after asks what changed since, and reads that alone.
+func TestSkippedOwnerKeepsItsWatch(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("r1", "state: TODO\nkind: issue\nrepo: a/one\nref: a/one#1\n")
+	v.add("r2", "state: TODO\nkind: issue\nrepo: a/one\nref: a/one#2\n")
+	v.add("r3", "state: TODO\nkind: issue\nrepo: b/three\nref: b/three#3\n")
+	v.add("r4", "state: TODO\nkind: issue\nrepo: b/other\nref: b/other#4\n")
+	gh := &watchGH{t: t, closed: map[tracker.Ref]bool{}}
+	trk := tracker.NewGitHubAs(func(project string) (string, tracker.Runner) {
+		if project == "b/other" {
+			return "other", gh.run
+		}
+		return "", gh.run
+	})
+	start := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	now := start
+	rec := Reconciler{Tracker: trk, Rex: rextest.New(t).Client(),
+		Watch: &Watch{GitHub: trk, Dir: t.TempDir(), Now: func() time.Time { return now }}}
+	held := only("a/one", "b/three")
+	for i, step := range []struct {
+		skip func(string) bool
+		want []string
+	}{
+		{nil, []string{"batch a/one 2", "batch b/other 1", "batch b/three 1"}},
+		{held, []string{"batch b/other 1"}},
+		{held, []string{"batch b/other 1"}},
+		{nil, []string{"search a", "search b", "batch a/one 1", "batch b/other 1"}},
+	} {
+		if i == 3 { // one changed during the hold
+			gh.updated = []tracker.Ref{{Repo: "a/one", N: 2}}
+		}
+		rec.Skip = step.skip
+		p := v.gather(rec)
+		if err := p.KeepRead(); err != nil {
+			t.Fatal(err)
+		}
+		if got := gh.take(); !slices.Equal(got, step.want) {
+			t.Errorf("refresh %d: calls %q, want %q", i, got, step.want)
+		}
+		if step.skip != nil {
+			for _, owner := range []string{"a", "b"} {
+				if got := p.watch.state.Owners[owner].Watermark; !got.Equal(start) {
+					t.Errorf("refresh %d: %s's watermark moved to %v", i, owner, got)
+				}
+			}
+		}
+		now = now.Add(10 * time.Minute)
 	}
 }
 

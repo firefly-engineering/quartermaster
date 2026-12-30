@@ -495,7 +495,7 @@ func TestRealWorklog(t *testing.T) {
 
 	// Refresh: the worklog's refresh runs over the records. Its env has no PATH, so no gh, rex or jj
 	// is found and nothing real is asked: the verb answers, with no change, and is no error.
-	rf, err := c.Refresh(t.Context(), []string{"o/s"})
+	rf, err := c.Refresh(t.Context(), []string{""})
 	if err != nil || rf.Applied != 0 {
 		t.Errorf("refresh: %+v, %v, want no change and no error", rf, err)
 	}

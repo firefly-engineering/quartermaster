@@ -22,20 +22,21 @@ import (
 // reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event. A
 // run that waits for its environment to be prepared raises its project's template event. With every project
-// switched off, nothing is refreshed, and their template events still close. The projects held are left
-// alone.
+// switched off, nothing is refreshed, and their template events still close. Every project of the
+// identities of those held is left alone.
 func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
+	skip := r.identitiesOf(held)
 	if !hasPass(cfg) {
 		if len(r.off) > 0 {
-			r.settleTemplates(nil, held)
+			r.settleTemplates(nil, skip)
 		}
 		return nil
 	}
 	wl, err := r.worklog()
 	var done worklog.Refreshed
 	if err == nil {
-		done, err = wl.Refresh(ctx, slices.Sorted(maps.Keys(held)))
+		done, err = wl.Refresh(ctx, skip)
 	}
 	if err != nil {
 		ev.Raise(events.RefreshFailed(err))
@@ -64,7 +65,7 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	for _, w := range done.Waits {
 		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}))
 	}
-	r.settleTemplates(done.Started, held)
+	r.settleTemplates(done.Started, skip)
 	return nil
 }
 
@@ -78,10 +79,11 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 //     maybe, does not say what it waits for stays. That pass closes the others, and its raise wins.
 //
 // It is called when the refresh succeeded, which raised the event of each run that waits, or when
-// there was none to make. Of the projects held, which the refresh left alone, nothing was learned.
-func (r *run) settleTemplates(started []worklog.Started, held map[string]bool) {
+// there was none to make. Of the projects of the identities skipped, which the refresh left alone, nothing was
+// learned.
+func (r *run) settleTemplates(started []worklog.Started, skipped []string) {
 	r.ev.Settle(events.Template, func(open []worklog.Item, repo string) bool {
-		if held[repo] || events.AwaitsRefresh(open, repo) {
+		if slices.Contains(skipped, r.identityName(repo)) || events.AwaitsRefresh(open, repo) {
 			return false
 		}
 		p := r.cfg.Projects[repo]

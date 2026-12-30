@@ -19,8 +19,8 @@ import (
 // RefreshInput is refresh's input.
 type RefreshInput struct {
 	Date string `json:"date,omitempty" jsonschema:"the date that names the commit and a close date, YYYY-MM-DD; today (UTC) when absent; records are not dated, so it picks none"`
-	// Skip is how bosun holds the projects of a GitHub identity with little rate-limit budget left.
-	Skip []string `json:"skip,omitempty" jsonschema:"projects, owner/repo, to leave alone: nothing is asked about their records, which stay as they are, and their triage candidates are not listed; none when absent"`
+	// SkipIdentities is how bosun holds the projects of a GitHub identity with little rate-limit budget left.
+	SkipIdentities []string `json:"skip_identities,omitempty" jsonschema:"GitHub identities, by name, the empty string being the default one, whose projects to leave alone: nothing is asked about their records, which stay as they are, and their triage candidates are not listed; none when absent"`
 }
 
 // RefreshOutput is refresh's result.
@@ -50,13 +50,13 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err != nil {
 		return RefreshOutput{}, err
 	}
-	for _, repo := range in.Skip {
-		if !note.ValidRepo(repo) {
-			return RefreshOutput{}, fmt.Errorf("skip %q: want owner/repo", repo)
+	for _, name := range in.SkipIdentities {
+		if _, ok := d.Config.Identity[name]; name != "" && !ok {
+			return RefreshOutput{}, fmt.Errorf("skip_identities %q: no [identity.%s]", name, name)
 		}
 	}
 	rec, s := d.reconciler(date), d.records()
-	rec.Skip = in.Skip
+	rec.Skip = func(repo string) bool { return slices.Contains(in.SkipIdentities, d.Config.IdentityOf(repo).Name) }
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, recs)
@@ -117,7 +117,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	silent := plan.Unanswered()
 	closed, kept, err := rec.CloseRead(ctx, s, date, "refresh", func(r *record.Record) bool {
-		return !rec.Skips(r.Repo) && !slices.ContainsFunc(silent, func(u refresh.Unanswered) bool { return slices.Contains(u.Items, r.ID) })
+		return !rec.Skips(r) && !slices.ContainsFunc(silent, func(u refresh.Unanswered) bool { return slices.Contains(u.Items, r.ID) })
 	})
 	applied = append(applied, closed...)
 	for _, k := range kept {

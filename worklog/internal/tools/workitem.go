@@ -450,10 +450,10 @@ func (d Deps) setRun(r *record.Record, cmdID, date string) {
 }
 
 // backfillRun gives every open record of tx with no ▶ link one (setRun), and reports how many
-// it changed: the records written before every open record had an action. It leaves those of the projects skips has.
-func (d Deps) backfillRun(tx *record.Tx, cmdID, date string, skips func(repo string) bool) (int, error) {
+// it changed: the records written before every open record had an action. It leaves those that skips has.
+func (d Deps) backfillRun(tx *record.Tx, cmdID, date string, skips func(*record.Record) bool) (int, error) {
 	// A record that does not read is skipped: refresh warns of it already.
-	recs, _ := tx.List(func(r *record.Record) bool { return r.Open() && r.Run == "" && !skips(r.Repo) })
+	recs, _ := tx.List(func(r *record.Record) bool { return r.Open() && r.Run == "" && !skips(r) })
 	n := 0
 	for _, r := range recs {
 		if d.setRun(r, cmdID, date); r.Run == "" {
@@ -469,10 +469,10 @@ func (d Deps) backfillRun(tx *record.Tx, cmdID, date string, skips func(repo str
 
 // backfillPhase stores the phase of every record of tx that waits with none though its summary says
 // one (record.OwesPhase), and reports how many it changed. Until then its worker's next report is
-// not read, and nothing else is sure to write the record. It leaves those of the projects skips has.
-func backfillPhase(tx *record.Tx, skips func(repo string) bool) (int, error) {
+// not read, and nothing else is sure to write the record. It leaves those that skips has.
+func backfillPhase(tx *record.Tx, skips func(*record.Record) bool) (int, error) {
 	// A record that does not read is skipped: refresh warns of it already.
-	recs, _ := tx.List(func(r *record.Record) bool { return r.OwesPhase() && !skips(r.Repo) })
+	recs, _ := tx.List(func(r *record.Record) bool { return r.OwesPhase() && !skips(r) })
 	for n, r := range recs {
 		if err := tx.Update(r); err != nil { // the write settles the phase
 			return n, err

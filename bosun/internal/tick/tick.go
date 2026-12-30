@@ -117,7 +117,6 @@ type run struct {
 	unlisted bool
 	profile  worklog.Profile           // what the developer chose to have worked on
 	identity identityOf                // whom a project is read as
-	known    []string                  // every project the configs name (Set.Known)
 	off      map[string]config.Project // the projects switched off (Set.Off)
 	changed  func()                    // told of what keeps bosun active
 	renewed  func() error              // ends the renewals that startRenewing started, for finish
@@ -168,7 +167,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 		return errors.Join(err, r.finish(ctx))
 	}
 	r.cfg, r.unlisted, r.profile, r.identity = set.Config, set.Unlisted != nil, set.Profile, set.Identity
-	r.known, r.off = set.Known, set.Off
+	r.off = set.Off
 	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before

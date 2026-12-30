@@ -61,11 +61,11 @@ func TestLowBudgetHoldsItsIdentityAlone(t *testing.T) {
 		held, gh, heldGH, runs   string
 	}{
 		{name: "the default one", budget: low, workBudget: plenty,
-			skip: `worklog refresh {"skip":["me/app","me/other"]}`,
+			skip: `worklog refresh {"skip_identities":[""]}`,
 			says: "budget of the default identity is low (core 100/5000 left", event: `worklog item {"id":"bosun-budget","title":"bosun holds its GitHub passes for the projects of the default identity,`,
 			held: "me", gh: "gh@work", heldGH: "gh", runs: "acme"},
 		{name: "the named one", budget: plenty, workBudget: low,
-			skip: `worklog refresh {"skip":["acme/app","acme/other"]}`,
+			skip: `worklog refresh {"skip_identities":["work"]}`,
 			says: "budget of identity work is low (core 100/5000 left", event: `worklog item {"id":"bosun-budget-as-work","title":"bosun holds its GitHub passes for the projects of identity work,`,
 			held: "acme", gh: "gh", heldGH: "gh@work", runs: "me"},
 	} {
@@ -169,7 +169,7 @@ func TestBudgetAndSwitchedOffProjects(t *testing.T) {
 	f.wl.on("active ", `{"inactive":["me/off"]}`)
 	f.wl.on("read ", `{"records":[{"id":"bosun-template-me-off","repo":"me/off","kind":"event","state":"TODO","title":"x"}]}`)
 	f.mustRun()
-	f.calls.want(t, `"skip":["me/app","me/off","me/other"]`)
+	f.calls.want(t, `worklog refresh {"skip_identities":[""]}`)
 	f.calls.lack(t, `"item":"bosun-template-me-off"`)
 
 	f = twoLogins(t, low, plenty)

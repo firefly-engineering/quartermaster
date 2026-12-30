@@ -41,9 +41,8 @@ several. The passes run for the others, and leave a held project as it is:
 
 - nothing of it is listed, triaged, unblocked, picked or merged, and its events are neither raised nor cleared;
 - its running agents still count against `[dispatch] max`, and its reviews against `max_in_review`;
-- the worklog's `refresh` is given it in `skip`, with every other project that `bosun.toml` or the worklog's
-  config names and that has the same identity, those switched off included. The records of a project that neither
-  names are still refreshed;
+- the worklog's `refresh` is given the identity in `skip_identities`, and leaves alone every project that has it,
+  those switched off or in no config included;
 - a Linear issue [with no repo](#a-linear-issue-with-no-repo) whose first candidate is held waits with it.
 
 With every project of a pass held, the pass does not run at all.

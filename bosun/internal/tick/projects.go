@@ -55,9 +55,6 @@ type Set struct {
 	// Identity is the identity of any project, those that Config lacks included; nil when no pass
 	// needed the worklog's projects, and nothing asks GitHub for one.
 	Identity identityOf
-	// Known is every project that bosun's config or the worklog's names, whatever its tables, those
-	// switched off included, sorted; nil when Identity is.
-	Known []string
 }
 
 // Projects is the projects a tick works on, made from cfg, which is left as it was, in this
@@ -109,9 +106,6 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 		return stop(cfg, err)
 	}
 	set.Identity = pcs.IdentityFor
-	set.Known = slices.AppendSeq(slices.Collect(maps.Keys(all.Projects)), maps.Keys(pcs.Repos))
-	slices.Sort(set.Known)
-	set.Known = slices.Compact(set.Known)
 	if set.Profile, err = chosenProfile(ctx, set.Config, src, out); err != nil {
 		return stop(set.Config, err)
 	}

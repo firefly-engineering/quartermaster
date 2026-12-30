@@ -3,6 +3,7 @@ package tick
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -29,16 +30,15 @@ type readsGitHub struct {
 }
 
 // passes are those passes. The merge pass reads and merges through gh api; the dispatch pass lists issues,
-// which gh answers through GraphQL and search, and reads PRs. Each list of resources is in the same order, a
-// shorter one the start of the longest: holdIdentity reports the longest.
+// which gh answers through GraphQL and search, and reads PRs.
 var passes = []readsGitHub{
 	{passMerge, func(p config.Project) bool { return p.AutoMerge != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL}},
 	{passDispatch, func(p config.Project) bool { return p.Dispatch != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL, tracker.Search}},
 	{passRefresh, func(p config.Project) bool { return p.AutoMerge != nil || p.Dispatch != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL}},
 }
 
-// holds is, by pass, the projects that the pass leaves alone this tick. The refresh's are every known
-// project of the identities held, as it reads the records of any project.
+// holds is, by pass, the projects that the pass leaves alone this tick. The refresh, which reads the records
+// of any project, is given their identities (identitiesOf).
 type holds map[passName]map[string]bool
 
 // projectsOf is the projects that pass name works on, sorted.
@@ -66,6 +66,15 @@ func (r *run) identityName(repo string) string {
 		return ""
 	}
 	return r.identity(repo).Name
+}
+
+// identitiesOf names the GitHub identities of the projects held, sorted.
+func (r *run) identitiesOf(held map[string]bool) []string {
+	names := map[string]bool{}
+	for repo := range held {
+		names[r.identityName(repo)] = true
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // holdForBudget reads, before the passes, the remaining rate-limit budget of each GitHub identity that a
@@ -133,11 +142,10 @@ func (r *run) holdIdentity(h holds, name string, shared bool, budgets tracker.Bu
 			continue
 		}
 		skipped, repos = append(skipped, string(p.name)), append(repos, of...)
-		if len(l) > len(lows) {
-			lows = l // each pass's resources are the first of the longest list's
-		}
-		if p.name == passRefresh {
-			of = slices.DeleteFunc(slices.Clone(r.known), func(repo string) bool { return !mine(repo) })
+		for _, low := range l {
+			if !slices.ContainsFunc(lows, func(o tracker.Low) bool { return o.Resource == low.Resource }) {
+				lows = append(lows, low)
+			}
 		}
 		if h[p.name] == nil {
 			h[p.name] = map[string]bool{}

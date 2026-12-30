@@ -17,6 +17,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/identity"
+	"github.com/firefly-engineering/quartermaster/internal/identity/identitytest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -1158,8 +1160,9 @@ func TestRefreshUnanswered(t *testing.T) {
 	}
 }
 
-// A skipped project's records stay as they are, whatever GitHub would prove. A skip that names no project is
-// refused, rather than the project it was meant for reconciled.
+// The records of a skipped identity's projects stay as they are, whatever GitHub would prove, those of a project
+// that only its owner's table covers too. A name that is no identity's is refused, rather than the projects it was
+// meant for reconciled.
 func TestRefreshSkips(t *testing.T) {
 	t.Parallel()
 	recs := refreshRecords(t)
@@ -1167,16 +1170,21 @@ func TestRefreshSkips(t *testing.T) {
 	recs["web-15"] = recordSrc(t, "web-15", "state: WAITING\nkind: issue\ntitle: old\nrepo: acme/web\nsummary: \"question: which?\"\n", "", "")
 	d := vaultDeps(t, recs)
 	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
-	out, err := d.refresh(t.Context(), RefreshInput{Skip: []string{"acme/web"}})
-	if err != nil || out.Changed || len(out.Applied) != 0 || len(out.SkippedItems) != 0 {
-		t.Errorf("out %+v, %v", out, err)
-	}
-	for _, repo := range []string{"", "web", "o/*"} {
-		if _, err := d.refresh(t.Context(), RefreshInput{Skip: []string{repo}}); err == nil || !strings.Contains(err.Error(), "want owner/repo") {
-			t.Errorf("skip %q: %v", repo, err)
+	d.Config.Identity = map[string]identity.Identity{"work": identitytest.LoggedIn(t, "work")}
+	skips := func(name string) {
+		t.Helper()
+		out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{name}})
+		if err != nil || out.Changed || len(out.Applied) != 0 || len(out.SkippedItems) != 0 {
+			t.Errorf("skipping %q: out %+v, %v", name, out, err)
 		}
 	}
-	if out, err = d.refresh(t.Context(), RefreshInput{}); err != nil || !out.Changed {
+	skips("") // no table covers acme/web
+	d.Config.Projects.Wildcards = map[string]config.Project{"acme": {Identity: new("work")}}
+	skips("work")
+	if _, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{"wrok"}}); err == nil || !strings.Contains(err.Error(), "no [identity.wrok]") {
+		t.Errorf("an unknown identity: %v", err)
+	}
+	if out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: []string{""}}); err != nil || !out.Changed {
 		t.Errorf("not skipped: out %+v, %v", out, err)
 	}
 }

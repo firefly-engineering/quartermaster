@@ -16,7 +16,7 @@
 // theirs (ADR 0033). The records of a machine that does not answer are left as they are, whatever other
 // evidence there is, and [Plan.Unanswered] names it (rex.go). Those of a machine the configuration lacks
 // follow their issue or PR, and keep the pane and the checkout there, with a warning.
-// The records of the projects in [Reconciler.Skip] are left as they are too, and nothing is asked about them.
+// The records of the projects of [Reconciler.Skip] are left as they are too, and nothing is asked about them.
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
@@ -102,6 +102,7 @@
 package refresh
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -123,9 +124,9 @@ import (
 
 // Reconciler gathers the evidence for a refresh.
 type Reconciler struct {
-	// Skip is the projects, owner/repo, to leave alone: their records are left as they are, and their
-	// triage candidates are not listed.
-	Skip    []string
+	// Skip reports whether to leave project repo, owner/repo, alone: its records are left as they are, and
+	// its triage candidates are not listed. nil leaves none alone.
+	Skip    func(repo string) bool
 	Tracker tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
 	Rex     rex.Client      // calls this machine's rex
 	// Machines are the rex clients of the other configured machines, by their names. A record's pane is
@@ -327,16 +328,18 @@ type gatherer struct {
 	watched     watched
 	keptRunning []keptObservation
 	keptUnknown map[keptKey]bool
-	left        map[string]bool // the records left as they are, by id: their machine did not answer, or Skip has their project
+	left        map[string]bool // the records left as they are, by id: their machine did not answer, or Skip has them left alone
 }
 
-// Skips reports whether Skip has project repo.
-func (r Reconciler) Skips(repo string) bool {
-	return slices.ContainsFunc(r.Skip, func(s string) bool { return strings.EqualFold(s, repo) })
-}
+// skips reports whether project repo is left alone.
+func (r Reconciler) skips(repo string) bool { return r.Skip != nil && repo != "" && r.Skip(repo) }
 
-// leaves reports whether rec is left as it is: Skip has its project, or a machine of it does not answer.
-func (g *gatherer) leaves(rec *record.Record) bool { return g.Skips(rec.Repo) || g.silent(rec) }
+// Skips reports whether rec is left alone, for its project, or its ref's when it names none. A record of
+// neither is no project's.
+func (r Reconciler) Skips(rec *record.Record) bool { return r.skips(cmp.Or(rec.Repo, rec.Ref.Repo)) }
+
+// leaves reports whether rec is left as it is: it is skipped, or a machine of it does not answer.
+func (g *gatherer) leaves(rec *record.Record) bool { return g.Skips(rec) || g.silent(rec) }
 
 // gatherer is a gatherer that has asked nothing yet.
 func (r Reconciler) gatherer() *gatherer {
@@ -371,7 +374,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	}
 	if g.Watch != nil {
 		var warnings []string
-		g.watched, warnings = g.Watch.read(ctx, slices.DeleteFunc(slices.Clone(recs), func(rec *record.Record) bool { return g.Skips(rec.Repo) }))
+		g.watched, warnings = g.Watch.read(ctx, recs, g.Skips)
 		p.watch, p.warnings = g.watched, append(p.warnings, warnings...)
 	}
 	var batches, triagePanes []*record.Record

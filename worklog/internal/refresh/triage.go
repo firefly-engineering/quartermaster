@@ -119,8 +119,8 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	repos := slices.Sorted(maps.Keys(g.Projects.Repos))
 	// A glob names no one project.
 	repos = slices.DeleteFunc(repos, func(repo string) bool { return strings.Contains(repo, "*") })
-	skipped := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !g.Skips(repo) })
-	repos = slices.DeleteFunc(repos, g.Skips)
+	skipped := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !g.skips(repo) })
+	repos = slices.DeleteFunc(repos, g.skips)
 	g.listOwners(ctx, repos, listed)
 	for _, repo := range repos {
 		var cands []tracker.Issue
@@ -162,7 +162,7 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	}
 	for _, rec := range recs {
 		named := func(repo string) bool { return strings.EqualFold(rec.Repo, repo) }
-		if openTriage(rec) && !g.Skips(rec.Repo) && !slices.ContainsFunc(repos, named) && g.covered(rec.Repo, rec.Ref) {
+		if openTriage(rec) && !g.Skips(rec) && !slices.ContainsFunc(repos, named) && g.covered(rec.Repo, rec.Ref) {
 			g.leave(ctx, p, rec, false)
 		}
 	}
