@@ -353,7 +353,7 @@ func (r *run) sees(at vocab.Marker) bool {
 // still takes its slot, unless that environment, or a worker still running, is what refused it. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
-	r.pruneWatched(repos)
+	r.pruneWatched()
 	for _, repo := range repos {
 		var items []worklog.Item
 		for _, it := range r.day.Items {
@@ -390,11 +390,11 @@ const watchPrefix = "unblock "
 
 // pruneWatched drops from the backoff state the unblock refs no longer watched: those of an item
 // that is not IN_REVIEW with a checkout, or of a project that has no dispatch table. A ref held
-// back by a cap or a ritual is still watched.
-func (r *run) pruneWatched(repos []string) {
+// back by a cap, a ritual or its project being Held is still watched.
+func (r *run) pruneWatched() {
 	watched := map[string]bool{}
 	for _, it := range r.day.Items {
-		if it.State == vocab.InReview && it.Marker().Ws != "" && slices.Contains(repos, it.Repo) {
+		if it.State == vocab.InReview && it.Marker().Ws != "" && slices.Contains(r.opted, it.Repo) {
 			watched[watchKey(it.Repo, it.ID)] = true
 		}
 	}

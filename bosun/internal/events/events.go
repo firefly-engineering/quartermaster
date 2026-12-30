@@ -42,7 +42,9 @@ const (
 	Stalls Kind = "stalls" // a project's triage stopped: its agents keep stalling
 	// Template is a project's work waiting for its environment, or another machine, to be prepared for it.
 	Template Kind = "template"
-	Budget   Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
+	// Budget is the rate-limit budget of the default GitHub identity being below the floor: the passes that
+	// use it are held for its projects. Another identity's kind is BudgetKind's.
+	Budget Kind = "budget"
 	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
 	Refresh Kind = "refresh"
 	// RenewalGap is bosun's full ticks being too far apart to renew the tokens of runs on other machines in
@@ -96,6 +98,20 @@ const (
 	// MachineRenewal is one whose runs' tokens could not be renewed: `machine-renewal-<name>`.
 	MachineRenewal = "machine-renewal-"
 )
+
+// BudgetAs starts the kind of the [Budget] event of an identity that is not the default one, before its name
+// sanitised as [Project] does, with no repo: `budget-as-<name>`. With no `as`, an identity's event could take the
+// id of a later occurrence of the default one's, `bosun-budget-again-2`.
+const BudgetAs = "budget-as-"
+
+// BudgetKind is the kind of the event of the rate-limit budget of the GitHub identity named identity, "" for the
+// default one. Each identity has its own event.
+func BudgetKind(identity string) Kind {
+	if identity == "" {
+		return Budget
+	}
+	return Kind(BudgetAs + Project(identity))
+}
 
 // stalePrefix starts the kind of the event of a ready issue that stays skipped.
 const stalePrefix = "stale-"
@@ -421,13 +437,18 @@ var summaries = map[Kind]string{
 	Hold:       "cleared: fewer items wait in review than max_in_review",
 	Triage:     "cleared: no triage dispatch failed",
 	Stalls:     "cleared: a later triage of the project did not stall",
-	Budget:     "cleared: GitHub's rate-limit budget recovered",
+	Budget:     budgetCleared,
 	RenewalGap: "cleared: the full ticks are close enough, or no project has another machine",
 	Template:   "cleared: the project's environment is prepared, or nothing waits on it",
 }
 
+const budgetCleared = "cleared: GitHub's rate-limit budget recovered, or no project uses it"
+
 // summary is the summary of the item of kind that a tick closes.
 func summary(kind Kind) string {
+	if strings.HasPrefix(string(kind), BudgetAs) {
+		return budgetCleared
+	}
 	if strings.HasPrefix(string(kind), "quota-") {
 		return "cleared: the quota is back on pace"
 	}
@@ -527,12 +548,20 @@ func TriageStopped(repo string, n int) Event {
 		repo, n)}
 }
 
-// BudgetLow is the event of the passes being held for GitHub's rate-limit budget: low says which
-// resources are below the floor, with what is left and when each resets. It belongs to no
-// project: its record has no repo, one for the whole tick.
-func BudgetLow(low string) Event {
-	return Event{Kind: Budget, Title: fmt.Sprintf("bosun holds its GitHub passes, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
-		line(low, 160))}
+// BudgetLow is the event of the passes being held for the rate-limit budget of the GitHub identity named
+// identity, "" for the default one: low says which resources are below the floor, with what is left and when
+// each resets. shared says that the tick's projects use another identity too, which this one does not hold. It
+// belongs to no project: its record has no repo, and each identity has one for the whole tick.
+func BudgetLow(identity string, shared bool, low string) Event {
+	whose := ""
+	switch {
+	case identity != "":
+		whose = " for the projects of identity " + line(identity, 60)
+	case shared:
+		whose = " for the projects of the default identity"
+	}
+	return Event{Kind: BudgetKind(identity), Title: fmt.Sprintf("bosun holds its GitHub passes%s, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
+		whose, line(low, 160))}
 }
 
 // RefreshFailed is the event of the tick's refresh of the note failing with err. It belongs to no

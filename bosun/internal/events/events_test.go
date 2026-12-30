@@ -117,7 +117,7 @@ func TestEachKindOnceThenDone(t *testing.T) {
 		s.Raise(events.PassFailed("dispatch", "o/r", errors.New("dispatch: o/r: boom")))
 		s.Raise(events.Held("o/r", 2, 3, 3))
 		s.Raise(events.TriageFailed("o/r", "acme/ENG-1", errors.New("rex not found")))
-		s.Raise(events.BudgetLow("core 100/5000 left, resets 15:00 UTC"))
+		s.Raise(events.BudgetLow("", false, "core 100/5000 left, resets 15:00 UTC"))
 	}
 	for i := 1; i <= 3; i++ {
 		if _, err := tick(t, n, raise); err != nil {
@@ -169,7 +169,7 @@ func TestEachKindOnceThenDone(t *testing.T) {
 // bosun filed under a project is neither matched nor closed.
 func TestBudgetEventHasNoProject(t *testing.T) {
 	t.Parallel()
-	raise := func(s events.Sink) { s.Raise(events.BudgetLow("core 100/5000 left, resets 15:00 UTC")) }
+	raise := func(s events.Sink) { s.Raise(events.BudgetLow("", false, "core 100/5000 left, resets 15:00 UTC")) }
 	clear := func(s events.Sink) { s.Clear(events.Budget, "") }
 	n := &note{}
 	for i := 1; i <= 2; i++ {
@@ -454,4 +454,24 @@ func TestMachineEvents(t *testing.T) {
 	step([]string{"transition bosun-machine-renewal-shirka DONE "}, func(r *events.Recorder) { r.SettleAll(events.MachineRenewal) })
 	step([]string{"item bosun-machine-silent-shirka-again-2 "}, silent)
 	step([]string{"transition bosun-machine-silent-shirka-again-2 DONE "}, answers)
+}
+
+// Each identity's budget has an event of its own, whose id no occurrence of the default one's has.
+func TestBudgetEventNamesItsIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		identity string
+		shared   bool
+		id, says string
+	}{
+		{"", false, "bosun-budget", "bosun holds its GitHub passes, the rate-limit budget is low (x)"},
+		{"", true, "bosun-budget", "passes for the projects of the default identity, the"},
+		{"Work", false, "bosun-budget-as-work", "passes for the projects of identity Work, the"},
+		{"again-2", true, "bosun-budget-as-again-2", "of identity again-2, the"},
+	} {
+		e := events.BudgetLow(tt.identity, tt.shared, "x")
+		if id := events.ID(e.Kind, e.Repo, 1); id != tt.id || !strings.Contains(e.Title, tt.says) || e.Kind != events.BudgetKind(tt.identity) {
+			t.Errorf("%q: %s %q", tt.identity, id, e.Title)
+		}
+	}
 }

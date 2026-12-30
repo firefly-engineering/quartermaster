@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
@@ -601,4 +602,27 @@ func TestPassMergesBatchStack(t *testing.T) {
 			t.Fatalf("merged %v, parts %+v, reads %v, out %q", f.merged(), n.parts, lin.Reads(), out.String())
 		}
 	})
+}
+
+// Nothing of a held project is read, merged or reported, and its stacks stay watched.
+func TestPassLeavesAHeldProjectAlone(t *testing.T) {
+	t.Parallel()
+	store, err := backoff.Open(t.TempDir()+"/"+backoff.File, 5*time.Minute, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const watched = watchPrefix + "o/r #1, #2"
+	store.Observe(watched, "x")
+	f, s := &fakeGH{resp: stackResp()}, &sink{}
+	p := newPass(f, note("issue-1", "issue-2"), &bytes.Buffer{})
+	p.Events, p.Backoff, p.Held = s, store, map[string]bool{"o/r": true}
+	if err := p.Run(t.Context(), projects()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 0 || len(s.raised) != 0 || len(s.cleared) != 0 {
+		t.Errorf("calls %q, raised %q, cleared %q", f.calls, s.raised, s.cleared)
+	}
+	if store.Due(watched) {
+		t.Error("its stack is no longer watched")
+	}
 }

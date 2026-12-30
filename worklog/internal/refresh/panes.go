@@ -175,7 +175,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 			byPane[at.Machine] = on
 		}
 		key := paneKey(rec)
-		if on == nil || g.silent(rec) {
+		if on == nil || g.leaves(rec) {
 			if since, ok := old.Entries[rec.ID][key]; ok {
 				next.set(rec.ID, key, since)
 			}

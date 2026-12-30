@@ -495,7 +495,7 @@ func TestRealWorklog(t *testing.T) {
 
 	// Refresh: the worklog's refresh runs over the records. Its env has no PATH, so no gh, rex or jj
 	// is found and nothing real is asked: the verb answers, with no change, and is no error.
-	rf, err := c.Refresh(t.Context())
+	rf, err := c.Refresh(t.Context(), []string{"o/s"})
 	if err != nil || rf.Applied != 0 {
 		t.Errorf("refresh: %+v, %v, want no change and no error", rf, err)
 	}
@@ -555,7 +555,7 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("a journal was created: %v", err)
 	}
 	// Refresh and rituals read the records, not the journal: with no journal they run.
-	if _, err := nc.Refresh(t.Context()); err != nil {
+	if _, err := nc.Refresh(t.Context(), nil); err != nil {
 		t.Errorf("Refresh with no note: %v, want none", err)
 	}
 	if _, err := nc.Rituals(t.Context()); err != nil {

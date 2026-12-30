@@ -572,9 +572,13 @@ type Refreshed struct {
 // Refresh reconciles the records with GitHub, Linear and rex (`refresh`, ADR 0011): merged work
 // moves to DONE, a finished `fresh` dispatch's tab closes and its checkout goes. What the
 // worklog's guards leave for later (a tab whose agent still works) is skipped, not an error. It
-// needs no journal.
-func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
-	out, err := c.call(ctx, "refresh", map[string]any{})
+// needs no journal. The records of the projects skip are left as they are.
+func (c *Client) Refresh(ctx context.Context, skip []string) (Refreshed, error) {
+	in := map[string]any{}
+	if len(skip) > 0 {
+		in["skip"] = skip
+	}
+	out, err := c.call(ctx, "refresh", in)
 	if err != nil {
 		return Refreshed{}, err
 	}

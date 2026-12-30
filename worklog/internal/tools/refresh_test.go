@@ -1157,3 +1157,26 @@ func TestRefreshUnanswered(t *testing.T) {
 		t.Errorf("moved: %+v", after)
 	}
 }
+
+// A skipped project's records stay as they are, whatever GitHub would prove. A skip that names no project is
+// refused, rather than the project it was meant for reconciled.
+func TestRefreshSkips(t *testing.T) {
+	t.Parallel()
+	recs := refreshRecords(t)
+	// One with neither the run link nor the phase that a refresh gives.
+	recs["web-15"] = recordSrc(t, "web-15", "state: WAITING\nkind: issue\ntitle: old\nrepo: acme/web\nsummary: \"question: which?\"\n", "", "")
+	d := vaultDeps(t, recs)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+	out, err := d.refresh(t.Context(), RefreshInput{Skip: []string{"acme/web"}})
+	if err != nil || out.Changed || len(out.Applied) != 0 || len(out.SkippedItems) != 0 {
+		t.Errorf("out %+v, %v", out, err)
+	}
+	for _, repo := range []string{"", "web", "o/*"} {
+		if _, err := d.refresh(t.Context(), RefreshInput{Skip: []string{repo}}); err == nil || !strings.Contains(err.Error(), "want owner/repo") {
+			t.Errorf("skip %q: %v", repo, err)
+		}
+	}
+	if out, err = d.refresh(t.Context(), RefreshInput{}); err != nil || !out.Changed {
+		t.Errorf("not skipped: out %+v, %v", out, err)
+	}
+}

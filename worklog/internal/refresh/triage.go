@@ -45,7 +45,9 @@ import (
 // candidate of such a project is listed, so none is added or reopened here.
 //
 // A Reconciler with no Sources lists nothing. A tracker that cannot be listed is a warning naming the project; the other project's and the
-// other tracker's candidates are still written, and no record of the failed tracker is closed.
+// other tracker's candidates are still written, and no record of the failed tracker is closed. A project of
+// Skip is not listed and none of its records changes; a candidate that its tracker shares with another
+// project's waits with it.
 
 // triageOp is one change to a project's triage records.
 type triageOp struct {
@@ -117,6 +119,8 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	repos := slices.Sorted(maps.Keys(g.Projects.Repos))
 	// A glob names no one project.
 	repos = slices.DeleteFunc(repos, func(repo string) bool { return strings.Contains(repo, "*") })
+	skipped := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !g.Skips(repo) })
+	repos = slices.DeleteFunc(repos, g.Skips)
 	g.listOwners(ctx, repos, listed)
 	for _, repo := range repos {
 		var cands []tracker.Issue
@@ -137,6 +141,9 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 		listedRefs := map[tracker.Ref]bool{}
 		for _, is := range cands {
 			listedRefs[is.Ref] = true
+			if slices.ContainsFunc(skipped, func(repo string) bool { return g.covered(repo, is.Ref) }) {
+				continue // of a tracker shared with a skipped project, whose record it may be
+			}
 			p.triage = append(p.triage, triageOp{repo: repo, ref: is.Ref, title: oneLine(is.Title), labels: is.Labels})
 		}
 		for _, rec := range recs {
@@ -155,7 +162,7 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	}
 	for _, rec := range recs {
 		named := func(repo string) bool { return strings.EqualFold(rec.Repo, repo) }
-		if openTriage(rec) && !slices.ContainsFunc(repos, named) && g.covered(rec.Repo, rec.Ref) {
+		if openTriage(rec) && !g.Skips(rec.Repo) && !slices.ContainsFunc(repos, named) && g.covered(rec.Repo, rec.Ref) {
 			g.leave(ctx, p, rec, false)
 		}
 	}
@@ -215,7 +222,8 @@ type ownerLister interface {
 
 // listOwners puts in listed the GitHub listing of every project of repos, from one search per
 // owner. It leaves out an owner whose search cannot hold every candidate (truncated or incomplete),
-// and every project when the GitHub tracker has no such search: those are listed one by one.
+// a project read as another GitHub identity than its owner's, whose search may not see it, and every
+// project when the GitHub tracker has no such search: those are listed one by one.
 func (g *gatherer) listOwners(ctx context.Context, repos []string, listed map[string]listing) {
 	gh, ok := g.Sources.GitHub.(ownerLister)
 	if !ok {
@@ -226,6 +234,9 @@ func (g *gatherer) listOwners(ctx context.Context, repos []string, listed map[st
 		for _, s := range g.sources(repo) {
 			if s.name == "gh" {
 				owner, _, _ := strings.Cut(strings.ToLower(s.project), "/")
+				if !tracker.AsOwner(gh, s.project, owner) {
+					continue
+				}
 				owners[owner] = append(owners[owner], s)
 			}
 		}

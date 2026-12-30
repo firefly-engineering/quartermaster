@@ -38,7 +38,8 @@ const (
 type State struct {
 	Ended   time.Time `json:"ended"`   // the end of the last full tick
 	Changed time.Time `json:"changed"` // the last tick that saw or made a change
-	// Low is whether that tick found GitHub's rate-limit budget low, which keeps the pace idle.
+	// Low is whether that tick found the rate-limit budget of every GitHub identity in use low, which
+	// keeps the pace idle.
 	Low bool `json:"low,omitempty"`
 	// Reports are the hashes, by record id, of the unapplied reports that tick started with: a
 	// report bosun has already ticked for does not call for another.
@@ -72,8 +73,8 @@ func (s State) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// IsActive reports whether bosun is active at now: a change less than hold ago, and no low
-// budget.
+// IsActive reports whether bosun is active at now: a change less than hold ago, and not
+// every budget low.
 func (s State) IsActive(now time.Time, hold time.Duration) bool {
 	return !s.Low && !s.Changed.IsZero() && now.Before(s.Changed.Add(hold))
 }

@@ -333,7 +333,8 @@ func All(d Deps) []Tool {
 				"reply with links to an item sent to another repo marks it acked. On a DONE or DROPPED item's fresh " +
 				"dispatch, it closes the finished worker's tab, then, on a later refresh, removes its checkout, never " +
 				"forced. Keeps each project's triage candidates as records of kind triage, and moves one to DONE " +
-				"once its issue leaves triage. Moves a Jira ticket to the status its project names once its work starts, is in review or has merged. Returns what it changed and every record it checked and left, with why.",
+				"once its issue leaves triage. Moves a Jira ticket to the status its project names once its work starts, is in review or has merged. Returns what it changed and every record it checked and left, with why. " +
+				"The records of the projects in skip are left as they are, and not listed.",
 			Run: d.refresh,
 		},
 		Def[RitualsInput, RitualsOutput]{
