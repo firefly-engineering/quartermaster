@@ -719,6 +719,21 @@ func TestProfileIsSwitched(t *testing.T) {
 	typed(m, "esc")
 	c.none(t)
 
+	// x gives up the command of the row first, though the profile's hangs since before.
+	on(t, m, "api-4")
+	typed(m, "p", "up", "enter")
+	typed(m, "a", "2")
+	text(m, "a table")
+	typed(m, "enter")
+	n := len(m.runs)
+	profile, answer := m.runs[n-2], m.runs[n-1]
+	if typed(m, "x"); !answer.left || profile.left {
+		t.Errorf("x left the answer %v, the profile %v", answer.left, profile.left)
+	}
+	if typed(m, "x"); !profile.left {
+		t.Error("x did not leave the profile's next")
+	}
+
 	// With no row to be on, a command that hangs can still be given up.
 	m.view.Sections = nil
 	typed(m, "p", "up", "enter")

@@ -553,6 +553,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			r.fail(repo, fmt.Errorf("dispatch: %s: ^%s was unblocked but the note has no record of it, so the next pass may unblock it again: %w", repo, it.ID, err))
 			continue
 		}
+		r.keepPart(rec.part(repo))
 		for _, l := range lines {
 			handled[l] = true
 		}

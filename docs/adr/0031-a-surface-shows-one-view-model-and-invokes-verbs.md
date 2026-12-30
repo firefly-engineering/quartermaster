@@ -48,3 +48,6 @@ remote controller, would have written them a third time. So (decided with the de
   and `worklog config check` says that the key can state it.
 - `Projects.md`, which bosun reads, is the store's and not Obsidian's: it is kept whatever is on.
 - A rule changed in the view model and not in the formulas fails a test, not a morning.
+- Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): an action may also
+  be a worklog verb on bosun itself, with no record: the choice of the [profile](../bosun.md#profiles) it
+  works on. It is in no section, and each surface shows it with the pulse.

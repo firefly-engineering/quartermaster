@@ -165,7 +165,7 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 
 // profileStyle warns of what keeps bosun from doing what the developer may expect.
 func profileStyle(p viewmodel.Profile) style {
-	if p.Off() || p.Unknown != "" {
+	if p.Off() || p.Unread || p.Unknown != "" {
 		return caution
 	}
 	return plain

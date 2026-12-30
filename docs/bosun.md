@@ -1026,7 +1026,8 @@ left alone, so the agent is dispatched once per issue.
 starts an agent on each triage candidate of the projects that opted in. The agent settles what
 needs no decision and brings the rest to the developer as a `question:`, which the dashboard shows
 under *Waiting on you*. It runs inside the [dispatch pass](#dispatch), after the rituals and the
-quota are read and before the [unblock](#unblock) and the picks, so it takes its slots first.
+quota are read and before the [unblock](#unblock) and the picks, so it takes its slots first, but for what is outside a
+[profile](#profiles) in force ([order and starts](#order-and-starts)).
 The triage pass never starts an implementation: a settled issue is an ordinary pick of a later
 tick.
 
@@ -1090,13 +1091,12 @@ does not, since a triage opens no PR. A dispatch that fails raises the `triage`
 
 Candidates are taken one project at a time, in turn, each project's newest issue first, so a new
 issue is not behind another project's backlog. The project the round starts with moves on from
-tick to tick (`turn` in `ready.json`), so none is always first.
+tick to tick (`turns` in `ready.json`), so none is always first.
 
 With a [profile](#profiles) in force, an issue that an unsettled objective of today's note names comes
-first, then the issues of the profile's projects, then the others, each group in that turn; the turn then
-moves on among the profile's projects. Triage still comes before the picks
-([ADR 0027](adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md)), so a triage outside the
-profile may take a slot before a pick inside it.
+first, then the issues of the profile's projects, then the others. The profile's projects and the others
+each keep a turn of their own. The others' triages wait for the picks inside the profile, so that none takes
+a slot a ready issue inside wants, and go before the picks outside it.
 
 A tick starts at most two triage agents (`MaxTriageStarts`), so that triage does not block it; the
 rest wait for a later tick. Opening a workspace and a start that fails each count as one.

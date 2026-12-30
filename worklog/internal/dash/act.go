@@ -79,14 +79,16 @@ func (m *program) current() (row viewmodel.Row, ok bool) {
 	return row, false
 }
 
-// abandon stops waiting for the command of the record the developer is on, or for the profile's, one that
-// hangs say. It is not killed, which could leave half of what it does: how it ends is still shown.
+// abandon stops waiting for the command of the record the developer is on, one that hangs say, or for
+// the profile's when that record has none. It is not killed, which could leave half of what it does: how it ends is still shown.
 func (m *program) abandon() {
 	row, ok := m.current()
-	for _, r := range m.runs {
-		if (r.action.ID == row.ID || r.action.ID == viewmodel.ProfileID) && !r.ended && !r.left {
-			r.left = true
-			return
+	for _, id := range []string{row.ID, viewmodel.ProfileID} {
+		for _, r := range m.runs {
+			if r.action.ID == id && !r.ended && !r.left {
+				r.left = true
+				return
+			}
 		}
 	}
 	if ok {

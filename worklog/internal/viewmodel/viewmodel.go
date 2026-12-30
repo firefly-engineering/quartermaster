@@ -53,9 +53,11 @@ type In struct {
 	Records  []*record.Record
 	Inactive []string // the projects switched off (Projects.md), whose records are in no section
 	Profile  string   // the profile chosen (Projects.md), "" for none
-	Day      string   // YYYY-MM-DD, the day of Landed, Opened and Moving; "" leaves them empty
-	Pulse    Pulse    // all but its Counts, which are the records', and its Off, which is Profile's
-	Config   config.Config
+	// ProfileUnread is that Projects.md could not be read for Profile, which then says nothing.
+	ProfileUnread bool
+	Day           string // YYYY-MM-DD, the day of Landed, Opened and Moving; "" leaves them empty
+	Pulse         Pulse  // all but its Counts, which are the records', and its Off, which is Profile's
+	Config        config.Config
 }
 
 // Model is the dashboard.
@@ -147,6 +149,9 @@ const (
 // Of is the dashboard of in. It reads the records alone and changes none.
 func Of(in In) Model {
 	m := Model{Pulse: in.Pulse, Profile: ProfileOf(in.Config, in.Profile)}
+	if in.ProfileUnread {
+		m.Profile = unreadProfile(in.Config)
+	}
 	m.Pulse.Counts, m.Pulse.Off = Count(in.Records), m.Profile.Off()
 
 	type shown struct {

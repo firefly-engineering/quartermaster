@@ -2,6 +2,7 @@ package viewmodel
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -36,6 +37,15 @@ func TestProfileOf(t *testing.T) {
 		if !slices.Equal(offered, tt.choices) {
 			t.Errorf("%q offers %q", tt.chosen, offered)
 		}
+	}
+}
+
+// A choice that cannot be read is told as such, and every choice is offered in its place.
+func TestProfileUnread(t *testing.T) {
+	t.Parallel()
+	m := Of(In{ProfileUnread: true})
+	if p := m.Profile; !p.Unread || p.InForce != "" || m.Pulse.Off || !slices.Equal(p.Choices, []string{"none", "off"}) || !strings.Contains(p.String(), "not readable") {
+		t.Errorf("%+v: %s", p, p)
 	}
 }
 

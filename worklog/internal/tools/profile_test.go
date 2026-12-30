@@ -2,6 +2,8 @@ package tools
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +73,36 @@ func TestProfileChoice(t *testing.T) {
 	d.Config.Profile = nil // the config no longer has it
 	if out := runProfile(t, d, `{}`); out.Profile != "none" || out.Unknown != "work" || !slices.Equal(out.Choices, []string{"none", "off"}) {
 		t.Errorf("unknown: %+v", out)
+	}
+}
+
+// A property that is no text fails a read, both surfaces say so, and a choice repairs it.
+func TestProfileThatIsNoText(t *testing.T) {
+	t.Parallel()
+	d := profileDeps(t)
+	vault, err := d.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, dashboard.ProjectsFile), []byte("---\nacme/api: false\nprofile:\n  - work\n---\nmine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunVerb(t.Context(), All(d), "profile", []byte(`{}`), &strings.Builder{}); err == nil {
+		t.Error("read a list")
+	}
+	runPulse(t, d, `{"cap":3}`)
+	if page := vaultFiles(t, d)[dashboard.PageFile]; !strings.Contains(page, "> **Profile** not readable in Projects.md") {
+		t.Errorf("page:\n%s", page)
+	}
+	in, warnings, err := d.DashboardView()
+	if err != nil || !in.ProfileUnread || len(warnings) != 1 {
+		t.Errorf("unread %v, warnings %v, %v", in.ProfileUnread, warnings, err)
+	}
+	if out := runProfile(t, d, `{"set":"work"}`); out.Profile != "work" || !out.Committed {
+		t.Errorf("chosen: %+v", out)
+	}
+	if got := readProjects(t, d); got != "---\nacme/api: false\nprofile: work\n---\nmine\n" {
+		t.Errorf("file:\n%s", got)
 	}
 }
 

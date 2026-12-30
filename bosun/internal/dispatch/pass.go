@@ -165,7 +165,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
-		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
+		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
@@ -190,10 +190,11 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r.announceHeld(repos)
 	off := r.Profile.Off()
+	var outside []triageCandidate // the triages that wait for the picks inside the profile
 	if off {
 		r.stalledTriages(ctx, repos)
 	} else {
-		left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
+		left, outside = r.triageTriageCandidates(ctx, repos, left)
 	}
 	left = r.unblock(ctx, repos, left)
 	held := off
@@ -202,9 +203,17 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	} else {
 		held = r.holdPicks(repos)
 	}
+	var cs []candidate
 	if !held {
-		r.pick(ctx, r.unheld(repos), left)
+		cs = r.picks(ctx, r.unheld(repos), left)
 	}
+	n := slices.IndexFunc(cs, func(c candidate) bool { return !c.objective && !c.inProfile })
+	if n < 0 {
+		n = len(cs)
+	}
+	r.pick(ctx, cs[:n], &left)
+	r.startTriages(ctx, outside, &left)
+	r.pick(ctx, cs[n:], &left)
 	r.settle(repos, !held)
 	r.settleStale(repos)
 	r.settleTemplates(repos)
@@ -261,11 +270,8 @@ func (r *run) holdPicks(repos []string) bool {
 	return true
 }
 
-// pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
-// the slots left admit. One that finds a cap full is passed over, not the end of the walk: a later
-// one may belong to a project with room. So is one whose environment is full, or not prepared for
-// the project, or whose machines are all busy, whose slot goes to the next.
-func (r *run) pick(ctx context.Context, repos []string, left slots) {
+// picks lists the issues of the opted-in projects that step 3 may start, ranked.
+func (r *run) picks(ctx context.Context, repos []string, left slots) []candidate {
 	var cs []candidate
 	for _, repo := range repos {
 		pr := r.cfg.Projects[repo]
@@ -281,6 +287,14 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 			r.triaged[c.repo] = triagePending // until it runs: a cap may leave it to the next pass
 		}
 	}
+	return cs
+}
+
+// pick is step 3: it starts the first of cs that the slots left admit, and takes theirs. One that
+// finds a cap full is passed over, not the end of the walk: a later one may belong to a project with
+// room. So is one whose environment is full, or not prepared for the project, or whose machines are
+// all busy, whose slot goes to the next.
+func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 	for _, c := range cs {
 		if c.kind == implement && (r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)]) || !left.take(c) {
 			continue
@@ -576,6 +590,10 @@ type run struct {
 	// triageRan holds the projects the triage pass started a triage in, and triageOpen those it
 	// left one in: held, capped or failed.
 	triageRan, triageOpen map[string]bool
+	// triageStarts counts what startTriages started this pass, up to MaxTriageStarts, and triageLater
+	// holds the projects it starts nothing more in.
+	triageStarts int
+	triageLater  map[string]bool
 	// skips are the ready issues skipped for an unexpected reason, and looked the projects whose
 	// ready issues were all listed (settleStale).
 	skips  []stale.Skip

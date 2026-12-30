@@ -16,7 +16,8 @@ const ProfileID = "bosun's profile"
 
 // Profile is what the developer chose that bosun works on, and what else they may choose.
 type Profile struct {
-	InForce string   // one of Choices
+	InForce string   // one of Choices; "" when Unread
+	Unread  bool     // Projects.md could not be read for it, so bosun's tick stops
 	Unknown string   // the profile chosen that the config lacks, read as none; "" when it has it
 	Choices []string // the config's profiles, sorted, then none and off
 }
@@ -30,12 +31,19 @@ func ProfileOf(cfg config.Config, chosen string) Profile {
 	return p
 }
 
+// unreadProfile is the profile when Projects.md could not be read for it.
+func unreadProfile(cfg config.Config) Profile {
+	return Profile{Unread: true, Choices: ProfileOf(cfg, "").Choices}
+}
+
 // Off reports whether bosun starts nothing new.
 func (p Profile) Off() bool { return p.InForce == vocab.ProfileOff }
 
 // String is the choice in force and what it does.
 func (p Profile) String() string {
 	switch {
+	case p.Unread:
+		return "not readable in Projects.md, which stops bosun's ticks"
 	case p.Unknown != "":
 		return fmt.Sprintf("%s, every project alike: the config has no profile %q", p.InForce, p.Unknown)
 	case p.Off():

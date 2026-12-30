@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,17 +51,17 @@ func (d Deps) profile(ctx context.Context, in ProfileInput) (ProfileOutput, erro
 			if err != nil {
 				return engine.Plan{}, err
 			}
-			chosen, err := dashboard.ChosenProfile(cur)
-			if err != nil {
-				return engine.Plan{}, err
-			}
+			chosen, unread := dashboard.ChosenProfile(cur)
 			if in.Set == "" {
+				if unread != nil {
+					return engine.Plan{}, unread
+				}
 				p = viewmodel.ProfileOf(d.Config, chosen)
 				return engine.Plan{Headline: "read"}, nil
 			}
 			p = viewmodel.ProfileOf(d.Config, in.Set)
 			plan := engine.Plan{Headline: in.Set}
-			if chosen != in.Set {
+			if unread != nil || chosen != in.Set { // a value that is no text is replaced as any other
 				next, err := dashboard.SetProfile(cur, in.Set)
 				if err != nil {
 					return engine.Plan{}, err
@@ -84,19 +85,17 @@ func (d Deps) profile(ctx context.Context, in ProfileInput) (ProfileOutput, erro
 		Choices: p.Choices, Unknown: p.Unknown, Committed: res.Committed, Skipped: res.Skipped}, nil
 }
 
-// chosenProfile is the profile Projects.md names, "" when it names none or cannot be read: no reason to
-// write no pulse, and bosun's dispatch, which needs the file, fails on it.
-func (d Deps) chosenProfile() string {
+// chosenProfile is the profile Projects.md names, "" when it names none or there is no file.
+func (d Deps) chosenProfile() (string, error) {
 	vault, err := d.vault()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	src, err := os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))
-	if err != nil {
-		return ""
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
-	chosen, _ := dashboard.ChosenProfile(src)
-	return chosen
+	return dashboard.ChosenProfile(src)
 }
 
 // profileLine is the pulse's line about p, whose links are ▶s' (spec §9.1), none in a vault that can run

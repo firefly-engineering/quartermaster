@@ -67,8 +67,9 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	} // a record that does not parse is no reason to leave the pulse stale
 	kept := keptPulse{At: d.today(), PulseInput: in}
-	model := func(chosen string) viewmodel.Model {
-		return viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model(), Config: d.Config, Profile: chosen})
+	// A profile that cannot be read is no reason to write no pulse, which says so.
+	model := func(chosen string, unread error) viewmodel.Model {
+		return viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model(), Config: d.Config, Profile: chosen, ProfileUnread: unread != nil})
 	}
 	out := PulseOutput{Verdict: model(d.chosenProfile()).Pulse.Verdict(), Result: PulseOff}
 	if d.Config.Shows(config.Obsidian) {
@@ -90,15 +91,14 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 // differs only in its time is not rewritten, so a tick that changes nothing commits nothing. A page
 // not generated yet is created, with the block. The profile chosen, which model takes, is read under the
 // lock, so a switch made meanwhile is not written over.
-func (d Deps) writePulse(ctx context.Context, model func(chosen string) viewmodel.Model) (res engine.FilesResult, result string, err error) {
+func (d Deps) writePulse(ctx context.Context, model func(chosen string, unread error) viewmodel.Model) (res engine.FilesResult, result string, err error) {
 	res, err = d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
 		func(r engine.Reader) (engine.Plan, error) {
 			projects, _, err := r.Read(dashboard.ProjectsFile)
 			if err != nil {
 				return engine.Plan{}, err
 			}
-			chosen, _ := dashboard.ChosenProfile(projects) // as chosenProfile
-			m := model(chosen)
+			m := model(dashboard.ChosenProfile(projects))
 			block := dashboard.WithProfile(dashboard.Render(m.Pulse), d.profileLine(m.Profile))
 			plan := engine.Plan{Headline: m.Pulse.Verdict()}
 			cur, existed, err := r.Read(dashboard.PageFile)

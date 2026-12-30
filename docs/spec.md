@@ -1347,7 +1347,8 @@ The files:
   the views. bosun's config stays the allow-list: the checkbox only narrows it.
   One more property, `profile`, is what the developer chose that bosun works on
   ([bosun](bosun.md#profiles)): a `[profile.<name>]` of the config, `none`, which a file without it means
-  too, or `off`. A name the config lacks is read as `none`, and both surfaces say so. Both show the choice
+  too, or `off`. A name the config lacks is read as `none`, and both surfaces say so, as they do of a value
+  that cannot be read, a list say, which stops bosun's tick until a choice made on either replaces it. Both show the choice
   in force and switch it, `off` and `none` with no profile configured too. In Obsidian the pulse's links do,
   through the ▶s' Shell command ([§9.1]), and the page says the new choice at once; a vault without
   that command names the property to edit instead, and an edit by hand shows in the pulse from bosun's
@@ -1435,7 +1436,7 @@ does not wait for.
   once the records were read again. A record takes one
   action at a time, and the next only once the records were read after the last ended. No command has a
   time limit, and none is killed, which could leave half of what it does: `x`, on the record of one that
-  hangs, stops waiting for it. The record then takes another action, and how the first ends is still
+  hangs, stops waiting for it, or for a switch of the profile when that record has none running. The record then takes another action, and how the first ends is still
   shown. The text of an
   answer that failed is there when the input is opened again, which says so, and names the question it
   was written for when the record asks another by then. Quitting closes the dashboard at once,

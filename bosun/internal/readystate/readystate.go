@@ -68,7 +68,7 @@ type Store struct {
 	entries map[string]entry
 	waiting map[string]bool // the refs whose wait on a blocker the pass has announced
 	seen    map[string][]string
-	turn    string
+	turns   map[string]string
 	threads map[string]thread
 }
 
@@ -80,8 +80,8 @@ type file struct {
 	Waiting []string `json:"waiting,omitempty"`
 	// Seen is, by listing, the refs that were ready when it was last made (New).
 	Seen map[string][]string `json:"seen,omitempty"`
-	// Turn is the project the last round of triage candidates started with (Turn).
-	Turn string `json:"turn,omitempty"`
+	// Turns is, by group, the project the last round of triage candidates started with (Turn).
+	Turns map[string]string `json:"turns,omitempty"`
 	// Comments is, by ref, the comments last read of a triage candidate (Comments).
 	Comments map[string]thread `json:"comments,omitempty"`
 }
@@ -89,7 +89,7 @@ type file struct {
 // Open reads the state at path for a pass that started at now. A file that is missing or does
 // not parse is no state: every listing is then full, and the pass goes on.
 func Open(path string, now time.Time) *Store {
-	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}, threads: map[string]thread{}}
+	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}, threads: map[string]thread{}, turns: map[string]string{}}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return s
@@ -103,7 +103,9 @@ func Open(path string, now time.Time) *Store {
 		if f.Seen != nil {
 			s.seen = f.Seen
 		}
-		s.turn = f.Turn
+		if f.Turns != nil {
+			s.turns = f.Turns
+		}
 		if f.Comments != nil {
 			s.threads = f.Comments
 		}
@@ -240,18 +242,18 @@ func (s *Store) Release(ref string) {
 	delete(s.waiting, ref)
 }
 
-// Turn is the project of repos, sorted and not empty, that this pass's round starts with: the one
-// after the last pass's, wrapping round, so that none is always first. A nil Store keeps no turn,
+// Turn is the project of repos, sorted and not empty, that this pass's round of group starts with: the
+// one after the group's last, wrapping round, so that none is always first. A nil Store keeps no turn,
 // and starts with the first.
-func (s *Store) Turn(repos []string) string {
+func (s *Store) Turn(group string, repos []string) string {
 	if s == nil {
 		return repos[0]
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(repos, func(r string) bool { return r > s.turn })
-	s.turn = repos[max(i, 0)]
-	return s.turn
+	i := slices.IndexFunc(repos, func(r string) bool { return r > s.turns[group] })
+	s.turns[group] = repos[max(i, 0)]
+	return s.turns[group]
 }
 
 func (s *Store) set(key string, e entry) {
@@ -268,7 +270,7 @@ func (s *Store) Save() error {
 	}
 	s.mu.Lock()
 	maps.DeleteFunc(s.threads, func(_ string, t thread) bool { return s.expired(t) })
-	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen, Turn: s.turn, Comments: s.threads}
+	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen, Turns: s.turns, Comments: s.threads}
 	b, err := json.MarshalIndent(f, "", "  ")
 	s.mu.Unlock()
 	if err != nil {

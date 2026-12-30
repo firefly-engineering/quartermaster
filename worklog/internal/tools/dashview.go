@@ -81,9 +81,11 @@ func (d Deps) DashboardView() (in viewmodel.In, warnings []error, err error) {
 		in.Inactive, err = dashboard.InactiveProjects(src)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		warnings = append(warnings, fmt.Errorf("no project is taken as switched off, and no profile as chosen: %w", err))
+		in.ProfileUnread = true
+		warnings = append(warnings, fmt.Errorf("no project is taken as switched off, and the profile chosen is not read: %w", err))
 	} else if in.Profile, err = dashboard.ChosenProfile(src); err != nil {
-		warnings = append(warnings, fmt.Errorf("no profile is taken as chosen: %w", err))
+		in.ProfileUnread = true
+		warnings = append(warnings, fmt.Errorf("the profile chosen is not read: %w", err))
 	}
 	if d.StateDir != "" {
 		var kept keptPulse
