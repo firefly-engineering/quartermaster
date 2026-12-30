@@ -34,11 +34,14 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 	var kept []member
 	var on [][]tracker.Ref // each kept one's open blockers
 	for _, m := range ms {
+		if !m.running && r.skipBackedOff(repo, m.issue.Ref) {
+			continue
+		}
 		n := node{
 			key:     refKey(m.issue.Ref),
 			parent:  refKey(m.issue.Parent),
 			running: m.running,
-			solo:    noBatch || hasLabel(m.issue.Labels, soloLabel),
+			solo:    noBatch || hasLabel(m.issue.Labels, soloLabel) || (!m.running && r.Backoff.Has(pickKey(repo, m.issue.Ref))),
 		}
 		var open []tracker.Ref
 		if !m.running {
@@ -65,6 +68,9 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 	}
 	for i, m := range kept {
 		if blocker, ok := waits[i]; ok {
+			if !m.running {
+				r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+			}
 			j := slices.IndexFunc(on[i], func(b tracker.Ref) bool { return refKey(b) == blocker })
 			r.sayWaits(m.issue, on[i][j])
 		} else {
@@ -120,8 +126,12 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		b := worklog.NewBatch{Repo: repo, Title: fmt.Sprintf("Batch of %d: %s", len(ms), list), Tier: tier, Prompt: batchPrompt(repo, list, ms)}
 		for _, m := range ms {
 			id, err := r.ensureRecord(ctx, m)
-			if err != nil || id == "" {
-				return err // claimed meanwhile: the next pass groups what is left
+			if err != nil {
+				return err
+			}
+			if id == "" {
+				r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+				return nil // claimed meanwhile: the next pass groups what is left
 			}
 			b.Members = append(b.Members, id)
 		}
@@ -148,6 +158,10 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		}
 		r.changed()
 		r.reach(repo, freshStarts)
+		for _, m := range ms {
+			r.Backoff.Forget(pickKey(repo, m.issue.Ref))
+		}
+		r.Backoff.Forget(pickProjectKey(repo))
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", what, b.ID, repo))
 	}
 	return c, true

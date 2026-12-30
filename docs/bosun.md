@@ -724,13 +724,18 @@ Candidates are ranked, and the first take the free slots:
    (`acme/web#7`, `acme/ENG-12`, `jira:acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear and Jira its bare
    identifier (`ENG-12`) and for a private task its bare id (`bw-a1b2`), as a
    whole word: `acme/web#7` is not in `acme/web#70`, nor `bw-a1b2` in its child `bw-a1b2.1`;
-2. an issue of a project in the [profile](#profiles) in force, when one is;
-3. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
+2. untried candidates and first retries before due retries that have failed repeatedly (two or
+   more consecutive implement pick failures recorded in [`backoff.json`](#backoff)): one passing
+   failure leaves an urgent issue's or objective's place intact, while repeated failures rank below
+   untried work (within objectives for an objective, and behind all untried and first-retry
+   non-objective work otherwise);
+3. an issue of a project in the [profile](#profiles) in force, when one is;
+4. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
    GitHub's issues always have, sort last). Beadwork's P0 is urgent, P1 high, P2 medium, and P3
    and P4 low; a task with no priority sorts with the none. Jira's Highest is urgent, High high, Medium
    medium, Low and Lowest low, and a priority of another name is none;
-4. the project's `weight`, higher first;
-5. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then its
+5. the project's `weight`, higher first;
+6. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, site, team), then its
    number, lowest (oldest) first, then a private task's id.
 
 A batch ranks among the single issues as the best of its [group](#related-issues).
@@ -752,7 +757,27 @@ does not stop another with room. A batch is one agent, so it takes one slot of e
 marker. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
-most `max` issues a pass, not every ready one.
+most `max` issues a pass, not every ready one. A failed implement pick is then backed off
+([`backoff.json`](#backoff), key `pick <project> <ref>`, and for a batch each issue it would
+have started): twice the tick interval, doubling up to `[backoff] max`, active or not, until a
+dispatch of it succeeds, the project leaves dispatch (switched off or removed), or the project is
+fully listed and the issue is no longer ready, has been claimed, or waits on an open blocker.
+While backed off it is not tried, takes no slot, prints one line naming the issue and when it is
+next tried (`dispatch: o/web#12: backed off until <RFC3339>`), and is left out when
+[grouping](#related-issues) so independent siblings still group and start while dependents wait on
+it as an open blocker; once due again a member with a pick entry is retried solo (isolating a bad
+batch member without `no-batch`), a first retry keeps its rank, and after two or more consecutive
+failures it is demoted below untried and first-retry work (keeping an objective's place above
+non-objectives). Two consecutive implement pick failures on distinct issues of the same project
+(with no successful pick in between) also back off the project's picks (`pick-project <project>`):
+while backed off, remaining picks of that project are skipped without taking slots or creating
+`TODO` records (`dispatch: o/web: picks backed off until <RFC3339>`), and once due the project
+probes one pick per wait until a dispatch succeeds (clearing the project wait immediately) or all
+per-issue pick entries are gone. The project's `error` event stays open with backoff wording across
+backed-off, capped, held or ritual-error ticks (even after the wait ends while the project is not
+retried), and the stale-skip clock keeps running across both backed-off ticks and ticks where a due
+retry is left untried. A wait — a full environment, an unprepared template, busy machines or a
+record claimed meanwhile — is not a failure and is not backed off.
 
 For each project the pick step finds at a cap, the pass prints one line naming the project,
 which cap, the count against it and the records holding the slots:
@@ -1025,8 +1050,9 @@ unknown one is also said once, on the pick's output, as `dispatch: o/web#12: lab
 names no tier: no tier set`. A tier an item already has is never changed: bosun sets it only when it
 creates the item, so the developer's edit wins.
 
-A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, and the
-pass goes on to the next pick. The next pass retries the item.
+A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, backs
+the issue off ([backoff](#backoff)), and the pass goes on to the next pick. The item is retried
+once its backoff is over.
 
 ### A batch
 
@@ -1045,9 +1071,14 @@ The batch's tier is its members' when they share one, else `complex-implementati
 its record's own, else the one its label or project gives. The rituals and the quota
 hold a batch by its own tier, not by its members'.
 
-A dispatch that fails leaves the batch and its members `TODO`, and the next pass groups them again:
-it rewrites the batch, or drops it (`DROPPED`) when its issues now go otherwise. A member claimed
-since the read is a skip, never an error.
+A dispatch that fails leaves the batch and its members `TODO` and backs off each member with the
+same wait ([backoff](#backoff)); while backed off they are left out of grouping so other
+independent siblings still group and start while dependents wait on them as open blockers. Once
+due again, each member with a pick entry is retried solo (dropping the unstarted batch record when
+started), so a single failing member (for example a `needs` label no machine has) is isolated on
+retry without holding its healthy siblings, pulling in untried siblings, or needing a `no-batch`
+label; any member that now waits on an open blocker drops its pick entry so its blocker's recovery
+closes the error event. A member claimed since the read is a skip, never an error.
 
 ### A Linear issue with no repo
 
@@ -1387,12 +1418,33 @@ unparsable file is an empty state, and costs only a read of everything.
 The trade-off is latency: **a comment on a quiet PR may wait up to the cap before bosun sees it**
 (2 hours by default), and so may a check turning red on one nobody pushed to, or a stack that
 became mergeable by a change outside what bosun reads. A ref that changes is read every tick again
-once bosun has seen the change. To see a PR sooner, delete its entry or the file; to have no
-backoff, set `max` to the tick.
+once bosun has seen the change. To see a PR sooner, delete its entry or the file; setting `max` to
+the tick turns off backoff for PRs and failed dispatches alike, so failed triages and implement
+picks become due on the next tick (a project with two consecutive distinct pick failures still
+probes one pick per tick, and a repeatedly-failing non-objective retry still ranks after untried
+and first-retry candidates).
 
-A [triage whose agent failed to start](#order-and-starts) is backed off in the same file: its
-first wait is twice the tick interval, so the next tick leaves it, and being active does not
-shorten it.
+A [triage whose agent failed to start](#order-and-starts), and a [failed implement pick](#caps)
+(each issue of a failed batch included), are backed off in the same file: the first wait is
+twice the tick interval (capped by `[backoff] max`), doubling up to `[backoff] max`, so when
+`max` exceeds the tick the next tick leaves it, and being active does not shorten it. A successful
+dispatch forgets the entry; a pick entry also records its last error and failure count (to keep
+the project's `error` event naming it and to demote repeated failures) and is pruned when the
+project leaves dispatch (switched off or removed) or when the project is fully listed and the
+issue is no longer ready, has been claimed, or waits on an open blocker. Two consecutive failures
+on distinct issues of a project also back off the project (`pick-project <project>`) on the same
+schedule, probing one pick per wait until a dispatch succeeds or no per-issue pick entries remain.
+
+The same latency trade-off applies to failed picks: every unclassified dispatch error is backed
+off, not only permanent configuration refusals. A single passing fault (such as rex down for a
+tick) delays only the tried issues for the first wait (`2 * tick`, capped by `[backoff] max`),
+after which their first retry keeps its normal rank; a sustained shared or project-wide fault
+triggers project-level backoff after two distinct failures per project, probing only one issue
+per wait instead of walking the backlog and creating `TODO` records for every ready issue. Once a
+non-objective issue has failed twice or more and is demoted below untried and first-retry work,
+`[backoff] max` only makes it due again: it then waits until untried and first-retry work leaves
+a slot, which has no upper bound on a busy backlog unless started by hand or its entry is dropped
+from `backoff.json`.
 
 ```toml
 [backoff]
@@ -1650,7 +1702,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 
 | Kind | Item id | When it holds | Title (what it says and what you can do) |
 |---|---|---|---|
-| `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
+| `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start; stays open while a failed implement pick has an unresolved entry in `backoff.json` | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries`; for a backed-off implement pick, `bosun's dispatch pass failed for o/r: <first line of the error>; backed off, fix the cause and start it by hand or drop its entry in backoff.json to retry sooner` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
 | `budget`, `budget-as-<identity>` | `bosun-budget`, `bosun-budget-as-<identity>` | the [rate-limit budget](#the-rate-limit-budget) of a GitHub identity is below the floor and the passes that use it are skipped for its projects, which the title names when it is not the only identity in use. One per identity, the default one's being `bosun-budget`, which belongs to no project: its record is of kind `event` with no repo, not a project's. `<identity>` is sanitised as `<project>` is | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |

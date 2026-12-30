@@ -182,3 +182,158 @@ func TestActive(t *testing.T) {
 		t.Errorf("a changed check: Changed = %v, %+v", s.Changed(), s.entries["k"])
 	}
 }
+
+func TestFailWithWaitUntilAndFailure(t *testing.T) {
+	t.Parallel()
+	var nilStore *Store
+	if _, ok := nilStore.WaitUntil("pick o/a o/a#1"); ok {
+		t.Fatal("a nil store must not wait")
+	}
+	if _, ok := nilStore.Failure("pick "); ok {
+		t.Fatal("a nil store must have no failure")
+	}
+	if nilStore.Has("pick o/a o/a#1") {
+		t.Fatal("a nil store must not have any entry")
+	}
+	c := &clock{time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+	s := open(t, c)
+	s.FailWith("pick o/a o/a#2", "err2")
+	s.FailWith("pick o/a o/a#1", "err1")
+	s.Fail("pick o/c o/c#1")
+	s.Active = true // Active does not shorten a failure wait
+	wantNext := c.t.Add(10 * time.Minute)
+	if next, ok := s.WaitUntil("pick o/a o/a#1"); !ok || !next.Equal(wantNext) {
+		t.Fatalf("WaitUntil at 0m = (%v, %v), want (%v, true)", next, ok, wantNext)
+	}
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("Failure(o/a) = (%q, %v), want (err1, true)", msg, ok)
+	}
+	if _, ok := s.Failure("pick o/ab "); ok {
+		t.Fatal("Failure matched prefix o/ab")
+	}
+	if msg, ok := s.Failure("pick o/c "); !ok || msg != "" {
+		t.Fatalf("Failure(o/c) = (%q, %v), want (\"\", true)", msg, ok)
+	}
+	if !s.Has("pick o/a o/a#1") || s.Has("pick o/a o/a#10") || s.Has("pick o/a o/a#") {
+		t.Fatal("Has must match exact keys only")
+	}
+
+	// Round-trip through disk preserves the recorded error.
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(s.path, 5*time.Minute, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.Now = c.now
+	if msg, ok := reloaded.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("after reload: Failure(o/a) = (%q, %v), want (err1, true)", msg, ok)
+	}
+
+	// At 5m still waiting; at 10m WaitUntil ends, but Failure stays true until Forget.
+	c.t = c.t.Add(5 * time.Minute)
+	if !s.Waiting("pick o/a o/a#1") {
+		t.Fatal("still waiting at 5m")
+	}
+	c.t = c.t.Add(5 * time.Minute)
+	if s.Waiting("pick o/a o/a#1") {
+		t.Fatal("expired at 10m")
+	}
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err1" {
+		t.Fatalf("expired entry must still report Failure: (%q, %v)", msg, ok)
+	}
+	if !s.Has("pick o/a o/a#1") {
+		t.Fatal("expired entry must still report Has")
+	}
+
+	s.Forget("pick o/a o/a#1")
+	if s.Has("pick o/a o/a#1") {
+		t.Fatal("Has still true after forgetting #1")
+	}
+	if msg, ok := s.Failure("pick o/a "); !ok || msg != "err2" {
+		t.Fatalf("after forgetting #1: Failure(o/a) = (%q, %v), want (err2, true)", msg, ok)
+	}
+	s.Forget("pick o/a o/a#2")
+	if _, ok := s.Failure("pick o/a "); ok {
+		t.Fatal("Failure still true after forgetting every key")
+	}
+}
+
+func TestFailuresAndFailDistinct(t *testing.T) {
+	t.Parallel()
+	var nilStore *Store
+	nilStore.FailDistinct("pick-project o/a", "o/a#1", "err")
+	if nilStore.Failures("pick o/a o/a#1") != 0 {
+		t.Fatal("nil store must report 0 failures")
+	}
+
+	c := &clock{time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+	s := open(t, c)
+	s.Observe("watch o/a r-1", "fp")
+	if got := s.Failures("watch o/a r-1"); got != 0 {
+		t.Fatalf("Observe entry Failures = %d, want 0", got)
+	}
+	s.FailWith("pick o/a o/a#1", "err1")
+	if got := s.Failures("pick o/a o/a#1"); got != 1 {
+		t.Fatalf("after 1st FailWith: Failures = %d, want 1", got)
+	}
+	s.FailWith("pick o/a o/a#1", "err2")
+	if got := s.Failures("pick o/a o/a#1"); got != 2 {
+		t.Fatalf("after 2nd FailWith: Failures = %d, want 2", got)
+	}
+	// Legacy failure entry on disk without failures field still counts as 1 failure.
+	s.entries["pick o/a o/a#legacy"] = entry{Interval: 10 * time.Minute, Next: c.t.Add(10 * time.Minute), Error: "old"}
+	if got := s.Failures("pick o/a o/a#legacy"); got != 1 {
+		t.Fatalf("legacy failure entry Failures = %d, want 1", got)
+	}
+
+	// FailDistinct: first failure and repeated failures of the same subject do not enter backoff.
+	s.FailDistinct("pick-project o/a", "o/a#1", "boom")
+	if s.Waiting("pick-project o/a") {
+		t.Fatal("first failure must not put project in backoff")
+	}
+	s.FailDistinct("pick-project o/a", "o/a#1", "boom again")
+	if s.Waiting("pick-project o/a") {
+		t.Fatal("repeated failure of the same subject must not put project in backoff")
+	}
+
+	// Round-trip through disk preserves pending distinct-failure state without waiting.
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(s.path, 5*time.Minute, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = c.now
+	if got := s.Failures("pick o/a o/a#1"); got != 2 {
+		t.Fatalf("after reload: Failures = %d, want 2", got)
+	}
+	if s.Waiting("pick-project o/a") {
+		t.Fatal("after reload: pending distinct failure must not wait")
+	}
+
+	// A second distinct subject triggers backoff (2*base = 10m), active or not.
+	s.Active = true
+	s.FailDistinct("pick-project o/a", "o/a#2", "boom 2")
+	if next, ok := s.WaitUntil("pick-project o/a"); !ok || !next.Equal(c.t.Add(10*time.Minute)) {
+		t.Fatalf("after 2nd distinct failure: WaitUntil = (%v, %v), want %v", next, ok, c.t.Add(10*time.Minute))
+	}
+
+	// Once due as a probe, any further failure (even on the same subject) doubles the wait to 20m.
+	c.t = c.t.Add(10 * time.Minute)
+	if s.Waiting("pick-project o/a") {
+		t.Fatal("probe must be due at 10m")
+	}
+	s.FailDistinct("pick-project o/a", "o/a#2", "probe boom")
+	if next, ok := s.WaitUntil("pick-project o/a"); !ok || !next.Equal(c.t.Add(20*time.Minute)) {
+		t.Fatalf("after probe failure: WaitUntil = (%v, %v), want %v", next, ok, c.t.Add(20*time.Minute))
+	}
+
+	// Forget resets completely.
+	s.Forget("pick-project o/a")
+	if s.Waiting("pick-project o/a") || s.Has("pick-project o/a") {
+		t.Fatal("Forget did not clear pick-project")
+	}
+}

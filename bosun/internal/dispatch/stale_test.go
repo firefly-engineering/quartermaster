@@ -30,6 +30,10 @@ func (n *eventNotes) UpsertItem(ctx context.Context, it worklog.NewItem) (worklo
 		return n.notes.UpsertItem(ctx, it)
 	}
 	n.written = append(n.written, it.ID+": "+it.Title)
+	if i := slices.IndexFunc(n.day.Items, func(x worklog.Item) bool { return x.ID == it.ID }); i >= 0 {
+		n.day.Items[i].Title = it.Title
+		return n.day.Items[i], nil
+	}
 	rec := worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO"}
 	n.day.Items = append(n.day.Items, rec)
 	return rec, nil

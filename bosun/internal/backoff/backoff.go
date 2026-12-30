@@ -2,7 +2,7 @@
 // (docs/bosun.md, "Backoff"): per watched ref, in backoff.json of bosun's state directory, the
 // time of its next check and the interval that follows it. An unchanged watched PR or stack is
 // re-checked at doubling intervals up to a cap; any change resets it to the base, which is the
-// tick interval. A triage whose agent failed to start waits the same way.
+// tick interval. A triage whose agent failed to start, and a failed implement pick, wait the same way.
 //
 // The package reads neither the environment nor the cwd: the caller passes the file's path.
 package backoff
@@ -17,6 +17,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,6 +36,8 @@ type entry struct {
 	Fingerprint string        `json:"fingerprint"`
 	Interval    time.Duration `json:"interval"` // nanoseconds
 	Next        time.Time     `json:"next"`
+	Error       string        `json:"error,omitempty"`
+	Failures    int           `json:"failures,omitempty"`
 }
 
 type file struct {
@@ -107,28 +111,128 @@ func (s *Store) Observe(key, fingerprint string) {
 	s.entries[key] = entry{Fingerprint: fingerprint, Interval: iv, Next: s.Now().Add(iv)}
 }
 
-// Fail records that a try of key failed: it waits twice base, then twice as long after each
-// failure that follows, up to the cap, until Forget. Twice base is so that the next tick does
-// not try it again. Active does not shorten the wait, and a failure is no change.
-func (s *Store) Fail(key string) {
+// FailWith records that a try of key failed with reason: it waits twice base, then twice as long
+// after each failure that follows, up to the cap, until Forget or Prune. Twice base is so that
+// the next tick does not try it again when the cap exceeds base. Active does not shorten the wait,
+// and a failure is no change.
+func (s *Store) FailWith(key, reason string) {
 	if s == nil {
 		return
 	}
 	iv := 2 * s.base
+	failures := 1
 	if e, ok := s.entries[key]; ok {
 		iv = e.Interval * 2
+		if iv <= 0 {
+			iv = 2 * s.base
+		}
+		failures = max(e.Failures, 1) + 1
 	}
 	iv = min(iv, s.max)
-	s.entries[key] = entry{Interval: iv, Next: s.Now().Add(iv)}
+	s.entries[key] = entry{Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: failures}
+}
+
+// Fail is [Store.FailWith] with no recorded error.
+func (s *Store) Fail(key string) { s.FailWith(key, "") }
+
+// FailDistinct records a failure of subject under key, entering backoff once two distinct subjects
+// have failed in a row without Forget. Once in backoff, any further failure (a failed probe)
+// doubles the wait up to the cap, regardless of subject. Active does not shorten the wait.
+func (s *Store) FailDistinct(key, subject, reason string) {
+	if s == nil {
+		return
+	}
+	e, ok := s.entries[key]
+	switch {
+	case !ok:
+		s.entries[key] = entry{Fingerprint: subject, Error: reason, Failures: 1}
+	case e.Next.IsZero():
+		if e.Fingerprint == subject {
+			e.Error = reason
+			s.entries[key] = e
+			return
+		}
+		iv := min(2*s.base, s.max)
+		s.entries[key] = entry{Fingerprint: subject, Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: 2}
+	default:
+		iv := e.Interval * 2
+		if iv <= 0 {
+			iv = 2 * s.base
+		}
+		iv = min(iv, s.max)
+		s.entries[key] = entry{Fingerprint: subject, Interval: iv, Next: s.Now().Add(iv), Error: reason, Failures: max(e.Failures, 2) + 1}
+	}
+}
+
+// WaitUntil reports whether key, which failed, is still to be left alone, Active or not, and when
+// it is next due.
+func (s *Store) WaitUntil(key string) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	e, ok := s.entries[key]
+	if !ok || e.Next.IsZero() || !s.Now().Add(s.slack()).Before(e.Next) {
+		return time.Time{}, false
+	}
+	return e.Next, true
 }
 
 // Waiting reports whether key, which failed, is still to be left alone, Active or not.
 func (s *Store) Waiting(key string) bool {
+	_, ok := s.WaitUntil(key)
+	return ok
+}
+
+// Has reports whether key has an entry in the store (waiting or due).
+func (s *Store) Has(key string) bool {
 	if s == nil {
 		return false
 	}
+	_, ok := s.entries[key]
+	return ok
+}
+
+// Failures reports how many consecutive failures key has recorded, 0 when it has none.
+func (s *Store) Failures(key string) int {
+	if s == nil {
+		return 0
+	}
 	e, ok := s.entries[key]
-	return ok && s.Now().Add(s.slack()).Before(e.Next)
+	if !ok {
+		return 0
+	}
+	if e.Failures > 0 {
+		return e.Failures
+	}
+	if e.Fingerprint == "" {
+		return 1 // failure entry saved before Failures was recorded
+	}
+	return 0
+}
+
+// Failure reports whether any unresolved entry starting with prefix is kept (waiting or due),
+// returning the recorded error of the first matching key in sorted order that carries one, or ""
+// when none does.
+func (s *Store) Failure(prefix string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	var keys []string
+	for k := range s.entries {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return "", false
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if msg := s.entries[k].Error; msg != "" {
+			return msg, true
+		}
+	}
+	return "", true
 }
 
 // Changed reports whether an Observe of this Store found a known ref different from its last

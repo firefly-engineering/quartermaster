@@ -275,6 +275,49 @@ func TestRaiseWinsAndUnreportedStays(t *testing.T) {
 	}
 }
 
+// PickFailed names the backed-off pick failure with instructions to retry sooner, and re-raising
+// it over another pass's Clear replaces an earlier solved error under the same record id.
+func TestPickFailedEvent(t *testing.T) {
+	t.Parallel()
+	e := events.PickFailed("o/r", "dispatch: o/r#1: no machine has gpu\nsecond line")
+	if e.Kind != events.Error || e.Repo != "o/r" ||
+		strings.Contains(e.Title, "second line") || strings.Contains(e.Title, "next tick retries") ||
+		!strings.Contains(e.Title, "no machine has gpu") ||
+		!strings.Contains(e.Title, "backed off") ||
+		!strings.Contains(e.Title, "start it by hand") ||
+		!strings.Contains(e.Title, "backoff.json") {
+		t.Fatalf("unexpected PickFailed event: %+v", e)
+	}
+	if empty := events.PickFailed("o/r", ""); !strings.Contains(empty.Title, "a pick's dispatch failed") {
+		t.Fatalf("empty reason fallback: %+v", empty)
+	}
+	n := &note{}
+	// Tick 1: auto-merge fails first, then pick fails (first Raise wins).
+	if _, err := tick(t, n, func(s events.Sink) {
+		s.Raise(events.PassFailed("auto-merge", "o/r", errors.New("gh timeout")))
+		s.Raise(e)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(n.title("bosun-error-o-r"), "auto-merge") {
+		t.Fatalf("tick 1 title = %q, want auto-merge", n.title("bosun-error-o-r"))
+	}
+	// Tick 2: auto-merge is clean (Clear) while dispatch re-raises PickFailed; the same id updates
+	// its title to the pick failure, and a third identical tick writes nothing.
+	n.log = nil
+	for i := 2; i <= 3; i++ {
+		if _, err := tick(t, n, func(s events.Sink) {
+			s.Clear(events.Error, "o/r")
+			s.Raise(e)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.log) != 1 || len(n.items) != 1 || n.items[0].ID != "bosun-error-o-r" || !strings.Contains(n.items[0].Title, "backed off") {
+		t.Fatalf("ticks 2-3: log=%q items=%+v", n.log, n.items)
+	}
+}
+
 // Settle closes the open events of its kind whose project it says is gone, and no other: a raise wins,
 // and a tick that settles nothing else still reads the records, once.
 func TestSettle(t *testing.T) {

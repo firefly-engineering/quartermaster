@@ -58,3 +58,8 @@ already checks, through the lock, check, rename and commit of
 - Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): the issues of the
   profile the developer has in force rank between those an objective names and the tracker's priority,
   and the developer may switch new dispatches off ([bosun.md](../bosun.md#profiles)).
+- Amended by [#790](https://github.com/firefly-engineering/quartermaster/issues/790): a failed
+  implement pick is backed off per issue (and a project's picks after two consecutive failures on
+  distinct issues, probing one pick per wait); a first retry keeps its rank, and a due retry that
+  has failed repeatedly ranks below untried and first-retry work, while unsettled objectives keep
+  their place above non-objectives ([bosun.md](../bosun.md#order), [bosun.md](../bosun.md#caps)).
