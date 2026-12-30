@@ -118,6 +118,7 @@ type run struct {
 	profile  worklog.Profile           // what the developer chose to have worked on
 	identity identityOf                // whom a project is read as
 	off      map[string]config.Project // the projects switched off (Set.Off)
+	declared []string                  // the projects of the worklog's config (Set.Declared)
 	changed  func()                    // told of what keeps bosun active
 	renewed  func() error              // ends the renewals that startRenewing started, for finish
 }
@@ -167,7 +168,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 		return errors.Join(err, r.finish(ctx))
 	}
 	r.cfg, r.unlisted, r.profile, r.identity = set.Config, set.Unlisted != nil, set.Profile, set.Identity
-	r.off = set.Off
+	r.off, r.declared = set.Off, set.Declared
 	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
@@ -190,7 +191,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := r.unlessHeld(h, passRefresh, func(held map[string]bool) error { return r.refreshNote(ctx, held) })
+	refreshErr := r.refreshNote(ctx, h[passRefresh]) // it covers every record, so no hold is all it has
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		r.unlessHeld(h, passMerge, func(held map[string]bool) error { return r.mergePass(ctx, held) }),
 		r.unlessHeld(h, passDispatch, func(held map[string]bool) error { return r.dispatchPass(ctx, failing, held, qm) }))

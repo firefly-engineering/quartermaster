@@ -58,7 +58,10 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	rec, s := d.reconciler(date), d.records()
 	rec.Skip = func(repo string) bool { return slices.Contains(in.SkipIdentities, d.Config.IdentityOf(repo).Name) }
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
-	budget := rec.BudgetWarnings(ctx)
+	var budget []string
+	if !slices.Contains(in.SkipIdentities, "") { // the budget read is the default identity's
+		budget = rec.BudgetWarnings(ctx)
+	}
 	plan := rec.Gather(ctx, recs)
 	if err := plan.Err(); err != nil {
 		return RefreshOutput{}, plan.Interrupted(err)

@@ -34,17 +34,27 @@ type readsGitHub struct {
 var passes = []readsGitHub{
 	{passMerge, func(p config.Project) bool { return p.AutoMerge != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL}},
 	{passDispatch, func(p config.Project) bool { return p.Dispatch != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL, tracker.Search}},
-	{passRefresh, func(p config.Project) bool { return p.AutoMerge != nil || p.Dispatch != nil }, []tracker.Resource{tracker.Core, tracker.GraphQL}},
+	{passRefresh, worksOn, []tracker.Resource{tracker.Core, tracker.GraphQL}},
 }
+
+// worksOn reports whether the merge or the dispatch pass works on p.
+func worksOn(p config.Project) bool { return p.AutoMerge != nil || p.Dispatch != nil }
 
 // holds is, by pass, the projects that the pass leaves alone this tick. The refresh, which reads the records
 // of any project, is given their identities (identitiesOf).
 type holds map[passName]map[string]bool
 
-// projectsOf is the projects that pass name works on, sorted.
+// projectsOf is the projects that pass name works on, sorted. The refresh, when it runs, works on those the
+// worklog's config declares too, with a pass or not, a table of an owner's among them as `<owner>/*`.
 func (r *run) projectsOf(name passName) []string {
 	i := slices.IndexFunc(passes, func(p readsGitHub) bool { return p.name == name })
-	return projectsWith(r.cfg.Projects, passes[i].of)
+	repos := projectsWith(r.cfg.Projects, passes[i].of)
+	if name == passRefresh && len(repos) > 0 {
+		repos = append(repos, r.declared...)
+		slices.Sort(repos)
+		repos = slices.Compact(repos)
+	}
+	return repos
 }
 
 // unheld is the projects that pass name works on, without those held.
@@ -78,9 +88,10 @@ func (r *run) identitiesOf(held map[string]bool) []string {
 }
 
 // holdForBudget reads, before the passes, the remaining rate-limit budget of each GitHub identity that a
-// project with a pass uses, which costs none, and returns the projects each pass is to leave alone: those of
-// an identity with a resource the pass draws on below [github] budget_floor. low says that every identity in
-// use is held in some pass, so that bosun has no reason to hurry.
+// project of theirs uses, the refresh's included, which costs none, and returns the projects each pass is to
+// leave alone: those of an identity with a resource the pass draws on below [github] budget_floor. low says
+// that every identity of a project that the merge or dispatch pass works on is held in some pass, so that
+// bosun has no reason to hurry.
 //
 // It prints one line and raises one event for each identity held; the event belongs to no project. It
 // clears the event of an identity whose every resource is above the floor, and of one that no project uses,
@@ -103,6 +114,10 @@ func (r *run) holdForBudget(ctx context.Context) (h holds, low bool) {
 		return nil, false // no project has a pass
 	}
 	slices.Sort(names)
+	works := map[string]bool{} // the identities of the projects that the merge or dispatch pass works on
+	for _, repo := range projectsWith(r.cfg.Projects, worksOn) {
+		works[r.identityName(repo)] = true
+	}
 	h, low = holds{}, len(names) > 0
 	gh := r.gh(nil, r.identity)
 	var unknown []string
@@ -110,12 +125,12 @@ func (r *run) holdForBudget(ctx context.Context) (h holds, low bool) {
 		_, run := gh(users[name])
 		budgets, err := tracker.ReadBudgets(ctx, run)
 		if err != nil {
-			unknown, low = append(unknown, name), false
+			unknown, low = append(unknown, name), low && !works[name]
 			_, _ = fmt.Fprintf(r.out, "bosun: GitHub rate-limit budget%s unknown, running the passes: %v\n", ofIdentity(name, false), err)
 			continue
 		}
 		if !r.holdIdentity(h, name, len(names) > 1, budgets, floor) {
-			low = false
+			low = low && !works[name]
 			r.ev.Clear(events.BudgetKind(name), "")
 		}
 	}
@@ -130,7 +145,8 @@ func (r *run) holdForBudget(ctx context.Context) (h holds, low bool) {
 
 // holdIdentity adds to h the projects of identity name, for each pass that draws on a resource of budgets
 // below floor, says so and raises the identity's event. It reports whether there was one. shared says that
-// the projects use another identity too.
+// the projects use another identity too. The line names the projects that the merge or dispatch pass leaves
+// alone, not the refresh's, which may be every one the worklog declares.
 func (r *run) holdIdentity(h holds, name string, shared bool, budgets tracker.Budgets, floor int) bool {
 	mine := func(repo string) bool { return r.identityName(repo) == name }
 	var skipped, repos []string
@@ -141,7 +157,10 @@ func (r *run) holdIdentity(h holds, name string, shared bool, budgets tracker.Bu
 		if len(l) == 0 || len(of) == 0 {
 			continue
 		}
-		skipped, repos = append(skipped, string(p.name)), append(repos, of...)
+		skipped = append(skipped, string(p.name))
+		if p.name != passRefresh {
+			repos = append(repos, of...)
+		}
 		for _, low := range l {
 			if !slices.ContainsFunc(lows, func(o tracker.Low) bool { return o.Resource == low.Resource }) {
 				lows = append(lows, low)
@@ -158,7 +177,10 @@ func (r *run) holdIdentity(h holds, name string, shared bool, budgets tracker.Bu
 		return false
 	}
 	whose := ""
-	if shared {
+	switch {
+	case len(repos) == 0:
+		whose = " of its projects"
+	case shared:
 		slices.Sort(repos)
 		whose = " of " + strings.Join(slices.Compact(repos), ", ")
 	}

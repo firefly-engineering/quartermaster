@@ -28,8 +28,10 @@ Before any pass, `tick` reads GitHub's remaining rate-limit budget with
 on those and `search`. bosun does not read the response headers of its own calls.
 
 Each GitHub identity ([spec §3](spec.md#3-configuration)) has a budget of its own. `tick` makes one read for
-each identity that a project with a pass uses, as that identity; the default one is read only if a project
-uses it.
+each identity in use, as that identity: those of the projects with a pass, and, as `refresh` covers every record,
+those of the other projects that the worklog's config declares. The default one is read only if one of these projects
+uses it: the calls `refresh` makes for a project that the worklog's config does not declare, which are the default
+identity's, are otherwise not held.
 
 A pass that draws on a resource with less than the floor left is skipped for the tick, with one
 line: `bosun: GitHub rate-limit budget is low (core 100/5000 left, resets 15:00 UTC): skipping the
@@ -45,7 +47,8 @@ several. The passes run for the others, and leave a held project as it is:
   those switched off or in no config included;
 - a Linear issue [with no repo](#a-linear-issue-with-no-repo) whose first candidate is held waits with it.
 
-With every project of a pass held, the pass does not run at all.
+With every project of a pass held, the merge or dispatch pass does not run at all. `refresh` runs whatever is held,
+since it covers the records of every project: with every identity held, it still reconciles those that name none.
 
 ```toml
 [github]
@@ -54,14 +57,15 @@ budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the 
 
 A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
 answer that is not JSON) holds nothing of its identity: bosun prints `GitHub rate-limit budget unknown, running the
-passes` and goes on, since the passes report a missing `gh` themselves. The worklog's `refresh` is held like a pass, since it reads GitHub too. The hold is the [`budget`
+passes` and goes on, since the passes report a missing `gh` themselves. The hold is the [`budget`
 event](#events), one for each identity, which belongs to no project: its record is of kind `event` with no repo
 ([spec §4.5](spec.md#45-records)), closed by a later tick that finds every resource of the identity above
 the floor, or no project that uses it. A budget that cannot be read leaves its event as it is, and so does an
 owner whose repos cannot be listed the event of an identity that no other project uses.
 
 The worklog's `refresh` shares the reader (`internal/tracker`), but warns instead of skipping, since
-the developer invoked it: a `warnings` line when a resource is below 10%, and it runs as usual.
+the developer invoked it: a `warnings` line when a resource of the default identity is below 10%, and it runs as usual. It gives none when
+`skip_identities` has that identity.
 
 ## The pass lock
 
@@ -156,7 +160,7 @@ A tick that sees nothing leaves the time alone.
 While active, a watched PR's [backoff](#backoff) is not consulted: every one is re-checked at
 each full tick. An unchanged one keeps its schedule, which resumes when bosun goes idle.
 
-A tick that finds the budget of every GitHub identity in use under [`budget_floor`](#the-rate-limit-budget)
+A tick that finds the budget of every GitHub identity that the merge and dispatch passes use under [`budget_floor`](#the-rate-limit-budget)
 leaves the pace idle, whatever the activity, until a tick finds one above. A wake and a report are still served.
 
 ## The ETag cache

@@ -99,13 +99,14 @@ func TestHeldProjectsAgentsCount(t *testing.T) {
 	f.calls.lack(t, "worklog dispatch ")
 }
 
-// With every identity low no pass runs, each has its event, and bosun does not hurry; with one low it does.
+// With every identity low neither pass runs, the refresh leaves both alone and still covers the other records,
+// each has its event, and bosun does not hurry; with one low it does.
 func TestEveryIdentityLow(t *testing.T) {
 	t.Parallel()
 	f := twoLogins(t, low, low)
 	f.mustRun()
-	f.calls.want(t, `item {"id":"bosun-budget"`, `item {"id":"bosun-budget-as-work"`)
-	f.calls.lack(t, "worklog refresh", "worklog dispatch", "api repos/", "issue list")
+	f.calls.want(t, `item {"id":"bosun-budget"`, `item {"id":"bosun-budget-as-work"`, `worklog refresh {"skip_identities":["","work"]}`)
+	f.calls.lack(t, "worklog dispatch", "api repos/", "issue list")
 
 	for _, tt := range []struct {
 		workBudget string
@@ -141,7 +142,9 @@ func TestBudgetEventsSettle(t *testing.T) {
 	f.calls.lack(t, closes("bosun-budget-again-2"), closes("bosun-budget-as-work"), `item {"id":"bosun-budget-as-work"`)
 
 	// No project uses the default identity: its budget is not read, and its event closes.
+	const workOnly = `{"projects":[{"repo":"acme/app","identity":{"name":"work","gh_config_dir":"/work"}}]}`
 	f = twoLogins(t, low, plenty)
+	f.wl.on("projects ", workOnly)
 	f.load(mergeTOML("acme/app"))
 	f.openEvents(open)
 	f.mustRun()
@@ -150,6 +153,7 @@ func TestBudgetEventsSettle(t *testing.T) {
 
 	// An owner whose repos cannot be listed may hide a project of either.
 	f = twoLogins(t, low, plenty)
+	f.wl.on("projects ", workOnly)
 	f.load(mergeTOML("acme/app") + mergeTOML("lost/*"))
 	f.clients.GitHub = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("HTTP 502") }
 	f.openEvents(open)
@@ -158,6 +162,43 @@ func TestBudgetEventsSettle(t *testing.T) {
 	}
 	f.calls.want(t, closes("bosun-budget-as-work"))
 	f.calls.lack(t, closes("bosun-budget-again-2"), closes("bosun-budget-as-gone"))
+}
+
+// The refresh covers the worklog's projects that have no pass, so the budget of an identity that only they use,
+// or only an owner's table, is read too: a low one is held from the refresh and has its event. It neither
+// speeds nor slows the pace, which goes by the identities that the merge and dispatch passes use.
+func TestBudgetOfRefreshOnlyIdentity(t *testing.T) {
+	t.Parallel()
+	const paced = "[pace]\nactive = \"60s\"\nidle = \"5m\"\nhold = \"10m\"\n"
+	for _, tt := range []struct {
+		name, project, budget, workBudget string
+		skip                              string
+		idle                              bool
+	}{
+		{"a project's, low", "acme/app", plenty, low, `{"skip_identities":["work"]}`, false},
+		{"an owner's, low", "acme/*", plenty, low, `{"skip_identities":["work"]}`, false},
+		{"the passes' one low", "acme/app", low, plenty, `{"skip_identities":[""]}`, true},
+		{"the passes' one low, the other unknown", "acme/app", low, "not JSON", `{"skip_identities":[""]}`, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := twoLogins(t, tt.budget, tt.workBudget)
+			f.wl.on("projects ", `{"projects":[{"repo":"me/app"},{"repo":"`+tt.project+`","identity":{"name":"work","gh_config_dir":"/work"}}]}`)
+			f.load(paced + mergeTOML("me/app"))
+			out := f.mustRun()
+			f.calls.want(t, "worklog refresh "+tt.skip)
+			if got := f.calls.starting("gh@work "); !slices.Equal(got, []string{"gh@work api rate_limit"}) {
+				t.Errorf("work's gh ran %q", got)
+			}
+			if tt.workBudget == low {
+				wantOutput(t, out, "budget of identity work is low (core 100/5000 left", "skipping the refresh pass(es) of its projects until the reset")
+				f.calls.want(t, `item {"id":"bosun-budget-as-work"`, "gh api --paginate repos/me/app/pulls")
+			}
+			if got := pace.Load(f.dir + "/" + pace.File).Low; got != tt.idle {
+				t.Errorf("low = %v, want %v", got, tt.idle)
+			}
+		})
+	}
 }
 
 // The projects switched off are left alone by the refresh with the others of a held identity, their template

@@ -38,8 +38,8 @@ const (
 type State struct {
 	Ended   time.Time `json:"ended"`   // the end of the last full tick
 	Changed time.Time `json:"changed"` // the last tick that saw or made a change
-	// Low is whether that tick found the rate-limit budget of every GitHub identity in use low, which
-	// keeps the pace idle.
+	// Low is whether that tick found the rate-limit budget of every GitHub identity that the merge and
+	// dispatch passes use low, which keeps the pace idle.
 	Low bool `json:"low,omitempty"`
 	// Reports are the hashes, by record id, of the unapplied reports that tick started with: a
 	// report bosun has already ticked for does not call for another.

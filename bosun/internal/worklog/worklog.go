@@ -919,6 +919,16 @@ func (p ProjectConfigs) ElsewhereFor(repo string) bool { return p.infoFor(repo).
 // `<owner>/*` it is that of the owner's table.
 func (p ProjectConfigs) IdentityFor(repo string) identity.Identity { return p.infoFor(repo).Identity }
 
+// Declared is every project the config has, sorted, an owner's table as `<owner>/*`.
+func (p ProjectConfigs) Declared() []string {
+	repos := slices.Collect(maps.Keys(p.Repos))
+	for owner := range p.Wildcards {
+		repos = append(repos, owner+"/*")
+	}
+	slices.Sort(repos)
+	return repos
+}
+
 func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 	if r, ok := lookupFold(p.Repos, repo); ok {
 		return r

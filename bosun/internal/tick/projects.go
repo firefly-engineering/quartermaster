@@ -55,6 +55,9 @@ type Set struct {
 	// Identity is the identity of any project, those that Config lacks included; nil when no pass
 	// needed the worklog's projects, and nothing asks GitHub for one.
 	Identity identityOf
+	// Declared is the projects of the worklog's config, bosun's or not, an owner's table as `<owner>/*`,
+	// sorted; nil when Identity is.
+	Declared []string
 }
 
 // Projects is the projects a tick works on, made from cfg, which is left as it was, in this
@@ -105,7 +108,7 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 	if err != nil {
 		return stop(cfg, err)
 	}
-	set.Identity = pcs.IdentityFor
+	set.Identity, set.Declared = pcs.IdentityFor, pcs.Declared()
 	if set.Profile, err = chosenProfile(ctx, set.Config, src, out); err != nil {
 		return stop(set.Config, err)
 	}
@@ -115,7 +118,7 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 // hasPass reports whether a project of cfg has a dispatch or an auto_merge table: with none, no
 // pass runs, and the worklog is asked about projects only to list those of an <owner>/* table.
 func hasPass(cfg config.Config) bool {
-	return slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil })
+	return slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), worksOn)
 }
 
 // expand is cfg with its <owner>/* tables turned into projects, listed live

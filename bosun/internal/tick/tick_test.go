@@ -142,7 +142,7 @@ func TestTickOpensBackoffBeforeTheBudgetHold(t *testing.T) {
 }
 
 // TestTickHoldsPassesBelowBudgetFloor reads the rate-limit budget: below the floor no pass calls
-// GitHub, one line is printed and one event is raised into the note; once the budget has
+// GitHub, the refresh leaves the identity's projects alone, one line is printed and one event is raised into the note; once the budget has
 // recovered the passes run again and the event closes.
 func TestTickHoldsPassesBelowBudgetFloor(t *testing.T) {
 	t.Parallel()
@@ -152,7 +152,8 @@ func TestTickHoldsPassesBelowBudgetFloor(t *testing.T) {
 
 	f.rest.Set("rate_limit", "", low)
 	wantOutput(t, f.mustRun(), "GitHub rate-limit budget is low (core 100/5000 left", "skipping the auto-merge, refresh pass(es)")
-	f.calls.lack(t, "gh api repos/", "gh api --paginate", "worklog refresh", `"id":"bosun-budget","repo":"o/r"`)
+	f.calls.lack(t, "gh api repos/", "gh api --paginate", `"id":"bosun-budget","repo":"o/r"`)
+	f.calls.want(t, `worklog refresh {"skip_identities":[""]}`)
 	if n := len(f.calls.starting(`worklog item {"id":"bosun-budget","title":"`)); n != 1 {
 		t.Errorf("the event was upserted %d times, want once, naming no project:\n%s", n, f.calls)
 	}
@@ -410,7 +411,7 @@ func TestTickMachines(t *testing.T) {
 }
 
 // TestTickRenews: the tokens of the runs on other machines are renewed by every tick, before anything reads
-// GitHub, one whose refresh is held and one whose projects cannot be made included. What could not be is a line for each run and one event a
+// GitHub, one whose budget is low and one whose projects cannot be made included. What could not be is a line for each run and one event a
 // machine, closed once all are, and does not fail the tick; a renewal that cannot be asked for does.
 func TestTickRenews(t *testing.T) {
 	t.Parallel()
@@ -420,7 +421,7 @@ func TestTickRenews(t *testing.T) {
 	f.rest.Set("rate_limit", "", low)
 	f.wl.on("renew", `{"renewed":["r-3"],"failed":[{"item":"r-1","machine":"shirka","reason":"no route"},{"item":"r-2","machine":"shirka","reason":"no route"}]}`)
 	wantOutput(t, f.mustRun(), "bosun: renew: the tokens of r-1 on machine shirka: no route\n", "the tokens of r-2 on machine shirka")
-	f.calls.lack(t, "worklog refresh")
+	f.calls.want(t, `worklog refresh {"skip_identities":[""]}`)
 	if n := len(f.calls.starting(event)); n != 1 {
 		t.Errorf("%d events, want one:\n%s", n, f.calls)
 	}

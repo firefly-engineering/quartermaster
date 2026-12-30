@@ -1160,6 +1160,32 @@ func TestRefreshUnanswered(t *testing.T) {
 	}
 }
 
+// The warning is of the default identity's budget: there is none when its projects are skipped.
+func TestRefreshBudgetWarning(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, map[string]string{})
+	d.github(t, nil)
+	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		if !slices.Equal(args, []string{"api", "rate_limit"}) {
+			t.Errorf("gh %v", args)
+		}
+		return []byte(`{"resources":{"core":{"limit":5000,"remaining":100,"reset":1}}}`), nil
+	})
+	d.Config.Identity = map[string]identity.Identity{"work": identitytest.LoggedIn(t, "work")}
+	for _, tt := range []struct {
+		skip []string
+		want bool
+	}{{nil, true}, {[]string{"work"}, true}, {[]string{"", "work"}, false}} {
+		out, err := d.refresh(t.Context(), RefreshInput{SkipIdentities: tt.skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(out.Warnings, "\n"), "rate-limit budget is low"); got != tt.want {
+			t.Errorf("skipping %q: warned %v, want %v: %q", tt.skip, got, tt.want, out.Warnings)
+		}
+	}
+}
+
 // The records of a skipped identity's projects stay as they are, whatever GitHub would prove, those of a project
 // that only its owner's table covers too. A name that is no identity's is refused, rather than the projects it was
 // meant for reconciled.
