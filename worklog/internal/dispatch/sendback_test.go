@@ -104,8 +104,8 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	}
 }
 
-// What the summary says of an earlier review is not in what a plain send back is told: it is given neither
-// the comments nor how to answer them.
+// What the summary says of an earlier review is left out of refusal.txt, which names only what
+// stopped the run; any unanswered comments go in the prompt instead.
 func TestSentBackLeavesTheReviewOut(t *testing.T) {
 	t.Parallel()
 	was := runlog.Reviewed{Comments: 2, Unanswered: 1}
@@ -467,4 +467,329 @@ func TestSendBackToldKeepsTheReview(t *testing.T) {
 	if got := f.rec(t, "r-11").DevReview; !got.Equal(want) {
 		t.Errorf("after a plain send back %+v", got)
 	}
+}
+
+// checkPrompt asserts that writes contains every string in want and none in forbid.
+func checkPrompt(t *testing.T, label, writes string, want, forbid []string) {
+	t.Helper()
+	for _, s := range want {
+		if !strings.Contains(writes, s) {
+			t.Errorf("%s lacks %q:\n%s", label, s, writes)
+		}
+	}
+	for _, s := range forbid {
+		if strings.Contains(writes, s) {
+			t.Errorf("%s contains %q:\n%s", label, s, writes)
+		}
+	}
+}
+
+// A replacement fresh dispatch on an unpublished run with unanswered review comments tells only the
+// unanswered ones, keeping each comment's number on the record, with the form of the answers, and leaves
+// the record's review unchanged.
+func TestUnansweredReviewFreshReplacement(t *testing.T) {
+	t.Parallel()
+	for _, resume := range []bool{true, false} {
+		name := "resumed"
+		if !resume {
+			name = "new-session"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.sandboxed(t)
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			rv := &runlog.DevReview{
+				Base: "12", Head: "34",
+				Comments: []runlog.DevComment{
+					{At: "a.go:3", Text: "Why this?", Answer: "It is needed."},
+					{At: "b.go:7", Text: "Handle nil."},
+					{Text: "Add a test."},
+				},
+			}
+			f.set(t, "r-11", func(r *record.Record) {
+				r.State, r.Phase, r.Summary = note.Waiting, record.PhaseStalled, record.StalledPrefix+" idle"
+				r.DevReview = rv.Clone()
+				if !resume {
+					r.Session = ""
+				}
+			})
+			f.rex.ClearCalls()
+
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			checkPrompt(t, "prompt", f.rex.Writes(),
+				[]string{"2. b.go:7: Handle nil.", "3. Add a test.", publish.AnswersFormat()},
+				[]string{"Why this?", "It is needed.", "\n1. "})
+			got := f.rec(t, "r-11").DevReview
+			if !got.Equal(rv) {
+				t.Errorf("review changed: %+v, want %+v", got, rv)
+			}
+			// An answer for number 2 lands on comment 2, leaving comment 1's answer intact.
+			answered := publish.ApplyAnswers(got, []publish.CommentAnswer{{Comment: 2, Answer: "Checked nil."}})
+			if answered == nil || answered.Comments[0].Answer != "It is needed." ||
+				answered.Comments[1].Answer != "Checked nil." || answered.Comments[2].Answer != "" {
+				t.Errorf("applied answers: %+v", answered)
+			}
+		})
+	}
+}
+
+// A plain send back tells the unanswered comments of an unpublished run's review with their numbers
+// and the answers form, without repeating them when a review send-back already listed them.
+func TestUnansweredReviewSendBack(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	rv := &runlog.DevReview{
+		Base: "12", Head: "34",
+		Comments: []runlog.DevComment{
+			{At: "a.go:3", Text: "Why this?", Answer: "It is needed."},
+			{At: "b.go:7", Text: "Handle nil."},
+		},
+	}
+	stop := func() {
+		was := rv.Since("34")
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Summary = note.Waiting, record.ToReviewPrefix+" deny: .github/x. "+viewmodel.Again(was)
+			r.Refuse(publish.GateDeny, "", &runlog.Refusal{Count: 1, Base: "12", Head: "34", Reviewed: was})
+			r.DevReview = rv.Clone()
+		})
+	}
+	stop()
+	f.rex.ClearCalls()
+
+	res, err := f.d.SendBack(context.Background(), date, "r-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPrompt(t, "plain send back", f.rex.Writes(),
+		[]string{"2. b.go:7: Handle nil.", publish.AnswersFormat()},
+		[]string{"Why this?", "It is needed.", "\n1. "})
+	if b, err := os.ReadFile(filepath.Join(res.Workspace, publish.RefusalFile)); err != nil || string(b) != "deny: .github/x\n" {
+		t.Errorf("refusal %q, %v", b, err)
+	}
+	if got := f.rec(t, "r-11").DevReview; !got.Equal(rv) {
+		t.Errorf("review changed: %+v, want %+v", got, rv)
+	}
+
+	// A review send-back already carries the comments and answers format, so neither is repeated.
+	stop()
+	f.rex.ClearCalls()
+	if _, err := f.d.SendBackTold(context.Background(), date, "r-11", "I reviewed it.\n\n1. b.go:7: Handle nil.\n",
+		[]runlog.DevComment{{At: "b.go:7", Text: "Handle nil."}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(f.rex.Writes(), publish.AnswersFormat()); n != 1 {
+		t.Errorf("review send-back has AnswersFormat %d times, want 1:\n%s", n, f.rex.Writes())
+	}
+}
+
+// A conflict send-back tells the comments left unanswered after the conflicting report's own answers
+// are applied, keeping their numbers on the record and leaving the refreshed review unchanged.
+func TestUnansweredReviewSendBackConflict(t *testing.T) {
+	t.Parallel()
+	f, _ := conflictFixture(t)
+	initial := &runlog.DevReview{
+		Base: "12", Head: "34",
+		Comments: []runlog.DevComment{
+			{At: "a.go:3", Text: "Why this?"},
+			{At: "b.go:7", Text: "Handle nil."},
+		},
+	}
+	f.set(t, "r-11", func(r *record.Record) {
+		r.DevReview = initial.Clone()
+	})
+	refreshed := publish.ApplyAnswers(initial, []publish.CommentAnswer{{Comment: 1, Answer: "It is needed."}})
+	c := conflictRun("abcdef")
+	c.Refresh = func(r *record.Record) error {
+		r.DevReview = refreshed.Clone()
+		return nil
+	}
+	if _, err := f.d.SendBackConflict(context.Background(), date, c); err != nil {
+		t.Fatal(err)
+	}
+	checkPrompt(t, "conflict send back", f.rex.Writes(),
+		[]string{"2. b.go:7: Handle nil.", publish.AnswersFormat()},
+		[]string{"Why this?", "It is needed.", "\n1. "})
+	if got := f.rec(t, "r-11").DevReview; !got.Equal(refreshed) {
+		t.Errorf("review changed: %+v, want %+v", got, refreshed)
+	}
+}
+
+// With no review, with every comment answered, on a published run, or in a new checkout (or a new
+// VM guest after the previous guest was lost) without the reviewed commits, no review comments or
+// answers format are added to the prompt.
+func TestUnansweredReviewOmitted(t *testing.T) {
+	t.Parallel()
+	answered := &runlog.DevReview{
+		Base: "12", Head: "34",
+		Comments: []runlog.DevComment{
+			{At: "a.go:3", Text: "Why this?", Answer: "It is needed."},
+			{At: "b.go:7", Text: "Handle nil.", Answer: "Done."},
+		},
+	}
+	open := &runlog.DevReview{
+		Base: "12", Head: "34",
+		Comments: []runlog.DevComment{{At: "b.go:7", Text: "Handle nil."}},
+	}
+
+	// All comments answered produces the exact same prompt as no review at all, across all three paths.
+	promptOf := func(t *testing.T, writes string) string {
+		t.Helper()
+		const marker = "paste w1/p10 "
+		i := strings.LastIndex(writes, marker)
+		if i < 0 {
+			t.Fatalf("no second paste in:\n%s", writes)
+		}
+		return writes[i:]
+	}
+	t.Run("all-answered-fresh", func(t *testing.T) {
+		t.Parallel()
+		run := func(rv *runlog.DevReview) string {
+			f := newFixture(t)
+			f.sandboxed(t)
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.set(t, "r-11", func(r *record.Record) {
+				r.State, r.Phase, r.Summary = note.Waiting, record.PhaseStalled, record.StalledPrefix+" idle"
+				r.DevReview = rv.Clone()
+			})
+			f.rex.ClearCalls()
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			return promptOf(t, f.rex.Writes())
+		}
+		if got, want := run(answered), run(nil); got != want {
+			t.Errorf("all-answered prompt differs from no-review:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("all-answered-sendback", func(t *testing.T) {
+		t.Parallel()
+		run := func(rv *runlog.DevReview) string {
+			f := newFixture(t)
+			f.sandboxed(t)
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.set(t, "r-11", func(r *record.Record) {
+				r.State, r.Summary = note.Waiting, record.ToReviewPrefix+" deny: .github/x"
+				r.Refuse(publish.GateDeny, "", &runlog.Refusal{Count: 1, Base: "12", Head: "34"})
+				r.DevReview = rv.Clone()
+			})
+			f.rex.ClearCalls()
+			if _, err := f.d.SendBack(context.Background(), date, "r-11"); err != nil {
+				t.Fatal(err)
+			}
+			return promptOf(t, f.rex.Writes())
+		}
+		if got, want := run(answered), run(nil); got != want {
+			t.Errorf("all-answered send back differs from no-review:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("all-answered-conflict", func(t *testing.T) {
+		t.Parallel()
+		run := func(rv *runlog.DevReview) string {
+			f, _ := conflictFixture(t)
+			f.set(t, "r-11", func(r *record.Record) { r.DevReview = rv.Clone() })
+			if _, err := f.d.SendBackConflict(context.Background(), date, conflictRun("abcdef")); err != nil {
+				t.Fatal(err)
+			}
+			return promptOf(t, f.rex.Writes())
+		}
+		if got, want := run(answered), run(nil); got != want {
+			t.Errorf("all-answered conflict differs from no-review:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("new-checkout", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		first, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Phase, r.Summary = note.Waiting, record.PhaseStalled, record.StalledPrefix+" idle"
+			r.DevReview = open.Clone()
+		})
+		if err := os.RemoveAll(first.Workspace); err != nil {
+			t.Fatal(err)
+		}
+		f.rex.ClearCalls()
+
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Reused {
+			t.Fatal("expected a new checkout")
+		}
+		checkPrompt(t, "new checkout prompt", f.rex.Writes(), nil, []string{"Handle nil.", publish.AnswersFormat()})
+		if got := f.rec(t, "r-11").DevReview; !got.Equal(open) {
+			t.Errorf("review changed: %+v, want %+v", got, open)
+		}
+	})
+	t.Run("guest-gone", func(t *testing.T) {
+		t.Parallel()
+		g := newFixture(t).inGuests(t)
+		if _, err := g.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		g.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Phase, r.Summary = note.Waiting, record.PhaseStalled, record.StalledPrefix+" idle"
+			r.DevReview = open.Clone()
+		})
+		// While the guest stays, a replacement fresh dispatch gets the unanswered comments.
+		g.rex.ClearCalls()
+		if _, err := g.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		checkPrompt(t, "kept guest prompt", g.rex.Writes(), []string{"1. b.go:7: Handle nil.", publish.AnswersFormat()}, nil)
+
+		// Once the guest is gone, a replacement fresh dispatch starts over in a new guest and is not told them.
+		g.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Phase, r.Summary = note.Waiting, record.PhaseStalled, record.StalledPrefix+" idle"
+		})
+		if _, err := g.vm.StopGuest(context.Background(), "o/r", "issue-11"); err != nil {
+			t.Fatal(err)
+		}
+		g.rex.ClearCalls()
+		if _, err := g.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		checkPrompt(t, "new guest prompt", g.rex.Writes(), nil, []string{"Handle nil.", publish.AnswersFormat()})
+		if got := g.rec(t, "r-11").DevReview; !got.Equal(open) {
+			t.Errorf("review changed: %+v, want %+v", got, open)
+		}
+	})
+	t.Run("published", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Phase, r.Summary = note.InReview, record.PhasePublished, "in review: https://github.com/o/r/pull/1"
+			r.DevReview = open.Clone()
+		})
+		f.rex.ClearCalls()
+
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		checkPrompt(t, "published run prompt", f.rex.Writes(), nil, []string{"Handle nil.", publish.AnswersFormat()})
+		if got := f.rec(t, "r-11").DevReview; got != nil {
+			t.Errorf("published run kept review: %+v", got)
+		}
+	})
 }

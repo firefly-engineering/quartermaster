@@ -50,6 +50,7 @@ func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string, com
 type back struct {
 	instruction string
 	files       map[string][]byte // launch.files
+	told        bool              // the developer's review comments and answers form are in instruction already
 	review      *runlog.DevReview // the review it is sent back by, nil for none
 	// refresh is set for a run the publisher sends back on its own: it makes the record the claim reads
 	// the one to claim (ConflictRun.Refresh, then the move to a state that can be). summary is the claim's.
@@ -124,8 +125,8 @@ func unjudged(rec *record.Record) bool {
 
 // refusalText is what publish.RefusalFile says: the publisher's reason, which names one file at most,
 // then what the developer was asked about and it leaves out, so the agent is not refused again for it.
-// The files are quoted, by their own names. What the summary adds of an earlier review is left out: the
-// agent is given neither its comments nor how to answer them here.
+// The files are quoted, by their own names. What the summary adds of an earlier review is left out:
+// that file names what stopped the run, and any unanswered comments go in the prompt instead.
 func refusalText(rec *record.Record) string {
 	var text strings.Builder
 	f := rec.Refusal
@@ -156,7 +157,7 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 		return nil, err
 	}
 	// With nothing blocking, AskedFile is removed: an earlier response's may still be there.
-	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(refusalText(rec)), publish.AskedFile: blocking}}
+	b := &back{told: told != "", files: map[string][]byte{publish.RefusalFile: []byte(refusalText(rec)), publish.AskedFile: blocking}}
 	var text strings.Builder
 	if told != "" {
 		fmt.Fprintf(&text, "This work was done already, in this checkout. %s\n\nWhy it needed my review before it is published is in `%s`: undo nothing for that alone, only where a comment asks for it. ",
@@ -181,4 +182,32 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 	text.WriteString(keepToBookmarks)
 	b.instruction = text.String()
 	return b, nil
+}
+
+// unansweredComments is what a later worker continuing an unpublished run is told of the
+// developer's review comments that still have no answer, keeping each comment's number on the
+// record, with how to answer them in its report. "" when rv is nil or every comment is answered.
+func unansweredComments(rv *runlog.DevReview) string {
+	if rv == nil {
+		return ""
+	}
+	var b strings.Builder
+	for i, c := range rv.Comments {
+		if c.Answer != "" {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("My earlier review of this work has comments that have not been answered yet. Address them; a line is where it was in the change then.\n")
+		}
+		at := ""
+		if c.At != "" {
+			at = c.At + ": "
+		}
+		fmt.Fprintf(&b, "\n%d. %s%s\n", i+1, at, strings.TrimSpace(c.Text))
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	b.WriteString("\n" + publish.AnswersFormat())
+	return b.String()
 }

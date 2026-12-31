@@ -685,6 +685,17 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				return err
 			}
 		}
+		// Any later worker continuing an unpublished run's reviewed checkout gets the comments
+		// still unanswered, keeping their numbers on the record; a review send-back already told them.
+		continues := l.goesOn || rec.WS == ws && (res.Reused || l.kept) && !a.line.Fresh
+		if from != nil {
+			continues = brought
+		}
+		if continues && published(a.Harness) && (j.back == nil || !j.back.told) {
+			if open := unansweredComments(claimed.DevReview); open != "" {
+				l.prompt += "\n\n" + open
+			}
+		}
 		// The claim cleared the hash of the report applied, so one still there would be taken for the new
 		// run's. It goes last of the claim and before the agent is told: a process that dies between the two
 		// leaves a report to judge again, and nobody at work on its commits.

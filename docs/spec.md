@@ -2140,7 +2140,14 @@ the report. The summary and the question of the next stop say that the run was r
   comments count as any, then asks again. New comments send the run back as before, and the comments of the last review that have no answer go
   with them, listed after them and kept with them on the record, so none is dropped unanswered. An answered one is not repeated.
 
-*Send back* gives the worker what stopped the run alone, without what the summary says of the review: it brings no comment to answer.
+Every later worker dispatch of a published run while it is not published yet — a replacement `fresh`
+dispatch, a plain *send back*, or the publisher's conflict send-back ([§9.2]) — that goes on in the
+run's existing checkout is told the comments of `dev_review` that still have no answer, each keeping its
+number on the record, with the form of the answers; answered comments and earlier workers' answers are
+left out, and the record's `dev_review` is unchanged. A dispatch into a new checkout without the
+reviewed commits, or one with no review or every comment answered, is not told them, nor is a later
+stage (reviewer, responder or rework). `.quartermaster/refusal.txt` of a *send back* still leaves out
+what the summary says of the earlier review.
 
 Its tab closes when the program ends (`--hold`): after a failure, or a warning of the publish or the dispatch, once
 enter is pressed.
@@ -2762,7 +2769,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
      reported again, unchanged if they stand, rather than for a change. One sent back by its review is told the developer's
      comments, each with where it is, to answer each in its report ([§9.1], *The second and later stops*), and to undo nothing for what stopped it alone, unless a comment asks for it; with open `blocking`
-     items too, that a comment wins over one it contradicts. A run whose checkout is
+     items too, that a comment wins over one it contradicts. A plain *send back*, a conflict send-back,
+     and any replacement `fresh` dispatch continuing in the run's existing checkout while it is
+     unpublished also tell the unanswered comments of `dev_review` ([§9.1], *The second and later stops*).
+     A run whose checkout is
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.
      **A conflict with trunk.** Before a run's first publish, and before a reviewer is started for it, the
