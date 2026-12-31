@@ -71,6 +71,9 @@ const (
 	KeyGate        = "gate"
 	KeyStopped     = "reviewer_stopped"
 	KeyRefusal     = "refusal"
+	KeyHeldReason  = "held_reason"
+	KeyHeldSince   = "held_since"
+	KeyOverdue     = "hold_overdue"
 	KeyBranch      = "branches"
 	KeyForced      = "forced"
 	KeyFollow      = "followups"
@@ -375,6 +378,9 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
 	set(setRefusal(m, r.Refusal))
+	set(setStr(m, KeyHeldReason, r.HeldReason, false))
+	set(setStr(m, KeyHeldSince, r.HeldSince, false))
+	set(setBool(m, KeyOverdue, r.HoldOverdue))
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
 	set(setFollowups(m, r.Followups))
@@ -456,7 +462,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyTicketPoint, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyHeldReason, KeyHeldSince, KeyOverdue, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyTicketPoint, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

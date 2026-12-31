@@ -58,6 +58,8 @@ const (
 	waitingActionFormula = "waiting_action"
 	// sendBackFormula is the second choice of a run to review, beside the action, its first.
 	sendBackFormula = "send_back"
+	// heldFormula says that a run's publish is held, since when and why.
+	heldFormula = "held"
 	// The day views' own columns, under their own names for the same reason.
 	dayItemFormula    = "day_item"
 	dayPRFormula      = "day_pr"
@@ -74,6 +76,7 @@ const (
 	formulaInView     = formulaPrefix + inViewFormula
 	formulaWait       = formulaPrefix + waitingActionFormula
 	formulaSendBack   = formulaPrefix + sendBackFormula
+	formulaHeld       = formulaPrefix + heldFormula
 	formulaDayItem    = formulaPrefix + dayItemFormula
 	formulaDayPR      = formulaPrefix + dayPRFormula
 	formulaDayDropped = formulaPrefix + dayDroppedFormula
@@ -255,10 +258,18 @@ func sendBack() string {
 		record.KeyRun, chooses(), forceable(), choiceLink(viewmodel.VerbSendBack, iconSendBack))
 }
 
-// asks and blocked are the two ways a record waits on the developer, the parts of
-// record.WaitsOnDeveloper: by its phase, or by its pane.
+// asks, overdue and blocked are the ways a record waits on the developer, the parts of
+// record.WaitsOnDeveloper: by its phase, by a publish held for too long, or by its pane.
 func asks() string {
 	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting), asked(), refused())
+}
+
+// overdue is a publish held for so long that it is the developer's to resolve.
+func overdue() string { return record.KeyOverdue + " == true" }
+
+// held is the formula of the column that tells a run whose publish is held from one an agent works on.
+func held() string {
+	return fmt.Sprintf("if(%[1]s.isEmpty(), \"\", \"publish held \" + date(%[1]s).relative() + \": \" + %[2]s)", record.KeyHeldSince, textOf(record.KeyHeldReason))
 }
 
 func blocked() string { return record.KeyBlocked + " == true" }
@@ -275,11 +286,12 @@ func jumps() string {
 }
 
 // ask is what a row of *Waiting on you* asks: the question of a stopped run, or its choices and the
-// summary in full where the record does not keep its refusal, else the summary, or
+// summary in full where the record does not keep its refusal, what to check of a held publish, else the summary, or
 // viewmodel.AskBlocked.
 func ask() string {
 	old := fmt.Sprintf("if(%s, %q, %q) + \". \" + %s", forceable(), viewmodel.AskReview, viewmodel.AskSendBack, textOf(record.KeySummary))
-	return fmt.Sprintf("if(%s, %s, if(%s, %s, %q))", chooses(), question(old), asks(), record.KeySummary, viewmodel.AskBlocked)
+	return fmt.Sprintf("if(%s, %s, if(%s, %q + %s + %q, if(%s, %s, %q)))", chooses(), question(old),
+		overdue(), viewmodel.AskHeld, textOf(record.KeyHeldReason), viewmodel.AskHeldDoes, asks(), record.KeySummary, viewmodel.AskBlocked)
 }
 
 // question is the twin of the view model's: what a stopped run asks, by its gate, or the expression
@@ -401,7 +413,7 @@ func waitingView() view {
 	return view{
 		Type: "table", Name: viewmodel.SectionWaiting,
 		Filters: &filter{And: append(append([]string{viewed}, open()...), notEvent(),
-			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
+			fmt.Sprintf("(%s || %s || %s)", asks(), overdue(), blocked()))},
 		Order: []string{formulaWait, formulaSendBack, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
 			formulaWait: 130, formulaSendBack: 150, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
@@ -443,11 +455,11 @@ func dayDropped() string {
 	return fmt.Sprintf("if(%s, \"dropped: \" + %s, \"\")", is(record.KeyState, note.Dropped), textOf(record.KeySummary))
 }
 
-// dayWhy is why a record waits on the developer, "" for one that does not: its summary, else its
+// dayWhy is why a record waits on the developer, "" for one that does not: what holds its publish, else its summary, else its
 // agent's prompt, else its kind, since a triage or a manual action often has no summary.
 func dayWhy() string {
-	return fmt.Sprintf("if((%s || %s) && %s.isEmpty() == false, %s, if(%s, %q, if(%s, %s, \"\")))",
-		asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), viewmodel.AskBlocked, waitsByKind(), record.KeyKind)
+	return fmt.Sprintf("if(%s, %s, if((%s || %s) && %s.isEmpty() == false, %s, if(%s, %q, if(%s, %s, \"\"))))",
+		overdue(), textOf(record.KeyHeldReason), asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), viewmodel.AskBlocked, waitsByKind(), record.KeyKind)
 }
 
 // dayViews are the views a day's note embeds, in its sections' order.
@@ -478,12 +490,12 @@ func dayViews() []view {
 func build(cfg config.Config) base {
 	// The summary is plain prose (record.SetSummary): Bases would show a link inside it as raw
 	// Markdown. What it linked to is in the pr and links columns.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeyStage, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeyStage, formulaHeld, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
 		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320, formulaPR: 90,
 		notePrefix + record.KeyLinks: 160, formulaModel: 140, formulaAge: 120,
-		notePrefix + record.KeyStage: 90,
+		notePrefix + record.KeyStage: 90, formulaHeld: 260,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: append([]string{viewed}, and...)}, Order: cols, ColumnSize: sizes}
@@ -508,6 +520,7 @@ func build(cfg config.Config) base {
 
 			waitingActionFormula: action(),
 			sendBackFormula:      sendBack(),
+			heldFormula:          held(),
 
 			dayItemFormula:    dayItem(),
 			dayPRFormula:      dayPR(),

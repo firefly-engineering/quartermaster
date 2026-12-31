@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -201,6 +202,14 @@ func (all Deps) Settle(ctx context.Context, rec *record.Record, members []*recor
 		return res, nil
 	}
 	return d.write(ctx, o, ask, res)
+}
+
+// now is the time by the clock the records are stamped from.
+func (d Deps) now() time.Time {
+	if d.Store != nil && d.Store.Now != nil {
+		return d.Store.Now()
+	}
+	return time.Now()
 }
 
 // lockRun takes the run lock (spec §7) and returns the function that releases it.
@@ -517,7 +526,7 @@ func (d under) judge(ctx context.Context, rec *record.Record, members []*record.
 	if o.stale || retry && reason != "" {
 		return nil
 	}
-	if ask.Publish || o.sent != nil || len(o.followups) > 0 || o.phase != rec.Phase || o.to != rec.State || o.gate != "" && o.gate != rec.Gate {
+	if ask.Publish || o.sent != nil || len(o.followups) > 0 || o.phase != rec.Phase || o.to != rec.State || o.gate != "" && o.gate != rec.Gate || o.hold != nil && o.hold.changes(rec) {
 		return o
 	}
 	return nil

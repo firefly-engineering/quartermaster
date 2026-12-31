@@ -58,7 +58,7 @@ var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyStage, record.KeyOldPublish,
-	record.KeyBranch, record.KeyForced, record.KeyGate, record.KeyRefusal, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
+	record.KeyBranch, record.KeyForced, record.KeyGate, record.KeyRefusal, record.KeyHeldReason, record.KeyHeldSince, record.KeyOverdue, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
@@ -83,7 +83,7 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 func TestDayWhyWithoutSummary(t *testing.T) {
 	t.Parallel()
 	got := dayWhy()
-	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + viewmodel.AskBlocked + `", if(` + waitsByKind() + `, kind, "")))`
+	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + viewmodel.AskBlocked + `", if(` + waitsByKind() + `, kind, ""))))`
 	if !strings.HasSuffix(got, fallback) {
 		t.Errorf("day_why is\n%s\nwant it to end in\n%s", got, fallback)
 	}

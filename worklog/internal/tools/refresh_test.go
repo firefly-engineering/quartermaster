@@ -808,7 +808,10 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	t.Parallel()
 	const agentLine = "Couldn't sign message (signer): agent refused operation"
 	d := reportedRun(t, errors.New("Signing error\n"+agentLine))
-	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine}}
+	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine,
+		Repo: "o/r", Why: "the signing agent refused to sign", Since: "2026-12-24 10:00:00"}}
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.Local)
+	d.Now = func() time.Time { return at }
 	out1, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
@@ -830,6 +833,19 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	}
 	if head2 := len(d.commits(t)); head2 != head1 {
 		t.Errorf("second refresh made a vault commit: %d -> %d commits", head1, head2)
+	}
+
+	// Past the default of [refresh] held_after it is overdue, written once.
+	at = at.Add(31 * time.Minute)
+	wantHeld[0].Overdue = true
+	for i, writes := range []bool{true, false} {
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+		if err != nil || out.Changed != writes || !slices.Equal(out.Held, wantHeld) {
+			t.Fatalf("overdue refresh %d: %v, %+v", i+1, err, out)
+		}
+	}
+	if v, err := recordView(d.rec(t, "r-7")); err != nil || !v.HoldOverdue {
+		t.Errorf("read says %+v, %v", v, err)
 	}
 }
 

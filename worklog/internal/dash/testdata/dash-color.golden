@@ -42,7 +42,10 @@ Budgets (2026-12-20 08:59 UTC):
 \x1b[2m     acme/api · waiting 4d\x1b[m
      question: a queue or a table?
 
-\x1b[1;36m== In progress: 1 ==\x1b[m
+\x1b[1;36m== In progress: 2 ==\x1b[m
+  🔄 Sign the release notes  \x1b[35m[discuss]\x1b[m
+\x1b[2m     acme/web · stage publish · publish held 5m: the signing agent refused to s…\x1b[m
+     publish held: signing failed: agent refused operation
   🔄 Its agent waits at a prompt  \x1b[35m[jump]\x1b[m
 \x1b[2m     acme/web · stage implement · model haiku · waiting 12m\x1b[m
 
@@ -55,7 +58,7 @@ Budgets (2026-12-20 08:59 UTC):
   ⬜ Queued for an agent  \x1b[35m[discuss]\x1b[m
 \x1b[2m     acme/api\x1b[m
 
-\x1b[1;36m== Backlog: 7 ==\x1b[m
+\x1b[1;36m== Backlog: 8 ==\x1b[m
 \x1b[2m-- no project\x1b[m
   ⬜ Pick a colour  \x1b[35m[discuss]\x1b[m
   ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  \x1b[35m[discuss]\x1b[m
@@ -69,6 +72,9 @@ Budgets (2026-12-20 08:59 UTC):
   ⏳ Refused by the reviewer  \x1b[35m[review]\x1b[m \x1b[35m[send back]\x1b[m
 \x1b[2m     stage publish · model opus · waiting 2h\x1b[m
      review before publishing: review: main.go:12: the lock is never released
+  🔄 Sign the release notes  \x1b[35m[discuss]\x1b[m
+\x1b[2m     stage publish · publish held 5m: the signing agent refused to sign\x1b[m
+     publish held: signing failed: agent refused operation
   🔄 Its agent waits at a prompt  \x1b[35m[jump]\x1b[m
 \x1b[2m     stage implement · model haiku · waiting 12m\x1b[m
   🔍 A PR to review  \x1b[35m[review]\x1b[m
@@ -90,11 +96,5 @@ Budgets (2026-12-20 08:59 UTC):
 \x1b[1;36m== Still moving: 1 ==\x1b[m
 \x1b[2m-- acme/web\x1b[m
   ⏳ Refused by the reviewer  \x1b[35m[review]\x1b[m \x1b[35m[send back]\x1b[m
-\x1b[2m     WAITING\x1b[m
-     review before publishing: review: main.go:12: the lock is never released
-
-
-
-
 \x1b[2mread at 09:00:00\x1b[m
 \x1b[2mup/down row  tab section  enter detail  a act  p profile  v view  r read  q quit\x1b[m

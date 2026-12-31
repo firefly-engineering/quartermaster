@@ -196,6 +196,11 @@ type Held struct {
 	Item   string `json:"item" jsonschema:"the record's id"`
 	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N, <workspace>/<TEAM>-<N> or jira:<site>/<KEY>-<N>"`
 	Reason string `json:"reason" jsonschema:"why the publish was held: the signing agent's own line"`
+	Repo   string `json:"repo,omitempty" jsonschema:"the record's project, owner/repo; absent for a record with none"`
+	Why    string `json:"why" jsonschema:"reason in plain words"`
+	Since  string `json:"since" jsonschema:"when the hold began, YYYY-MM-DD HH:mm:ss, local time"`
+	// Overdue is what bosun raises an event for (ADR 0018).
+	Overdue bool `json:"overdue,omitempty" jsonschema:"the hold has lasted longer than [refresh] held_after, so it is the developer's to resolve"`
 }
 
 // Wait is a sandboxed run whose rework, response or rebase waits for its environment to be prepared for the

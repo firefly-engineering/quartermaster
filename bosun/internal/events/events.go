@@ -1,6 +1,6 @@
 // Package events writes bosun's events as records (ADR 0018, ADR 0021): what bosun met in a tick
 // that only the developer can settle, such as a project's pass failing, a `max_in_review` hold, a
-// failed triage dispatch, a project's triage stopped, a project's template missing, a machine
+// failed triage dispatch, a project's triage stopped, a project's template missing, a publish held for the signing agent, a machine
 // that does not answer, lacks what it declares or whose tokens are not renewed, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
@@ -121,6 +121,23 @@ const stalePrefix = "stale-"
 // issue has its own event.
 func StaleKind(id string) Kind { return Kind(stalePrefix + Project(id)) }
 
+// PublishPrefix starts the kind of the event of a run whose publish is held for too long.
+const PublishPrefix = "publish-held-"
+
+// PublishKind is the kind of the event of the publish of the run of record id being held for the signing
+// agent for too long: `publish-held-<id>`, sanitised as [Project] does. Each run has its own event.
+func PublishKind(id string) Kind { return Kind(PublishPrefix + Project(id)) }
+
+// PublishReleased reports whether no record among open, the open ones, still says that its publish is held
+// for too long and has event as its event of [PublishKind]. It is what [Recorder.SettlePrefix] takes for
+// [PublishPrefix]. The record decides, and not that the tick saw no hold: a refresh leaves some runs
+// alone, or fails before it asks for a signature.
+func PublishReleased(open []worklog.Item, event worklog.Item) bool {
+	return !slices.ContainsFunc(open, func(i worklog.Item) bool {
+		return i.HoldOverdue && occurrence(event, PublishKind(i.ID), i.Repo) > 0
+	})
+}
+
 // OpenStale is the kinds of the open events of [StaleKind] of project repo, among the open records
 // items: what a pass that looked at repo clears when it raises them no more.
 func OpenStale(items []worklog.Item, repo string) []Kind {
@@ -192,11 +209,12 @@ type key struct {
 // Recorder collects the events of one tick. It is not safe for concurrent use: the passes run one
 // after the other.
 type Recorder struct {
-	out     io.Writer // where an event the note could not take goes; nil for nowhere
-	raised  map[key]Event
-	cleared map[key]bool
-	settled []settling
-	swept   []sweeping
+	out      io.Writer // where an event the note could not take goes; nil for nowhere
+	raised   map[key]Event
+	cleared  map[key]bool
+	settled  []settling
+	swept    []sweeping
+	prefixed []prefixing
 }
 
 // settling is one [Recorder.Settle].
@@ -209,6 +227,12 @@ type settling struct {
 type sweeping struct {
 	prefix string
 	except []string
+}
+
+// prefixing is one [Recorder.SettlePrefix].
+type prefixing struct {
+	prefix string
+	gone   func(open []worklog.Item, event worklog.Item) bool
 }
 
 // New is a Recorder whose events go to out when the note cannot take them.
@@ -226,7 +250,7 @@ func (r *Recorder) Raise(e Event) {
 
 // Empty reports whether nothing was raised, cleared or settled: Flush would do nothing.
 func (r *Recorder) Empty() bool {
-	return len(r.raised) == 0 && len(r.cleared) == 0 && len(r.settled) == 0 && len(r.swept) == 0
+	return len(r.raised) == 0 && len(r.cleared) == 0 && len(r.settled) == 0 && len(r.swept) == 0 && len(r.prefixed) == 0
 }
 
 // Clear implements [Sink].
@@ -244,6 +268,13 @@ func (r *Recorder) Settle(kind Kind, gone func(open []worklog.Item, repo string)
 // at once: an event whose name the config no longer has goes too. A Raise of the same kind wins.
 func (r *Recorder) SettleAll(prefix string, except ...string) {
 	r.swept = append(r.swept, sweeping{prefix, except})
+}
+
+// SettlePrefix clears, in [Recorder.Flush], each open event whose kind starts with prefix and for which
+// gone holds, given the open records that Flush reads and the event's own. It is for a kind with one
+// event per record, whatever its project. A Raise of the same event wins.
+func (r *Recorder) SettlePrefix(prefix string, gone func(open []worklog.Item, event worklog.Item) bool) {
+	r.prefixed = append(r.prefixed, prefixing{prefix, gone})
 }
 
 // Project is the part of an item id that names repo (owner/repo): lowercased, with every rune
@@ -281,23 +312,30 @@ func ID(kind Kind, repo string, n int) string {
 	return id
 }
 
+// occurrence is which occurrence of the event kind for repo the record i is, 0 when it is none.
+func occurrence(i worklog.Item, kind Kind, repo string) int {
+	if i.Repo != repo || i.Kind != vocab.KindEvent {
+		return 0
+	}
+	n := 0
+	switch rest, ok := strings.CutPrefix(i.ID, ID(kind, repo, 1)); {
+	case ok && rest == "":
+		n = 1
+	case ok && strings.HasPrefix(rest, again):
+		n, _ = strconv.Atoi(rest[len(again):])
+	}
+	if n < 1 || ID(kind, repo, n) != i.ID {
+		return 0
+	}
+	return n
+}
+
 // open is the occurrence of the event kind for repo that is open, with its number, which is the
 // highest when several are; n is 0 when none is. day lists the open records only, whatever the
 // day they were made.
 func open(day worklog.Day, kind Kind, repo string) (n int, it worklog.Item) {
-	base := ID(kind, repo, 1)
 	for _, i := range day.Items {
-		if i.Repo != repo || i.Kind != vocab.KindEvent {
-			continue
-		}
-		m := 0
-		switch rest, ok := strings.CutPrefix(i.ID, base); {
-		case ok && rest == "":
-			m = 1
-		case ok && strings.HasPrefix(rest, again):
-			m, _ = strconv.Atoi(rest[len(again):])
-		}
-		if m > n && ID(kind, repo, m) == i.ID {
+		if m := occurrence(i, kind, repo); m > n {
 			n, it = m, i
 		}
 	}
@@ -383,6 +421,11 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 		return fmt.Errorf("events: %w", dayErr)
 	}
 	var errs []error
+	for _, i := range r.released(day) {
+		if err := end(ctx, notes, i, Kind(strings.TrimPrefix(i.ID, "bosun-"))); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, k := range keys {
 		var err error
 		if e, ok := r.raised[k]; ok {
@@ -425,7 +468,32 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 	if n == 0 {
 		return nil
 	}
-	if _, err := notes.Transition(ctx, it.ID, vocab.Done, summary(k.kind)); err != nil {
+	return end(ctx, notes, it, k.kind)
+}
+
+// released is the open events that a [Recorder.SettlePrefix] clears and no Raise keeps, by id.
+func (r *Recorder) released(day worklog.Day) []worklog.Item {
+	raised := map[string]bool{} // the ids of the open events raised again
+	for k := range r.raised {
+		if n, it := open(day, k.kind, k.repo); n > 0 {
+			raised[it.ID] = true
+		}
+	}
+	var out []worklog.Item
+	for _, i := range day.Items {
+		if i.Kind == vocab.KindEvent && !raised[i.ID] && slices.ContainsFunc(r.prefixed, func(p prefixing) bool {
+			return strings.HasPrefix(i.ID, "bosun-"+p.prefix) && p.gone(day.Items, i)
+		}) {
+			out = append(out, i)
+		}
+	}
+	slices.SortFunc(out, func(a, b worklog.Item) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// end moves the open event it, of kind, to DONE.
+func end(ctx context.Context, notes Notes, it worklog.Item, kind Kind) error {
+	if _, err := notes.Transition(ctx, it.ID, vocab.Done, summary(kind)); err != nil {
 		return fmt.Errorf("events: ^%s stays open: %w", it.ID, err)
 	}
 	return nil
@@ -466,6 +534,9 @@ func summary(kind Kind) string {
 	}
 	if strings.HasPrefix(string(kind), MachineRenewal) {
 		return "cleared: no run there has a token that is due"
+	}
+	if strings.HasPrefix(string(kind), PublishPrefix) {
+		return "cleared: the publish is held for a signature no more, or not for longer than the worklog's [refresh] held_after"
 	}
 	if strings.HasPrefix(string(kind), stalePrefix) {
 		return "cleared: the issue is no longer skipped for that reason"
@@ -644,6 +715,14 @@ func lacks(harness string, failures []string) string {
 func Stale(repo, id, ref, reason string, since time.Time) Event {
 	return Event{Kind: StaleKind(id), Repo: repo, Title: fmt.Sprintf("bosun has skipped %s since %s: %s; fix the cause, or start the issue yourself",
 		ref, since.UTC().Format("2006-01-02 15:04 UTC"), line(reason, 160))}
+}
+
+// PublishHeld is the event of the publish of the run of record id, of project repo, being held for the
+// signing agent since since, the worklog's local time as its dashboards show it, for why. The title changes only with why: a hold is one event, however many
+// ticks try again.
+func PublishHeld(repo, id, why, since string) Event {
+	return Event{Kind: PublishKind(id), Repo: repo, Title: fmt.Sprintf("the publish of %s is held since %s local time: %s; check that the agent runs, is unlocked and does not wait for your approval, the next tick tries again",
+		line(id, 60), since, line(why, 160))}
 }
 
 // QuotaOver is the event of a quota, an account and its pool ("" for none), being ahead of pace:

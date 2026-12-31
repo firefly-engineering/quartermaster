@@ -419,6 +419,10 @@ const DefaultKeptTabAfter = 15 * time.Minute
 // refresh marks it blocked and attention lists it in in_session (spec §6, §9.2).
 const DefaultBlockedAfter = 2 * time.Minute
 
+// DefaultHeldAfter is how long a publish may stay held for the signing agent before it is the
+// developer's to resolve (spec §9.2): longer than a screen is locked for a short break.
+const DefaultHeldAfter = 30 * time.Minute
+
 // Refresh configures `refresh` (spec §3, §9.2).
 type Refresh struct {
 	// KeptTabAfter is how long a DONE or DROPPED record's tab may stay open because its agent is
@@ -427,6 +431,9 @@ type Refresh struct {
 	// BlockedAfter is how long a sandboxed, unattended record's pane must report blocked before
 	// it counts as waiting on the developer. DefaultBlockedAfter when unset.
 	BlockedAfter Duration `toml:"blocked_after"`
+	// HeldAfter is how long a run's publish must be held for the signing agent before it counts as
+	// waiting on the developer. DefaultHeldAfter when unset.
+	HeldAfter Duration `toml:"held_after"`
 }
 
 // Bosun is what the worklog knows of the bosun that runs beside it (docs/bosun.md, "Pace").
@@ -1152,7 +1159,7 @@ func Defaults() Config {
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{tracker.Me}, ConflictRounds: new(DefaultConflictRounds)},
-		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter)},
+		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter), HeldAfter: Duration(DefaultHeldAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
 	}
 }

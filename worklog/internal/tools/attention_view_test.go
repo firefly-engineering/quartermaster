@@ -88,6 +88,24 @@ func TestAttentionAsksTheQuestion(t *testing.T) {
 	}
 }
 
+// A publish held for the signing agent is listed once it was held for too long, with what to check.
+func TestAttentionListsAHeldPublish(t *testing.T) {
+	t.Parallel()
+	const held = "state: IN_PROGRESS\nphase: awaiting\nkind: issue\ntitle: t\nrepo: acme/web\nws: /ws/h\nheld_reason: the signing agent refused to sign\nheld_since: '2026-12-24 10:00:00'\n"
+	d := sendDeps(t, map[string]string{
+		"short": recordSrc(t, "short", held, "", ""),
+		"long":  recordSrc(t, "long", held+"hold_overdue: true\n", "", ""),
+	}, newFakeRex(t))
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil || len(out.Async) != 1 {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	want := viewmodel.AskHeld + "the signing agent refused to sign" + viewmodel.AskHeldDoes + " Held since 2026-12-24 10:00:00."
+	if v := out.Async[0]; v.Item != "long" || v.Why != "publish held" || v.Text != want {
+		t.Errorf("lists %+v", v)
+	}
+}
+
 // The answer a triage's row offers is a command of this CLI, and leaves the answer where bosun
 // reads it.
 func TestAnswerActionIsAVerb(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -21,7 +22,7 @@ func (d Deps) runs(date string) run.Deps {
 		Tracker: d.router(), Rex: d.Host.Rex, Machines: machine.Rexes(d.Machines),
 		Projects: d.Config.Projects, Environment: d.Environment,
 		Settings: run.Settings{Programs: func(repo string) run.Programs { return programs(d.Host.For(repo)) }, Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
-			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
+			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date, HeldAfter: time.Duration(d.Config.Refresh.HeldAfter),
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework, SendBack: agents.SendBackConflict,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
 	}

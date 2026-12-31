@@ -43,7 +43,7 @@ without it, stop and say so: never edit a record or the journal by hand instead.
 | `day_sections` | `sections` | add those day sections to the note of an earlier day, only when the developer asks |
 | `day_read` | `read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
 | `record_read` | `record` | read one record by `id` or `ref`, in any state, closed ones included |
-| `attention` | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
+| `attention` | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, a run whose publish the signing agent has held for longer than `[refresh] held_after`, default 30m (`publish held`, with what to check), and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | `objective` | add, refine, progress or settle an objective |
 | `item_upsert` | `item` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and the prompt that starting it sends; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
 | `batch_upsert` | `batch` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
@@ -233,7 +233,8 @@ refuses and says so: do not work around it, and point the user at the surface th
 - ***Waiting on you***, directly under the pulse: one row per agent or publish that waits on
   the user for something specific, with the ask and how long it has waited: a `WAITING` record
   asking a `question:`, `stuck:` or `stalled:`, whose worker exited, whose run is to be reviewed before it is
-  published or whose publish was refused, and a record whose
+  published or whose publish was refused, a run whose publish the signing agent has held for longer than
+  `[refresh] held_after` (default 30m; before that its row says only that it is held), and a record whose
   pane waits at a prompt (`blocked`, which `refresh` keeps; a sandboxed, unattended record's
   pane only once blocked longer than `[refresh] blocked_after`, default 2m).
 - ***Next***: derived, by rank: `IN_REVIEW` records, then a summary that asks (`question:`,

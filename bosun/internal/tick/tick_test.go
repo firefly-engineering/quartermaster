@@ -220,6 +220,51 @@ func TestTickRefreshes(t *testing.T) {
 	}
 }
 
+// TestTickPublishHeld: a publish the refresh says is held for too long is one event and fails no tick; one held
+// for less is none, and the event closes once its record is held no more, unless the refresh failed.
+func TestTickPublishHeld(t *testing.T) {
+	t.Parallel()
+	const (
+		event = `{"id":"bosun-publish-held-m-7-o-m","kind":"event","repo":"o/m","state":"TODO","title":"the publish of m-7 is held since 2026-12-24 10:00:00 local time: no agent; check that the agent runs, is unlocked and does not wait for your approval, the next tick tries again"}`
+		over  = `{"id":"m-7","kind":"issue","repo":"o/m","state":"IN_PROGRESS","phase":"awaiting","hold_overdue":true}`
+		done  = `{"id":"m-7","kind":"issue","repo":"o/m","state":"IN_REVIEW","phase":"published"}`
+	)
+	held := func(overdue string) string {
+		return `{"applied":[],"held":[{"item":"m-7","ref":"o/m#7","reason":"x","repo":"o/m","why":"no agent","since":"2026-12-24 10:00:00"` + overdue + `}]}`
+	}
+	for _, tt := range []struct {
+		name, read, refresh string
+		raise, close, fails bool
+	}{
+		{name: "held", read: "", refresh: held("")},
+		{name: "held for too long", read: over, refresh: held(`,"overdue":true`), raise: true},
+		{name: "still held", read: over + "," + event, refresh: held(`,"overdue":true`)},
+		{name: "not tried this time", read: over + "," + event, refresh: `{"applied":[]}`},
+		{name: "published", read: done + "," + event, refresh: `{"applied":[]}`, close: true},
+		{name: "the refresh failed", read: over + "," + event, fails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, mergeTOML("o/m"))
+			f.repo("o/m", `[]`)
+			f.wl.on("read ", `{"records":[`+tt.read+`]}`)
+			f.wl.on("refresh ", tt.refresh)
+			if tt.fails {
+				f.wl.fail("refresh ", "boom")
+			}
+			if out, err := f.run(); (err != nil) != tt.fails {
+				t.Errorf("tick: %v\n%s", err, out)
+			}
+			if got := len(f.calls.starting(`worklog item {"id":"bosun-publish-held-m-7-o-m"`)); (got == 1) != tt.raise {
+				t.Errorf("raised %d times, want raised %v:\n%s", got, tt.raise, f.calls)
+			}
+			if got := len(f.calls.starting(`worklog transition {"item":"bosun-publish-held-m-7-o-m"`)); (got == 1) != tt.close {
+				t.Errorf("closed %d times, want closed %v:\n%s", got, tt.close, f.calls)
+			}
+		})
+	}
+}
+
 // TestTickTemplateOfARun: a rework, response or rebase that the refresh says waits for its environment raises
 // its project's template event, whatever the dispatch pass finds; the event closes once no run waits,
 // also where that pass does not go, and never on a refresh that failed. A run started in the project's

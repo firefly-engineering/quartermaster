@@ -35,6 +35,17 @@ func Lost(msg string) bool { return line(msg, lost...) != "" }
 // Line is the agent's own line of msg, "" when msg is no failure of the agent's.
 func Line(msg string) string { return line(msg, append([]string{refused}, lost...)...) }
 
+// Reason is Line in plain words, for the developer; "" when msg is no failure of the agent's.
+func Reason(msg string) string {
+	switch {
+	case !Unavailable(msg):
+		return ""
+	case Lost(msg):
+		return "the signing agent could not be reached"
+	}
+	return "the signing agent refused to sign"
+}
+
 func line(msg string, texts ...string) string {
 	if !strings.Contains(msg, signingError) {
 		return ""

@@ -666,6 +666,7 @@ func recordRoundTrip(t *testing.T, run worklog.Runner) {
 			"pane: s/p\nws: /w/o/r/issue-7\nmodel: a-model\nharness: a-harness\nphase: published\nstage: publish\nrework: {outcome: reworked}\n" +
 			"review_round: 1\nbranches: [bottom, top]\ncreated: 2026-01-01\nreopened: 2026-01-01T10:00:00Z\n---\n" +
 			"> [!prompt]- Prompt sent to o/r\n> ```qm-prompt id=open-id to=o/r\n> Do it.\n> ```\n",
+		"held-id":   "---\nstate: IN_PROGRESS\nkind: issue\nws: /w/o/r/issue-8\nphase: awaiting\nheld_reason: no agent\nheld_since: \"2026-01-01 10:00:00\"\nhold_overdue: true\n---\n",
 		"closed-id": "---\nstate: DONE\nkind: action\nclosed: 2026-01-02\ndone: true\n---\n",
 	} {
 		if err := os.WriteFile(filepath.Join(items, id+".md"), []byte(rec), 0o644); err != nil {
@@ -681,19 +682,21 @@ func recordRoundTrip(t *testing.T, run worklog.Runner) {
 		Created: "2026-01-01", Reopened: "2026-01-01T10:00:00Z"}
 	closed := worklog.Item{ID: "closed-id", Path: "items/closed-id.md", Link: "[[items/closed-id|closed-id]]", State: "DONE", Kind: vocab.KindAction,
 		Action: true, Done: true, Closed: "2026-01-02"}
+	held := worklog.Item{ID: "held-id", Path: "items/held-id.md", Link: "[[items/held-id|held-id]]", State: "IN_PROGRESS", Kind: vocab.KindIssue,
+		Dispatch: &vocab.Marker{Ws: "/w/o/r/issue-8"}, Phase: vocab.PhaseAwaiting, HoldOverdue: true}
 	for f := range reflect.TypeFor[worklog.Item]().Fields() {
-		if reflect.ValueOf(open).FieldByIndex(f.Index).IsZero() && reflect.ValueOf(closed).FieldByIndex(f.Index).IsZero() {
-			t.Errorf("Item.%s is empty in both records, so nothing compares it: give it a value", f.Name)
+		if reflect.ValueOf(open).FieldByIndex(f.Index).IsZero() && reflect.ValueOf(held).FieldByIndex(f.Index).IsZero() && reflect.ValueOf(closed).FieldByIndex(f.Index).IsZero() {
+			t.Errorf("Item.%s is empty in every record, so nothing compares it: give it a value", f.Name)
 		}
 	}
 
 	c := worklog.New(run, cfg)
-	for _, want := range []worklog.Item{open, closed} {
+	for _, want := range []worklog.Item{open, held, closed} {
 		if got, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: want.ID}); err != nil || !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("record %s: ok %v, err %v\n got %+v\nwant %+v", want.ID, ok, err, got, want)
 		}
 	}
-	if day, err := c.Day(t.Context()); err != nil || !reflect.DeepEqual(day.Items, []worklog.Item{open}) {
+	if day, err := c.Day(t.Context()); err != nil || !reflect.DeepEqual(day.Items, []worklog.Item{open, held}) {
 		t.Errorf("the day's items: err %v\n got %+v\nwant %+v", err, day.Items, open)
 	}
 	if p, err := c.Project(t.Context(), "o/r"); err != nil || !maps.Equal(p.PRs, map[int]string{70: "o/r#7"}) {

@@ -119,6 +119,8 @@ var Cases = []Case{
 	// The phases.
 	{ID: "working", Front: "state: IN_PROGRESS\nkind: issue\nphase: working\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "awaiting", Front: "state: IN_PROGRESS\nkind: issue\nphase: awaiting\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "held", Front: "state: IN_PROGRESS\nkind: issue\nphase: awaiting\nws: /ws/a\nheld_reason: no agent\nheld_since: 2026-12-19 10:00:00\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "held-overdue", Front: "state: IN_PROGRESS\nkind: issue\nphase: awaiting\nws: /ws/a\nheld_reason: no agent\nheld_since: 2026-12-19 10:00:00\nhold_overdue: true\n", Sections: in(vm.SectionWaiting, vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "reviewing", Front: "state: IN_PROGRESS\nkind: issue\nphase: review\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "question", Front: "state: WAITING\nkind: issue\nphase: question\nsummary: 'question: which?'\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "question-design", Front: "state: WAITING\nkind: issue\nphase: question\ntier: design\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionDesign), Actions: verbs(vm.VerbDiscuss)},

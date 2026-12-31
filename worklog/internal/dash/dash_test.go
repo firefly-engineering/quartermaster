@@ -118,6 +118,7 @@ func TestFieldsAreThoseOfObsidiansViews(t *testing.T) {
 		State: note.Dropped, Title: "a title", Repo: "acme/web", Batch: "pair", Stage: record.StageReview, Summary: "a summary",
 		PR: "acme/web#3", Links: []string{"https://example.com"}, Model: "opus", Ask: "an ask", WaitsFor: "a reason",
 		Since: now.Add(-3 * time.Hour).Format(record.SinceLayout),
+		Held:  "no agent", HeldSince: now.Add(-2 * time.Hour).Format(record.SinceLayout),
 	}
 	const inTitle = ""
 	fields := map[string]string{ // what a column's field is here
@@ -125,7 +126,7 @@ func TestFieldsAreThoseOfObsidiansViews(t *testing.T) {
 		"formula.day_item": inTitle, record.KeyTitle: inTitle,
 		record.KeyState: row.State.String(), record.KeyRepo: row.Repo, record.KeyBatch: "batch pair", record.KeyStage: "stage review",
 		record.KeySummary: row.Summary, record.KeyLinks: row.Links[0], "formula.pr": "PR " + row.PR, "formula.day_pr": "PR " + row.PR,
-		"formula.model": "model opus", "formula.age": "waiting 3h", "formula.ask": row.Ask,
+		"formula.model": "model opus", "formula.age": "waiting 3h", "formula.held": "publish held 2h: no agent", "formula.ask": row.Ask,
 		"formula.day_dropped": "dropped: " + row.Summary, "formula.day_why": row.WaitsFor,
 	}
 	var base struct {

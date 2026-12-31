@@ -42,3 +42,9 @@ burying real decisions.
   candidate only when it is labelled `needs-triage` or `needs-info`.
 - Amended by [ADR 0019](0019-rituals-keep-agents-unblocked.md): `attention` also lists
   due rituals, from the note's *Rituals* section.
+- Amended by [#802](https://github.com/firefly-engineering/quartermaster/issues/802): `attention` gains the
+  kind `publish held`, a run whose publish the signing agent has held for longer than
+  `[refresh] held_after`, and bosun one event for each such run, `publish-held-<id>`. Both read the
+  record's `hold_overdue`, which `refresh` stores because a Bases view has no config to apply the
+  threshold with ([ADR 0022](0022-the-dashboard-says-what-to-do-next.md)); the event closes once the
+  record no longer says it.

@@ -34,6 +34,7 @@ type Record struct {
 	Stage       Stage        `json:"stage,omitempty" jsonschema:"which agent's turn the run is at: implement, rework, review, respond or publish; absent with no run"`
 	Rework      string       `json:"rework,omitempty" jsonschema:"what became of the run's rework: reworked, kept-first or refused, with why; absent with none or while it works"`
 	ReviewRound int          `json:"review_round,omitempty" jsonschema:"how many reviewers the run has been given"`
+	HoldOverdue bool         `json:"hold_overdue,omitempty" jsonschema:"the publish of its run has been held for the signing agent for longer than [refresh] held_after, so it waits on the developer"`
 	Branches    []string     `json:"branches,omitempty" jsonschema:"a sandboxed run's branches the publisher pushed, bottom of the stack first"`
 }
 

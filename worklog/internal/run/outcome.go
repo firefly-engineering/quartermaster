@@ -1,6 +1,8 @@
 package run
 
 import (
+	"time"
+
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -44,6 +46,7 @@ type outcome struct {
 	gate            string          // the gate that refused, or what the publish was held or the report refused for
 	reviewerStopped string          // why the reviewer stopped, when the review gate refuses for that
 	refusal         *runlog.Refusal // what the question of a refused publish is made of
+	signed          bool            // the publish got past its commits' signature
 
 	round int                  // the review round
 	items []publish.ReviewItem // every round's recommendations
@@ -64,12 +67,38 @@ type outcome struct {
 	// record (conflict.go): nothing more is to be written.
 	sent *dispatch.Result
 
+	// hold is what the record says of a publish held for the signing agent, nil for what it has; the zero
+	// one is that it is held no longer.
+	hold *hold
+
 	// For the caller, not the record.
-	held string // why the publish was held for the signing agent
+	held string // why the publish was held for the signing agent, with the agent's own line
 	// waits is the environment that the run's next agent waits for, not prepared for the project; nil for none.
 	waits    *environment.NotReadyError
 	stale    bool // the record changed while its run was published: nothing is to be written
 	warnings []string
+}
+
+// hold is a publish held at a time, or one released.
+type hold struct {
+	why   string // in plain words, "" for one released
+	now   time.Time
+	after time.Duration // how long a hold may last before it is the developer's
+}
+
+func (h hold) apply(r *record.Record) {
+	if h.why == "" {
+		r.Release()
+		return
+	}
+	r.Hold(h.why, h.now, h.after)
+}
+
+// changes reports whether h says of r what it does not say yet.
+func (h hold) changes(r *record.Record) bool {
+	c := r.Clone()
+	h.apply(c)
+	return c.HeldReason != r.HeldReason || c.HeldSince != r.HeldSince || c.HoldOverdue != r.HoldOverdue
 }
 
 // newOutcome is an outcome that changes nothing of rec yet.
@@ -161,6 +190,9 @@ func (o *outcome) apply(r *record.Record, date string) error {
 		r.Refuse(o.gate, o.reviewerStopped, o.refusal)
 	default:
 		r.Reach(o.phase, o.gate, o.reviewerStopped)
+	}
+	if o.hold != nil {
+		o.hold.apply(r)
 	}
 	if o.phase == record.PhasePublished {
 		r.Forced = o.forced

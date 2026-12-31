@@ -214,7 +214,7 @@ func All(d Deps) []Tool {
 				"program reports blocked, with the record whose dispatch marker records the pane, if any — except that a " +
 				"sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after " +
 				"(default 2m), so self-expiring prompts read as working. async: every " +
-				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, whose run is to be reviewed before it is published, or whose publish was refused, and " +
+				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, whose run is to be reviewed before it is published, or whose publish was refused, every run whose publish the signing agent has held for longer than [refresh] held_after (default 30m), and " +
 				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
 				"warning says so",

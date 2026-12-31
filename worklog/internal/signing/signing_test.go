@@ -25,15 +25,19 @@ func TestRecognise(t *testing.T) {
 	for _, c := range []struct {
 		name, msg, line string
 		lost            bool
+		reason          string
 	}{
-		{"refused", refusedMsg, "Couldn't sign message (signer): agent refused operation", false},
-		{"lost", lostMsg, "Couldn't sign message (signer): communication with agent failed", true},
-		{"no key", noKeyMsg, "", false},
+		{"refused", refusedMsg, "Couldn't sign message (signer): agent refused operation", false, "the signing agent refused to sign"},
+		{"lost", lostMsg, "Couldn't sign message (signer): communication with agent failed", true, "the signing agent could not be reached"},
+		{"no key", noKeyMsg, "", false, ""},
 		// A fetch over ssh meets the agent too: that is no signature.
-		{"not signing", "sign_and_send_pubkey: signing failed: agent refused operation", "", false},
+		{"not signing", "sign_and_send_pubkey: signing failed: agent refused operation", "", false, ""},
 	} {
 		if got := Line(c.msg); got != c.line || Unavailable(c.msg) != (c.line != "") || Lost(c.msg) != c.lost {
 			t.Errorf("%s: line %q, unavailable %v, lost %v", c.name, got, Unavailable(c.msg), Lost(c.msg))
+		}
+		if got := Reason(c.msg); got != c.reason {
+			t.Errorf("%s: reason %q, want %q", c.name, got, c.reason)
 		}
 	}
 }

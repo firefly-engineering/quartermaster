@@ -21,8 +21,8 @@ import (
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
 // reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event. A
-// run that waits for its environment to be prepared raises its project's template event. With every project
-// switched off, nothing is refreshed, and their template events still close. Every project of the
+// run that waits for its environment to be prepared raises its project's template event, and one whose publish is held for too long an event of its own. With every project
+// switched off, nothing is refreshed, and the events of their runs still close. Every project of the
 // identities of those held is left alone.
 func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
@@ -30,6 +30,7 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	if !hasPass(cfg) {
 		if len(r.off) > 0 {
 			r.settleTemplates(nil, skip)
+			ev.SettlePrefix(events.PublishPrefix, events.PublishReleased)
 		}
 		return nil
 	}
@@ -49,7 +50,11 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	}
 	for _, held := range done.Held {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: publish held: %s\n", held.Item, held.Reason)
+		if held.Overdue {
+			ev.Raise(events.PublishHeld(held.Repo, held.Item, held.Why, held.Since))
+		}
 	}
+	ev.SettlePrefix(events.PublishPrefix, events.PublishReleased)
 	for _, kept := range done.KeptTabs {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: tab kept since %s: %s\n", kept.Item, kept.Since.UTC().Format(time.RFC3339), kept.Reason)
 	}

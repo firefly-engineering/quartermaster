@@ -33,11 +33,11 @@ func (r *Record) Asks() bool { return r.Phase.Asks() }
 
 // WaitsOnDeveloper reports whether an agent or a publish of r waits on the developer for
 // something specific, the Go twin of the dashboard's *Waiting on you* filter: r is open, no
-// event, and it is WAITING in a phase that waits on them, its publish was refused, or its pane is
-// blocked.
+// event, and it is WAITING in a phase that waits on them, its publish was refused, or held for too
+// long, or its pane is blocked.
 func (r *Record) WaitsOnDeveloper() bool {
 	return r.Open() && r.Kind != KindEvent &&
-		(r.State == note.Waiting && r.Phase.Traits().WaitsOnDeveloper || r.Phase == PhaseRefused || r.Blocked)
+		(r.State == note.Waiting && r.Phase.Traits().WaitsOnDeveloper || r.Phase == PhaseRefused || r.HoldOverdue || r.Blocked)
 }
 
 // JumpsToPane reports whether what r waits for is in its pane: a blocked agent. Its ▶ then
@@ -141,12 +141,15 @@ func (r *Record) OwesPhase() bool {
 
 // settle keeps the keys that follow from the others, on every write: a WAITING record that has no
 // phase gets the one its summary says, only an open record with a pane is blocked, and `waiting_since` says when the record started to wait on the developer (an
-// open event too, so a view shows its age), which it loses when it no longer does.
+// open event too, so a view shows its age; the start of the hold for a publish held too long), which it loses when it no longer does.
 func (r *Record) settle(now func() time.Time) {
 	if r.State == note.Waiting {
 		r.waits(r.Summary) // one that Move gave none, as from before the key
 	}
 	r.AgentRun.settle(r.Open())
+	if r.State != note.InProgress {
+		r.Release() // moved by hand: no refresh tries that publish again
+	}
 	if r.Kind != KindTriage || r.State != note.Done {
 		r.LeftTriage = false
 	}
@@ -156,6 +159,8 @@ func (r *Record) settle(now func() time.Time) {
 	switch {
 	case !r.WaitsOnDeveloper() && (r.Kind != KindEvent || !r.Open()):
 		r.WaitingSince = ""
+	case r.WaitingSince == "" && r.HoldOverdue:
+		r.WaitingSince = r.HeldSince
 	case r.WaitingSince == "":
 		if now == nil {
 			now = time.Now

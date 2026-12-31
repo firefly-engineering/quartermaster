@@ -36,6 +36,7 @@ package run
 
 import (
 	"context"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -81,6 +82,9 @@ type Settings struct {
 	// probe needs neither.
 	Store *record.Store
 	Date  string
+	// HeldAfter is how long a publish may be held for the signing agent before it is the developer's to
+	// resolve; config.DefaultHeldAfter when <= 0. The hold is timed by Store's clock.
+	HeldAfter time.Duration
 	// PublisherDir holds the publisher's own jj repositories, one per git project,
 	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go), and the
 	// repository a jj project's run is fetched through, for the fetch (jjFetchRun). "" has
