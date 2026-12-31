@@ -520,8 +520,12 @@ func (c *Client) Transition(ctx context.Context, id, to, summary string) (Item, 
 
 // Held is one sandboxed run whose publish `refresh` held for the signing agent.
 type Held struct {
-	Item   string `json:"item"`
-	Reason string `json:"reason"`
+	Item    string `json:"item"`
+	Repo    string `json:"repo"`    // its project, "" for none
+	Reason  string `json:"reason"`  // the signing agent's own line
+	Why     string `json:"why"`     // the same in plain words
+	Since   string `json:"since"`   // when the hold began, as the worklog writes a local time
+	Overdue bool   `json:"overdue"` // it has lasted so long that it is the developer's to resolve
 }
 
 // Wait is one sandboxed run whose rework, response or rebase, which `refresh` starts, waits for its

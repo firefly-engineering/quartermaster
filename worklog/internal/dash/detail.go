@@ -65,6 +65,8 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 	}
 	field(record.KeyStage, string(r.Stage))
 	field(record.KeyGate, r.Gate)
+	field("held", held(row, now))
+	field(record.KeyHeldSince, row.HeldSince)
 	field("reviewer stopped", r.ReviewerStopped)
 	field(record.KeyModel, model(r.Model, row.AboveMinimum))
 	field(record.KeyHarness, r.Harness)

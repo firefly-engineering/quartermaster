@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,13 @@ const RefusedPrefix = record.RefusedPrefix
 // HeldPrefix starts the summary of a record whose run's publish was held for the signing agent.
 const HeldPrefix = "publish held:"
 
+// releasedSummary replaces the summary of a hold that ended with a publish that failed after its
+// commits were signed.
+const releasedSummary = "publish awaiting: its commits are signed, the next refresh tries the rest again"
+
+// unheldSummary replaces that of a hold that ended with a step that needs no signature and failed.
+const unheldSummary = "publish awaiting: not held for a signature any more, the next refresh tries again"
+
 // The gates the publisher refuses at outside publish.Check's.
 const (
 	gateProject = runlog.GateProject
@@ -66,6 +74,19 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 		held = rec.Gate
 	}
 	step, gated, err := d.publishRun(ctx, o, rec, members, rep, ask)
+	// A hold ends once a publish gets past the signature, or takes a step that needs none. One that
+	// failed before that says nothing of the agent, and leaves the hold and its start, also when a new
+	// report was applied.
+	unsigned := step.Do != "" && step.Do != publish.DoPublish
+	release := func(summary string) {
+		if rec.HeldSince == "" {
+			return
+		}
+		o.hold, held = &hold{}, ""
+		if !fresh { // the report applied now has its own
+			o.summary = summary
+		}
+	}
 	var refusal *publish.Refusal
 	var gone *notWrittenError
 	switch {
@@ -84,6 +105,7 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 		// summary naming the hold, written once for each reason.
 		o.held = "signing failed: " + signing.Line(err.Error())
 		o.gate, o.publish, o.phase = o.held, PublishHeld, rec.Phase
+		o.hold = &hold{why: signing.Reason(err.Error()), now: d.now(), after: cmp.Or(max(d.HeldAfter, 0), config.DefaultHeldAfter)}
 		if fresh || o.held != rec.Gate {
 			o.summary = HeldPrefix + " " + o.held
 		}
@@ -92,6 +114,11 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 		}
 		return HeldPrefix + " " + o.held + "; retried next refresh"
 	case err != nil:
+		if o.signed {
+			release(releasedSummary)
+		} else if unsigned {
+			release(unheldSummary)
+		}
 		o.phase, o.publish, o.gate = record.PhaseAwaiting, PublishAwaiting, held
 		if !fresh && rec.Phase == record.PhaseReview && !gated {
 			o.phase = record.PhaseReview
@@ -118,6 +145,7 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 	case publish.DoReview, publish.DoWait:
 		// On the reviewer dispatched now, or on the one the report has.
 		o.phase, o.publish = record.PhaseReview, PublishReview
+		release(publish.AwaitingReview)
 		if o.to == note.Waiting {
 			o.resumed(publish.AwaitingReview)
 			o.summary = publish.AwaitingReview
@@ -445,6 +473,8 @@ func (d under) deliver(ctx context.Context, o *outcome, p *project, judged *reco
 			return err
 		}
 	}
+
+	o.signed = true
 
 	// The last thing read before the first push, which cannot be taken back.
 	if err := d.checkTickets(ctx, p.repo, judged, members); err != nil {

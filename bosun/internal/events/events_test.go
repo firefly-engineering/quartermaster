@@ -518,3 +518,56 @@ func TestBudgetEventNamesItsIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A run whose publish is held has one event, however many ticks raise it, which closes once no open record
+// says it is held; another run's stays, and one held again takes the next id.
+func TestPublishHeldEvents(t *testing.T) {
+	t.Parallel()
+	n := &note{items: []worklog.Item{
+		{ID: "r-7", Repo: "o/r", Kind: vocab.KindIssue, State: vocab.InProgress, HoldOverdue: true},
+		{ID: "try-again-2", Repo: "o/r", Kind: vocab.KindIssue, State: vocab.InProgress, HoldOverdue: true},
+		{ID: "loose-again-2", Kind: vocab.KindIssue, State: vocab.InProgress, HoldOverdue: true},
+	}}
+	step := func(want []string, raise ...string) {
+		t.Helper()
+		n.log = nil
+		r := events.New(nil)
+		for _, id := range raise {
+			repo := "o/r"
+			if id == "loose-again-2" {
+				repo = ""
+			}
+			r.Raise(events.PublishHeld(repo, id, "the signing agent refused to sign", "2026-12-24 10:00:00"))
+		}
+		r.SettlePrefix(events.PublishPrefix, events.PublishReleased)
+		if err := r.Flush(t.Context(), n); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(n.log, want, strings.HasPrefix) {
+			t.Errorf("log %q, want %q", n.log, want)
+		}
+	}
+	all := []string{"r-7", "try-again-2", "loose-again-2"}
+	step([]string{
+		"item bosun-publish-held-loose-again-2 repo= ",
+		`item bosun-publish-held-r-7-o-r repo=o/r kind="event" title="the publish of r-7 is held since 2026-12-24 10:00:00 local time: the signing agent refused to sign; check`,
+		"item bosun-publish-held-try-again-2-o-r repo=o/r ",
+	}, all...)
+	step(nil, all...)
+	step(nil) // a refresh that did not get to them: their records still say it
+	for i := range all {
+		n.items[i].HoldOverdue = false
+	}
+	step([]string{
+		"transition bosun-publish-held-loose-again-2 DONE ",
+		`transition bosun-publish-held-r-7-o-r DONE "cleared: the publish is held for a signature no more`,
+		"transition bosun-publish-held-try-again-2-o-r DONE ",
+	})
+	step(nil)
+	n.items[0].HoldOverdue = true
+	step([]string{"item bosun-publish-held-r-7-o-r-again-2 "}, "r-7")
+	step(nil, "r-7")
+	n.items[0].HoldOverdue = false
+	step(nil, "r-7") // a Raise wins over a record that does not say it
+	step([]string{"transition bosun-publish-held-r-7-o-r-again-2 DONE "})
+}

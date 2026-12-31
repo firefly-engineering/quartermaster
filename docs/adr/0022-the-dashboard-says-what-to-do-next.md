@@ -101,3 +101,8 @@ during the day; the config file stays the bound of what bosun may ever touch.
 - Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): the dashboard also
   says which profile bosun works on first, or that it is off, and lets the developer switch it
   ([bosun.md](../bosun.md#profiles)).
+- Amended by [#802](https://github.com/firefly-engineering/quartermaster/issues/802): *Waiting on
+  you* also lists a run that is neither in a phase that asks nor in a blocked pane: an `IN_PROGRESS` one
+  whose publish the signing agent has held for longer than `[refresh] held_after`. `refresh` stores that
+  on the record, as `hold_overdue`, since a Bases view can read neither the config nor what the refresh
+  saw to apply the threshold itself, and so every surface says the same. A run held for less is only shown as held.

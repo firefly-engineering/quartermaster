@@ -104,6 +104,7 @@ const (
 	WhyStuck        = Why(record.PhaseStuck)
 	WhyExited       = Why(record.PhaseExited)
 	WhyStalled      = Why(record.PhaseStalled) // it stopped, or left a report that fails a check
+	WhyHeld     Why = "publish held"           // for the signing agent, for too long
 	WhyBlocked  Why = "blocked"                // its agent waits at a prompt
 )
 
@@ -132,6 +133,9 @@ type Row struct {
 	// Since is when it started to wait on the developer (record.SinceLayout), "" when it does not,
 	// or waits since before that was kept.
 	Since string
+	// Held is why the run's publish is held for the signing agent, in plain words, and HeldSince
+	// (record.SinceLayout) since when; "" when it is not, as for a run an agent is at work on.
+	Held, HeldSince string
 
 	Ritual   string // the ritual's name (record.RitualName), "" unless it is one
 	Why      Why    // "" when it does not wait on the developer
@@ -150,6 +154,9 @@ const (
 	// is made of (Row.Question).
 	AskSendBack = "Send it back"
 	AskReview   = "Review it before it is published, or send it back"
+	// A publish held for too long, around why (Row.Held).
+	AskHeld     = "Its publish is held: "
+	AskHeldDoes = ". Check that the signing agent runs, is unlocked and does not wait for you to approve it. Each refresh tries again, and once the commits are signed this goes away."
 )
 
 // Of is the dashboard of in. It reads the records alone and changes none.
@@ -247,6 +254,7 @@ func row(r *record.Record, cfg config.Config) Row {
 		ID: r.ID, State: r.State, Kind: r.Kind, Title: r.Title, Repo: r.Repo, Ref: ref, Batch: r.Batch,
 		Stage: r.Stage, Tier: r.Tier, Route: r.Route, Summary: r.Summary, PR: r.PR, Links: r.Links,
 		Model: r.Model, AboveMinimum: AboveMinimum(cfg, r.Tier, r.Model), Next: r.Next, Pane: r.Pane, Since: r.WaitingSince,
+		Held: r.HeldReason, HeldSince: r.HeldSince,
 		Ritual: ritual, Why: why(r), Reason: r.Reason(), Actions: actions(r, cfg.Rituals),
 	}
 	if r.Pane != "" && cfg.Elsewhere(r.PaneMachine) {
@@ -261,6 +269,8 @@ func row(r *record.Record, cfg config.Config) Row {
 	}
 	switch {
 	case out.Why == "":
+	case out.Why == WhyHeld:
+		out.WaitsFor = r.HeldReason
 	case out.Why != WhyBlocked && r.Summary != "":
 		out.WaitsFor = r.Summary
 	case r.Blocked:
@@ -282,6 +292,8 @@ func why(r *record.Record) Why {
 		return WhyToReview
 	case r.Phase == record.PhaseRefused:
 		return WhyRefused
+	case r.HoldOverdue:
+		return WhyHeld
 	case r.State == note.Waiting && r.Phase.Traits().WaitsOnDeveloper:
 		switch r.Phase {
 		case record.PhaseQuestion, record.PhaseStuck, record.PhaseExited:
@@ -304,6 +316,8 @@ func ask(r *record.Record) string {
 		return AskReview + ". " + r.Summary
 	case len(r.Choices()) > 0:
 		return AskSendBack + ". " + r.Summary
+	case r.HoldOverdue:
+		return AskHeld + r.HeldReason + AskHeldDoes
 	case r.State == note.Waiting && r.Asks() || r.Phase == record.PhaseRefused:
 		return r.Summary
 	}

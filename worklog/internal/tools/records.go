@@ -41,7 +41,7 @@ func recordView(r *record.Record) (RecordView, error) {
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
 		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: r.Kind, Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed, Reopened: r.Reopened,
-		Phase: r.Phase, Stage: r.Stage, ReviewRound: r.ReviewRound, Branches: r.Branches,
+		Phase: r.Phase, Stage: r.Stage, ReviewRound: r.ReviewRound, HoldOverdue: r.HoldOverdue, Branches: r.Branches,
 	}
 	if rw := r.Rework; rw != nil && rw.Outcome != "" {
 		v.Rework = rw.Outcome

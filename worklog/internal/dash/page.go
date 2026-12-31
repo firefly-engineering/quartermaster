@@ -259,6 +259,9 @@ func columns(s viewmodel.Section, r viewmodel.Row, now time.Time) (fields []stri
 	}
 	add("batch ", r.Batch)
 	add("stage ", string(r.Stage))
+	if viewmodel.ShowsHeld(s.Name) {
+		add("", held(r, now))
+	}
 	add("model ", model(r.Model, r.AboveMinimum))
 	add("waiting ", age(r.Since, now))
 	add("PR ", r.PR)
@@ -266,6 +269,18 @@ func columns(s viewmodel.Section, r viewmodel.Row, now time.Time) (fields []stri
 		add("", l)
 	}
 	return fields, clean(r.Summary)
+}
+
+// held says that r's publish is held, since when and why; "" when it is not.
+func held(r viewmodel.Row, now time.Time) string {
+	if r.HeldSince == "" {
+		return ""
+	}
+	s := "publish held"
+	if a := age(r.HeldSince, now); a != "" {
+		s += " " + a
+	}
+	return s + ": " + r.Held
 }
 
 // model is a model's name, and that it ranks above what its record's tier needs.
@@ -276,7 +291,7 @@ func model(name string, above bool) string {
 	return name
 }
 
-// age is how long ago since, a record's waiting_since, was; "" for none, or one that is no time.
+// age is how long ago since, a record's waiting_since or held_since, was; "" for none, or one that is no time.
 func age(since string, now time.Time) string {
 	at, err := time.ParseInLocation(record.SinceLayout, since, now.Location())
 	if err != nil {

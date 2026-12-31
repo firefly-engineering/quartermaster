@@ -299,6 +299,13 @@ func TestFormulasSayWhatTheRowSays(t *testing.T) {
 			if got := text(dayWhyFormula); r.Open() && !r.Done && got != row.WaitsFor {
 				t.Errorf("%s: waits for %q, want %q", c.ID, got, row.WaitsFor)
 			}
+			want := ""
+			if row.HeldSince != "" {
+				want = "publish held since " + row.HeldSince + ": " + row.Held
+			}
+			if got := text(heldFormula); got != want {
+				t.Errorf("%s: held %q, want %q", c.ID, got, want)
+			}
 			if got := text(ageFormula); row.Since != "" && got != "since "+row.Since {
 				t.Errorf("%s: age %q, want since %q", c.ID, got, row.Since)
 			}

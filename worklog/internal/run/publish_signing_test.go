@@ -2,14 +2,18 @@ package run
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -139,6 +143,111 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 				t.Errorf("origin's feat %q is missing or unsigned", got)
 			}
 		})
+	}
+}
+
+// A hold is kept on the record with why and since when, and becomes the developer's once it lasted longer
+// than HeldAfter, in one write, and no longer is once HeldAfter is raised past it; a publish that signs ends it.
+func TestPublishHeldTooLongWaitsOnTheDeveloper(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	fail := e.fakeSigner("drop")
+	e.write(fail, agentRefuses+"\n")
+	e.rec.HeldAfter = 20 * time.Minute
+	start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.Local)
+	const since = "2026-12-24 10:00:00"
+	for _, step := range []struct {
+		after          time.Duration
+		line, why      string
+		writes, onThem bool
+	}{
+		{0, agentRefuses, "the signing agent refused to sign", true, false},
+		{10 * time.Minute, agentRefuses, "the signing agent refused to sign", false, false},
+		{15 * time.Minute, agentLost, "the signing agent could not be reached", true, false}, // the same hold
+		{20 * time.Minute, agentLost, "the signing agent could not be reached", false, false},
+		{21 * time.Minute, agentLost, "the signing agent could not be reached", true, true},
+		{90 * time.Minute, agentLost, "the signing agent could not be reached", false, true},
+	} {
+		e.v.store.Now = func() time.Time { return start.Add(step.after) }
+		e.write(fail, step.line+"\n")
+		got := e.v.settle(e.rec)
+		r := e.v.get("r-7")
+		if len(got.held) != 1 || got.changed != step.writes || r.HeldReason != step.why || r.HeldSince != since || r.State != note.InProgress ||
+			r.HoldOverdue != step.onThem || r.WaitsOnDeveloper() != step.onThem || (r.WaitingSince == since) != step.onThem {
+			t.Fatalf("after %s: changed %v, held %+v, record %+v", step.after, got.changed, got.held, r)
+		}
+	}
+	for _, step := range []struct {
+		held   time.Duration
+		onThem bool
+	}{{2 * time.Hour, false}, {20 * time.Minute, true}} {
+		e.rec.HeldAfter = step.held
+		got := e.v.settle(e.rec)
+		if r := e.v.get("r-7"); !got.changed || r.HeldSince != since || r.HoldOverdue != step.onThem || (r.WaitingSince == since) != step.onThem {
+			t.Fatalf("held_after changed to %s: changed %v, record %+v", step.held, got.changed, r)
+		}
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	e.v.settle(e.rec)
+	if r := e.v.get("r-7"); r.State != note.InReview || r.HeldReason != "" || r.HeldSince != "" || r.HoldOverdue || r.WaitingSince != "" {
+		t.Errorf("once signed: %+v", r)
+	}
+}
+
+// A publish that fails before its signature leaves the hold; one that fails after it ends the hold, though
+// it is not published yet.
+func TestPublishPastTheSignatureEndsTheHold(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	fail := e.fakeSigner("drop")
+	e.write(fail, agentRefuses+"\n")
+	e.rec.HeldAfter = time.Nanosecond
+	e.v.settle(e.rec)
+	e.v.store.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	e.v.settle(e.rec)
+	if r := e.v.get("r-7"); !r.HoldOverdue {
+		t.Fatalf("not overdue: %+v", r)
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+
+	noGH := e.rec
+	setGH(&noGH, nil)
+	if got := e.v.settle(noGH); got.changed || !e.v.get("r-7").HoldOverdue {
+		t.Fatalf("a failure before the signature: changed %v, %+v", got.changed, e.v.get("r-7"))
+	}
+	// Nor does a new report's: nothing was learned of the agent.
+	was := e.v.get("r-7")
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a, again", Body: "b"})
+	e.v.settle(noGH)
+	if r := e.v.get("r-7"); r.Report == was.Report || r.HeldSince != was.HeldSince || r.HeldReason != was.HeldReason || !r.HoldOverdue || !r.WaitsOnDeveloper() {
+		t.Fatalf("a new report that fails before the signature: %+v", r)
+	}
+
+	noPush := e.rec
+	git := e.rec.as("o/r").Git
+	setGit(&noPush, func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "push") {
+			return nil, errors.New("no route to host")
+		}
+		return git(ctx, args...)
+	})
+	got := e.v.settle(noPush)
+	r := e.v.get("r-7")
+	if len(got.held) != 0 || !got.changed || r.HeldSince != "" || r.HoldOverdue || r.Gate != "" || r.Phase != record.PhaseAwaiting || r.Summary != releasedSummary {
+		t.Fatalf("a push that fails: held %+v, record %+v", got.held, r)
+	}
+	// Next second, so re-signing the commits does not recreate ones that already exist, which jj refuses.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	if got := e.v.settle(noPush); got.changed {
+		t.Errorf("the same failure wrote again: applied %+v, skipped %+v", got.applied, got.skipped)
 	}
 }
 
@@ -310,5 +419,26 @@ func TestPublishNeverDropsSigning(t *testing.T) {
 				t.Errorf("origin's feat %q is missing or unsigned", got)
 			}
 		})
+	}
+}
+
+// A held run whose next step needs no signature is held no longer, and is not said to be signed when that
+// step fails.
+func TestHoldEndsWithAStepThatNeedsNoSignature(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.write(e.fakeSigner("drop"), agentRefuses+"\n")
+	e.v.settle(e.rec)
+	if r := e.v.get("r-7"); r.HeldSince == "" {
+		t.Fatalf("not held: %+v", r)
+	}
+	reviewed := e.rec // its reviewer cannot be dispatched
+	reviewed.Stages = func(string) config.Stages { return config.Stages{Review: &config.ReviewStage{}} }
+	reviewed.Review = func(context.Context, dispatch.ReviewRun) (string, error) { return "", errors.New("no slot") }
+	e.v.settle(reviewed)
+	if r := e.v.get("r-7"); r.HeldSince != "" || r.Summary != unheldSummary {
+		t.Errorf("record %+v", r)
 	}
 }

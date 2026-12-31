@@ -72,6 +72,12 @@ func Queued(r *record.Record) bool {
 	return (r.Kind == record.KindIssue || r.Kind == record.KindBatch) && r.State == note.Todo && r.Route != ""
 }
 
+// ShowsHeld reports whether section, one with the shared columns, says why a publish is held: only an
+// IN_PROGRESS run's is, so in the others it would always be empty.
+func ShowsHeld(section string) bool {
+	return section == SectionNext || section == SectionInProgress || section == SectionBacklog
+}
+
 func isDecision(k record.Kind) bool { return slices.Contains(DecisionKinds, k) }
 
 // AboveMinimum reports whether model ranks strictly above tier's minimum model in cfg (ADR 0024),

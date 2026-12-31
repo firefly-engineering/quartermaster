@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -87,6 +88,12 @@ type AgentRun struct {
 	// Refusal is what the question of a run in PhaseRefused is made of, nil for one refused before
 	// the record kept it. No other phase has it.
 	Refusal *runlog.Refusal
+	// HeldReason is why the publish of a run that awaits the publisher is held for the signing agent, in
+	// plain words, and HeldSince (SinceLayout) when that hold began; "" for one that is not held.
+	// HoldOverdue is that the hold outlasted `[refresh] held_after`: it is then the developer's to
+	// resolve (WaitsOnDeveloper). Hold sets them and Release clears them.
+	HeldReason, HeldSince string
+	HoldOverdue           bool
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first: a later report of the run may update them, and no one else's (spec §9.2).
 	Branches []string
@@ -154,6 +161,22 @@ func (a *AgentRun) Refuse(gate, reviewerStopped string, f *runlog.Refusal) {
 	a.Refusal = f
 }
 
+// Hold says that the run's publish is held at now, for why, in plain words. A hold keeps the time it
+// began, whatever else it is held for since, and is the developer's while it has lasted longer than after:
+// each hold answers that anew, so a changed after applies to a hold under way.
+func (a *AgentRun) Hold(why string, now time.Time, after time.Duration) {
+	a.HeldReason = why
+	since, err := time.ParseInLocation(SinceLayout, a.HeldSince, now.Location())
+	if err != nil { // a new hold, or a time edited into none
+		a.HeldSince, a.HoldOverdue = now.Format(SinceLayout), false
+		return
+	}
+	a.HoldOverdue = now.Sub(since) > after
+}
+
+// Release says that the run's publish is not held, or no longer.
+func (a *AgentRun) Release() { a.HeldReason, a.HeldSince, a.HoldOverdue = "", "", false }
+
 // Turn has the run go to stage s.
 func (a *AgentRun) Turn(s Stage) { a.Stage = s }
 
@@ -182,6 +205,7 @@ const maxEarlier = 100
 // pushed with the gates forced for them, and the follow-ups, which are issues.
 func (a *AgentRun) endDropping() {
 	a.Phase, a.Stage, a.Gate, a.ReviewerStopped, a.Refusal = "", "", "", "", nil
+	a.Release()
 	a.ReviewOwed = false // the next run's is NextOwesReview's to say
 	a.Report = ""        // any report in the checkout is the next run's
 	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
@@ -271,6 +295,9 @@ func (a *AgentRun) settle(open bool) {
 		if a.Phase != PhaseRefusedReport && !a.AwaitsPublisher() {
 			a.Gate = ""
 		}
+	}
+	if !open || !a.AwaitsPublisher() {
+		a.Release()
 	}
 	if a.Pane == "" {
 		a.PaneMachine = ""
@@ -425,6 +452,7 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 	// Anything but true is false: only this program writes these keys.
 	a.Blocked = str(KeyBlocked) == "true"
 	a.Unattended = str(KeyUnattended) == "true"
+	a.HeldReason, a.HeldSince, a.HoldOverdue = str(KeyHeldReason), str(KeyHeldSince), str(KeyOverdue) == "true"
 	a.ReviewOwed = str(KeyOwed) == "true"
 	a.Followups, err = followups(m)
 	return err

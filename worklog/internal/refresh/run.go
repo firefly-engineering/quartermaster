@@ -40,7 +40,8 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 		p.moves = append(p.moves, move{Applied: Applied{Applied: *res.Applied, Settled: true}, state: rec.State})
 	}
 	if res.Held != "" {
-		p.held = append(p.held, Held{Item: rec.ID, Ref: ref, Reason: res.Held})
+		p.held = append(p.held, Held{Item: rec.ID, Ref: ref, Reason: res.Held,
+			Repo: rec.Repo, Why: rec.HeldReason, Since: rec.HeldSince, Overdue: rec.HoldOverdue})
 	}
 	if w := res.Waits; w != nil {
 		p.waits = append(p.waits, Wait{Item: rec.ID, Ref: ref, Repo: w.Repo, Environment: cmp.Or(w.Environment, rec.Environment), Machine: w.Machine})

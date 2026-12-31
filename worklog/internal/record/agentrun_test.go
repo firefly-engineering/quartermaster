@@ -17,7 +17,8 @@ func fullRun(p Phase) AgentRun {
 		Phase: p, Stage: StageReview, ReviewOwed: true, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2", SpareEnvironment: "old",
 		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)}, ConflictRound: 1,
 		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
-		Refusal:  &runlog.Refusal{Count: 1, Paths: []runlog.ChangedPath{{Path: "a", Added: 1}}},
+		Refusal:    &runlog.Refusal{Count: 1, Paths: []runlog.ChangedPath{{Path: "a", Added: 1}}},
+		HeldReason: "no agent", HeldSince: "2026-12-24 10:00:00", HoldOverdue: true,
 		Branches: []string{"issue-1"}, Forced: []string{"size"}, Followups: []Followup{{Key: "k"}}, Blocked: true, Unattended: true,
 	}
 }

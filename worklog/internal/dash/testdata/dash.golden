@@ -42,7 +42,10 @@ Budgets (2026-12-20 08:59 UTC):
      acme/api · waiting 4d
      question: a queue or a table?
 
-== In progress: 1 ==
+== In progress: 2 ==
+  🔄 Sign the release notes  [discuss]
+     acme/web · stage publish · publish held 5m: the signing agent refused to sign
+     publish held: signing failed: agent refused operation
   🔄 Its agent waits at a prompt  [jump]
      acme/web · stage implement · model haiku · waiting 12m
 
@@ -55,7 +58,7 @@ Budgets (2026-12-20 08:59 UTC):
   ⬜ Queued for an agent  [discuss]
      acme/api
 
-== Backlog: 7 ==
+== Backlog: 8 ==
 -- no project
   ⬜ Pick a colour  [discuss]
   ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  [discuss]
@@ -69,6 +72,9 @@ Budgets (2026-12-20 08:59 UTC):
   ⏳ Refused by the reviewer  [review] [send back]
      stage publish · model opus · waiting 2h
      review before publishing: review: main.go:12: the lock is never released
+  🔄 Sign the release notes  [discuss]
+     stage publish · publish held 5m: the signing agent refused to sign
+     publish held: signing failed: agent refused operation
   🔄 Its agent waits at a prompt  [jump]
      stage implement · model haiku · waiting 12m
   🔍 A PR to review  [review]
