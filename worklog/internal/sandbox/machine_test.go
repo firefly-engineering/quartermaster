@@ -196,6 +196,15 @@ func TestPrepareOnMachine(t *testing.T) {
 					},
 					p: Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Host: host, Machine: m, Dir: dir, Agents: agents, Local: here, Home: home, System: "aarch64-darwin"},
 				}
+				// This machine's paths for the harness, and for a later stage those the other one names.
+				h := env.cfg.Harness["h"]
+				h.SandboxCommand, h.SandboxToolchain = "/here/bin/agent", []string{"/here/lib"}
+				env.cfg.Harness["h"] = h
+				program := "/opt/bin/agent"
+				if stage == "later stage" {
+					program = "/opt/there/agent"
+					named(env, program, "/opt/there/lib")
+				}
 				if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
 					t.Fatal(err)
 				}
@@ -268,8 +277,14 @@ func TestPrepareOnMachine(t *testing.T) {
 					}
 				}
 				policy, _, ok := m.File(filepath.Join(runDir, "policy.yaml"))
-				if !ok || !strings.Contains(string(policy), "path: /opt/bin/agent\n") {
+				if !ok || !strings.Contains(string(policy), "path: "+program+"\n") {
 					t.Errorf("policy %s", policy)
+				}
+				if strings.Contains(string(policy), "/here/") || strings.Contains(string(policy), "path: /opt/there/lib\n") != (stage == "later stage") {
+					t.Errorf("the toolchain of the wrong machine is in the policy:\n%s", policy)
+				}
+				if kind == quota.KindClaude && !slices.Contains(launch.Argv, program) {
+					t.Errorf("launch %q does not run %s", launch.Argv, program)
 				}
 				for _, name := range []string{"policy.yaml", "jj.toml", "gitconfig"} {
 					if b, perm, ok := m.File(filepath.Join(runDir, name)); !ok || len(b) == 0 || perm != 0o444 {
@@ -489,6 +504,13 @@ func playpenOn(t *testing.T, m machine.Machine, root string) (boundary, environm
 	return b, runAt(filepath.Join(root, "work", "o", "r", "issue-1"))
 }
 
+// named has the machine of env's runs name program, and toolchain, for harness h.
+func named(env boundary, program string, toolchain ...string) {
+	m := env.cfg.Machine["shirka"]
+	m.Harness = map[string]config.MachineHarness{"h": {SandboxCommand: program, SandboxToolchain: toolchain}}
+	env.cfg.Machine["shirka"] = m
+}
+
 // putThere puts a file on m, and its directory.
 func putThere(t *testing.T, m *machinetest.Fake, path, data string) {
 	t.Helper()
@@ -559,13 +581,25 @@ func TestPreflightThere(t *testing.T) {
 	if err := m.WriteFile(t.Context(), "/opt/bin/agent", []byte("#!/bin/sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	check(nil, []string{"harness h: program /opt/bin/agent is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused"})
-	h := env.cfg.Harness["h"]
-	h.Command = "/opt/none"
-	env.cfg.Harness["h"] = h
+	check(nil, []string{"harness h: program /opt/bin/agent is a script: what it runs must lie under the harness's sandbox_toolchain for machine shirka, or the launch is refused"})
+	named(env, "/opt/none")
 	check([]string{"harness h: program /opt/none is not an executable file there"}, nil)
-	h.Command = "/opt/bin/nix"
-	env.cfg.Harness["h"] = h
+	own := env.cfg.Machine["shirka"]
+	own.Harness, own.PlaypenCommand = nil, "/opt/none"
+	env.cfg.Machine["shirka"], env.command = own, "/opt/none"
+	check([]string{"harness h: machine.shirka.playpen_command /opt/none is not an executable file there"},
+		[]string{"harness h: program /opt/bin/agent is a script: what it runs must lie under the harness's sandbox_toolchain for machine shirka, or the launch is refused"})
+	own.PlaypenCommand = ""
+	env.cfg.Machine["shirka"], env.command = own, "playpen"
+	named(env, "/opt/bin/nix", "/opt/lib", "/opt/bin")
+	check([]string{"harness h: sandbox_toolchain path /opt/lib does not exist on machine shirka"}, nil)
+	named(env, "/opt/bin/nix", "/opt/bin")
+	check(nil, nil)
+
+	// This machine's paths are not looked for there: the program is, by its name.
+	named(env, "")
+	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, SandboxCommand: "/here/nix", SandboxToolchain: []string{"/here/lib"}, Sandbox: config.SandboxPlaypen}
+	check(nil, nil)
 
 	// The state directories are there, not here, or are made; a file in the place of one is no directory.
 	if err := os.MkdirAll(env.p.Agents, 0o755); err != nil {
@@ -835,7 +869,7 @@ func TestSlowDevshellThere(t *testing.T) {
 	m := &stuck{machinetest.New(nil), func(c machine.Command) bool { return c.Program == "/opt/nix" }}
 	env, c := playpenOn(t, m, "/box")
 	env.p.Exe, env.p.Nix, env.p.System = "/opt/playpen", "/opt/nix", "aarch64-darwin"
-	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	named(env, "/opt/agent")
 	at := project(t, env.p.Host.Git)
 	const want = "`nix develop 'github:o/shells#go' -c true`"
 	env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: at, SandboxDevshell: []string{"github:o/shells#go"}}}}
@@ -1028,7 +1062,7 @@ func TestPrepareForRepairs(t *testing.T) {
 	s, env, c := shellsOn(t)
 	env.p.Exe = "/opt/playpen"
 	putThere(t, s.m, "/opt/agent", "")
-	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	named(env, "/opt/agent")
 	prepare := func(ctx context.Context, env boundary) (said string, err error) {
 		err = env.PrepareFor(ctx, "o/r", func(l string) { said += l + "\n" })
 		return said, err
@@ -1114,7 +1148,7 @@ func TestPrepareWithNoDevshellThere(t *testing.T) {
 	s, env, c := shellsOn(t)
 	env.p.Exe = "/opt/playpen"
 	putThere(t, s.m, "/opt/agent", "")
-	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	named(env, "/opt/agent")
 	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"}); notReadyOn(err) != "shirka" {
 		t.Errorf("err %v", err)
 	}
@@ -1217,7 +1251,7 @@ func TestPrepareForTakesItsTime(t *testing.T) {
 		}
 		// The launch finds the devshell there: nix hanging is then the machine's, not a build's.
 		env.p.Exe = "/opt/playpen"
-		env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+		named(env, "/opt/agent")
 		if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, machine.ErrNotReachable) || notReadyOn(err) != "" {
 			t.Errorf("a launch: %v", err)
 		}

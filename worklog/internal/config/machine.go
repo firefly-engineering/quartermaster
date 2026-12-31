@@ -30,6 +30,23 @@ type Machine struct {
 	// this machine, whose own table has none: an absolute path, as nothing here knows that machine's home.
 	// A dispatch there is refused without it.
 	WorkspaceRoot string `toml:"workspace_root"`
+	// PlaypenCommand is the playpen executable of every playpen launch there, whatever its environment: a name
+	// on that machine's PATH, or an absolute path. Empty is the one here, an absolute path by its name alone.
+	// This machine's own table has none. PlaypenOn reads it.
+	PlaypenCommand string `toml:"playpen_command"`
+	// Harness is what a sandboxed launch there has of its own, by the harness's name. This machine's own table
+	// has none: a harness's sandbox_command and sandbox_toolchain are its. Sandboxed reads it.
+	Harness map[string]MachineHarness `toml:"harness"`
+}
+
+// MachineHarness is a [machine.<name>.harness.<harness>] table: what Harness's keys of the same names say
+// of this machine, for another one.
+type MachineHarness struct {
+	// SandboxCommand is the program of a sandboxed launch there: a name on that machine's PATH, or an absolute
+	// path. Empty is the name of the one here.
+	SandboxCommand string `toml:"sandbox_command"`
+	// SandboxToolchain is absolute paths there that the policy grants read-only beside the program.
+	SandboxToolchain []string `toml:"sandbox_toolchain"`
 }
 
 // DefaultNeedsLabelPrefix is the built-in `[dispatch] needs_label_prefix`.
@@ -39,6 +56,11 @@ const DefaultNeedsLabelPrefix = "needs:"
 // package environment, then the configured harnesses, sorted.
 func (c Config) Capabilities() []string {
 	return append(environment.Capabilities(), slices.Sorted(maps.Keys(c.Harness))...)
+}
+
+// Declares reports whether the table of the machine called name has all of capabilities.
+func (c Config) Declares(name string, capabilities ...string) bool {
+	return !slices.ContainsFunc(capabilities, func(x string) bool { return !slices.Contains(c.Machine[name].Capabilities, x) })
 }
 
 // MainMachine is the name of the configured machine that is this one, "" when none is.
@@ -74,6 +96,92 @@ func (c Config) CanGoElsewhere(harness, kind string) error {
 		return fmt.Errorf("harness %s cannot run on another machine: account.%s needs both model_minter and github_minter, for the tokens it is handed there", harness, h.AccountName())
 	}
 	return nil
+}
+
+// Sandboxed is the program a sandboxed launch of harness runs on machine, and the paths its policy grants
+// read-only beside it. Another machine than this one has those its own table names: with no program there it
+// is looked up by its name, and no path of this machine is ever another's.
+func (c Config) Sandboxed(machine, harness string) (program string, toolchain []string) {
+	h := c.Harness[harness]
+	if !c.Elsewhere(machine) {
+		return h.SandboxProgram(), h.SandboxToolchain
+	}
+	there := c.Machine[machine].Harness[harness]
+	return cmp.Or(there.SandboxCommand, h.SandboxName()), there.SandboxToolchain
+}
+
+// PlaypenOn is the playpen executable of a launch on machine in the playpen environment called name, "" for the
+// default one. Another machine than this one has the one its own table names, whatever the environment; with none
+// it is PlaypenCommand's, an absolute path by its name alone.
+func (c Config) PlaypenOn(machine, name string) string {
+	command := c.PlaypenCommand(name)
+	if !c.Elsewhere(machine) {
+		return command
+	}
+	if path.IsAbs(command) {
+		command = path.Base(command)
+	}
+	return cmp.Or(c.Machine[machine].PlaypenCommand, command)
+}
+
+// ByNameElsewhere is a warning for each playpen executable, and each harness, that a sandboxed launch on another
+// machine looks up by its name, though it is an absolute path here, which may not be what was meant.
+func (c Config) ByNameElsewhere() []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(c.Machine)) {
+		if !c.Elsewhere(name) || !c.Declares(name, KindPlaypen) {
+			continue
+		}
+		if c.Machine[name].PlaypenCommand == "" {
+			warn := func(key, env, here string) {
+				if path.IsAbs(here) {
+					out = append(out, fmt.Sprintf("%s %s is this machine's alone: a launch on machine %s looks up %s on the PATH there; set machine.%s.playpen_command to say which",
+						key, here, name, c.PlaypenOn(name, env), name))
+				}
+			}
+			warn("playpen.command", "", c.Playpen.Command)
+			for _, env := range slices.Sorted(maps.Keys(c.Environment)) {
+				warn("environment."+env+".command", env, c.Environment[env].Command)
+			}
+		}
+		for _, h := range c.Candidate(name).HarnessesIn(KindPlaypen) {
+			here := c.Harness[h].SandboxProgram()
+			if !path.IsAbs(here) || c.Machine[name].Harness[h].SandboxCommand != "" {
+				continue
+			}
+			program, _ := c.Sandboxed(name, h)
+			out = append(out, fmt.Sprintf("harness %s: its sandboxed program %s is this machine's alone: a launch on machine %s looks up %s on the PATH there; set machine.%s.harness.%s.sandbox_command to say which",
+				h, here, name, program, name, h))
+		}
+	}
+	return out
+}
+
+// UnreadElsewhere is a warning for each harness table of a machine that starts no sandboxed launch of that
+// harness, and each playpen executable of one that offers no playpen, so that nothing reads it.
+func (c Config) UnreadElsewhere() []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(c.Machine)) {
+		offers, none := c.Declares(name, KindPlaypen), fmt.Sprintf("machine.%s.capabilities has no %q", name, KindPlaypen)
+		if c.Machine[name].PlaypenCommand != "" && !offers {
+			out = append(out, fmt.Sprintf("machine.%s.playpen_command has no effect: %s", name, none))
+		}
+		for _, h := range slices.Sorted(maps.Keys(c.Machine[name].Harness)) {
+			var why string
+			switch err := c.CanGoElsewhere(h, KindPlaypen); {
+			case !offers:
+				why = none
+			case err != nil:
+				why = err.Error()
+			case !slices.Contains(c.Candidate(name).HarnessesIn(KindPlaypen), h):
+				why = fmt.Sprintf("machine.%s.capabilities has other harnesses and no %q", name, h)
+			default:
+				continue
+			}
+			out = append(out, fmt.Sprintf("machine.%s.harness.%s has no effect: %s", name, h, why))
+		}
+	}
+	return out
 }
 
 // BuiltElsewhere is the kinds of environment that another machine than this one can give a run.
@@ -232,8 +340,17 @@ func validateMachines(cfg Config) error {
 		case m.WorkspaceRoot != "" && (!path.IsAbs(m.WorkspaceRoot) || path.Clean(m.WorkspaceRoot) != m.WorkspaceRoot || m.WorkspaceRoot == "/"):
 			return fmt.Errorf("%s.workspace_root %q: want the absolute path of a directory on that machine, with no ~, .. or trailing slash", at, m.WorkspaceRoot)
 		}
+		if m.PlaypenCommand != "" && m.Rex == "" {
+			return fmt.Errorf("%s.playpen_command is for a machine with a rex host: this one's is playpen.command", at)
+		}
+		if err := programThere(at+".playpen_command", m.PlaypenCommand); err != nil {
+			return err
+		}
 		hosts[m.Rex] = name
 		if err := oneOf(at+".capabilities", "a capability", m.Capabilities, known); err != nil {
+			return err
+		}
+		if err := validateMachineHarnesses(cfg, at, m); err != nil {
 			return err
 		}
 	}
@@ -270,6 +387,39 @@ func validateMachines(cfg Config) error {
 			return fmt.Errorf("%s: its runs have stages, and its isolation lists %q, which this machine, in its pool, offers: a run on this machine's host publishes its own work and goes through none. "+
 				"Set stages = {} (and no publish.review, its deprecated form), leave %[2]q out of the isolation or of this machine's capabilities, or have a pool of other machines alone", at, KindHost)
 		}
+	}
+	return nil
+}
+
+// validateMachineHarnesses checks the harness tables of m, the machine at key at.
+func validateMachineHarnesses(cfg Config, at string, m Machine) error {
+	for _, name := range slices.Sorted(maps.Keys(m.Harness)) {
+		h, at := m.Harness[name], at+".harness."+strconv.Quote(name)
+		if m.Rex == "" {
+			return fmt.Errorf("%s is for a machine with a rex host: this one's are harness.%s.sandbox_command and sandbox_toolchain", at, name)
+		}
+		if _, ok := cfg.Harness[name]; !ok {
+			return fmt.Errorf("%s names no [harness.%s] table", at, name)
+		}
+		if kind := cfg.Harness[name].Kind; !boxedKind(kind) {
+			return fmt.Errorf("%s is for a claude or antigravity harness: playpen cannot run kind %q (ADR 0025)", at, kind)
+		}
+		if err := programThere(at+".sandbox_command", h.SandboxCommand); err != nil {
+			return err
+		}
+		for _, p := range h.SandboxToolchain {
+			if !path.IsAbs(p) {
+				return fmt.Errorf("%s.sandbox_toolchain: %q is not an absolute path on that machine, with no ~", at, p)
+			}
+		}
+	}
+	return nil
+}
+
+// programThere checks command, that of key at, as a program of another machine; "" is none named.
+func programThere(at, command string) error {
+	if strings.ContainsFunc(command, unicode.IsSpace) || command == "~" || strings.Contains(command, "/") && !path.IsAbs(command) {
+		return fmt.Errorf("%s %q: want one word, a name on the PATH of that machine or an absolute path there, with no ~", at, command)
 	}
 	return nil
 }

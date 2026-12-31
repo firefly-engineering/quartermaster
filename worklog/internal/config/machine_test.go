@@ -101,6 +101,130 @@ isolation = ["playpen"]
 	}
 }
 
+// What a sandboxed launch runs and is granted is its machine's: another one's own, else the program's name
+// and nothing, and never a path of this machine.
+func TestSandboxed(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, strings.Replace(pools, "[harness.claude]\n", "[harness.claude]\nsandbox_command = \"/here/claude\"\nsandbox_toolchain = [\"/here/lib\"]\n", 1)+`
+[machine.elm]
+rex = "elm"
+playpen_command = "playpen"
+capabilities = ["playpen", "claude"]
+[machine.elm.harness.claude]
+sandbox_command = "/there/claude"
+sandbox_toolchain = ["/there/lib"]
+[machine.oak]
+rex = "oak"
+playpen_command = "playpen"
+capabilities = ["playpen", "claude"]
+[machine.oak.harness.claude]
+sandbox_toolchain = ["/there/lib"]
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for machine, want := range map[string][]string{
+		"": {"/here/claude", "/here/lib"}, "ash": {"/here/claude", "/here/lib"},
+		"shirka": {"claude"}, "gone": {"claude"}, "elm": {"/there/claude", "/there/lib"}, "oak": {"claude", "/there/lib"},
+	} {
+		if program, toolchain := cfg.Sandboxed(machine, "claude"); !slices.Equal(append([]string{program}, toolchain...), want) {
+			t.Errorf("on %q: %s with %q, want %q", machine, program, toolchain, want)
+		}
+	}
+	// shirka offers no playpen, and elm names its own.
+	if got := cfg.ByNameElsewhere(); len(got) != 1 || !strings.Contains(got[0], "harness claude: its sandboxed program /here/claude") || !strings.Contains(got[0], "set machine.oak.harness.claude.sandbox_command") {
+		t.Errorf("by name: %q", got)
+	}
+	if got := cfg.UnreadElsewhere(); got != nil {
+		t.Errorf("unread: %q", got)
+	}
+	h := cfg.Harness["claude"]
+	h.SandboxCommand = "claude"
+	cfg.Harness["claude"] = h
+	if got := cfg.ByNameElsewhere(); got != nil {
+		t.Errorf("a name here: %q", got)
+	}
+}
+
+// The playpen executable of a launch is its machine's: another one's own whatever the environment, else the one
+// here, an absolute path by its name alone.
+func TestPlaypenOn(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, pools+`
+[playpen]
+command = "~/bin/playpen"
+[environment.own]
+kind = "playpen"
+command = "/here/own"
+[environment.named]
+kind = "playpen"
+command = "nightly"
+[machine.elm]
+rex = "elm"
+playpen_command = "/there/playpen"
+capabilities = ["playpen", "claude"]
+[machine.oak]
+rex = "oak"
+capabilities = ["playpen", "claude"]
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	here := []string{home + "/bin/playpen", "/here/own", "nightly"}
+	for machine, want := range map[string][]string{
+		"": here, "ash": here, "elm": {"/there/playpen", "/there/playpen", "/there/playpen"}, "oak": {"playpen", "own", "nightly"},
+	} {
+		if got := []string{cfg.PlaypenOn(machine, ""), cfg.PlaypenOn(machine, "own"), cfg.PlaypenOn(machine, "named")}; !slices.Equal(got, want) {
+			t.Errorf("on %q: %q, want %q", machine, got, want)
+		}
+	}
+	// shirka offers no playpen, and elm names its own.
+	got := strings.Join(cfg.ByNameElsewhere(), "\n")
+	for _, want := range []string{
+		"playpen.command " + home + "/bin/playpen is this machine's alone: a launch on machine oak looks up playpen on the PATH there; set machine.oak.playpen_command to say which",
+		"environment.own.command /here/own is this machine's alone: a launch on machine oak looks up own on the PATH there",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s\nwant %s", got, want)
+		}
+	}
+	if strings.Contains(got, "machine elm") || strings.Contains(got, "shirka") || strings.Contains(got, "nightly") {
+		t.Errorf("by name: %s", got)
+	}
+
+	m := cfg.Machine["shirka"]
+	m.PlaypenCommand = "playpen"
+	cfg.Machine["shirka"] = m
+	if got := cfg.UnreadElsewhere(); !slices.Equal(got, []string{`machine.shirka.playpen_command has no effect: machine.shirka.capabilities has no "playpen"`}) {
+		t.Errorf("unread: %q", got)
+	}
+}
+
+// A harness table of a machine that starts no sandboxed launch of it is said to have no effect, and why.
+func TestUnreadElsewhere(t *testing.T) {
+	t.Parallel()
+	const agy = "[harness.agy]\nkind = \"antigravity\"\n"
+	for name, c := range map[string]struct{ capabilities, harness, want string }{
+		"no playpen":        {`"host", "claude"`, "claude", `machine.elm.harness.claude has no effect: machine.elm.capabilities has no "playpen"`},
+		"another harness":   {`"playpen", "agy"`, "claude", `machine.elm.harness.claude has no effect: machine.elm.capabilities has other harnesses and no "claude"`},
+		"no minters":        {`"playpen", "agy"`, "agy", "machine.elm.harness.agy has no effect: harness agy cannot run on another machine: account.antigravity needs both"},
+		"declared":          {`"playpen", "claude"`, "claude", ""},
+		"no harness at all": {`"playpen"`, "claude", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: home, Config: write(t, pools+agy+"[machine.elm]\nrex = \"elm\"\ncapabilities = ["+c.capabilities+"]\n[machine.elm.harness."+c.harness+"]\nsandbox_toolchain = [\"/there\"]\n")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.UnreadElsewhere()
+			if c.want == "" && got != nil || c.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], c.want)) {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // With no machine every run is on this one, which has a name for nothing and nobody said is a Mac.
 func TestNoMachines(t *testing.T) {
 	t.Parallel()
@@ -204,6 +328,14 @@ func TestMachineErrors(t *testing.T) {
 		"a relative directory":               {"[machine.x]\nrex = \"x\"\nworkspace_root = \"~/w\"\n", `machine."x".workspace_root "~/w": want the absolute path`},
 		"the whole machine":                  {"[machine.x]\nrex = \"x\"\nworkspace_root = \"/\"\n", "want the absolute path of a directory"},
 		"a directory above it":               {"[machine.x]\nrex = \"x\"\nworkspace_root = \"/w/../x\"\n", "want the absolute path of a directory"},
+		"a harness nobody configured":        {"[machine.x]\nrex = \"x\"\n[machine.x.harness.agy]\n", `machine."x".harness."agy" names no [harness.agy] table`},
+		"a playpen in a home":                {"[machine.x]\nrex = \"x\"\nplaypen_command = \"~/playpen\"\n", `machine."x".playpen_command "~/playpen": want one word`},
+		"a playpen with arguments":           {"[machine.x]\nrex = \"x\"\nplaypen_command = \"playpen -v\"\n", `playpen_command "playpen -v": want one word`},
+		"a harness playpen cannot run":       {"[machine.x]\nrex = \"x\"\n[machine.x.harness.pi]\n", `machine."x".harness."pi" is for a claude or antigravity harness: playpen cannot run kind "omp"`},
+		"a harness of this machine's":        {"[machine.ash.harness.claude]\nsandbox_command = \"claude\"\n", `machine."ash".harness."claude" is for a machine with a rex host`},
+		"a program of two words":             {"[machine.x]\nrex = \"x\"\n[machine.x.harness.claude]\nsandbox_command = \"claude -p\"\n", `machine."x".harness."claude".sandbox_command "claude -p": want one word`},
+		"a program in a home":                {"[machine.x]\nrex = \"x\"\n[machine.x.harness.claude]\nsandbox_command = \"~/claude\"\n", `sandbox_command "~/claude": want one word`},
+		"a toolchain in a home":              {"[machine.x]\nrex = \"x\"\n[machine.x.harness.claude]\nsandbox_toolchain = [\"~/lib\"]\n", `sandbox_toolchain: "~/lib" is not an absolute path on that machine`},
 		"label prefix":                       {"[dispatch]\nneeds_label_prefix = \"a\\nb\"\n", "dispatch.needs_label_prefix"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -216,6 +348,10 @@ func TestMachineErrors(t *testing.T) {
 	rooted := strings.Replace(pools, "[machine.ash]\n", "[machine.ash]\nworkspace_root = \"/w\"\n", 1)
 	if _, err := Load(Options{Home: home, Config: write(t, rooted)}); err == nil || !strings.Contains(err.Error(), "machine.\"ash\".workspace_root is for a machine with a rex host") {
 		t.Errorf("err %v, want this machine's directory refused", err)
+	}
+	named := strings.Replace(pools, "[machine.ash]\n", "[machine.ash]\nplaypen_command = \"playpen\"\n", 1)
+	if _, err := Load(Options{Home: home, Config: write(t, named)}); err == nil || !strings.Contains(err.Error(), "machine.\"ash\".playpen_command is for a machine with a rex host: this one's is playpen.command") {
+		t.Errorf("err %v, want this machine's playpen refused", err)
 	}
 	bare := strings.Replace(pools, "github_minter = [\"mint\"]\n", "", 1)
 	for stage, want := range map[string]string{

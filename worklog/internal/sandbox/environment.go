@@ -58,12 +58,15 @@ func Environments(cfg config.Config, host hosttools.Tools, at func(command strin
 		Away: cfg.Elsewhere, Elsewhere: map[string]environment.There{}}
 	for name, m := range machines {
 		bare := away{cfg: cfg, name: name, m: m, host: host, temp: temp}
-		playpen := func(command string) environment.Environment { return boundaryOn(bare, at(command), command) }
-		there := environment.There{Host: bare, Playpen: playpen(cfg.Playpen.Command), ByName: map[string]environment.Environment{}}
+		playpen := func(env string) environment.Environment {
+			command := cfg.PlaypenOn(name, env)
+			return boundaryOn(bare, at(command), command)
+		}
+		there := environment.There{Host: bare, Playpen: playpen(""), ByName: map[string]environment.Environment{}}
 		for env, e := range cfg.Environment {
 			switch e.Kind {
 			case config.KindPlaypen:
-				there.ByName[env] = playpen(cfg.PlaypenCommand(env))
+				there.ByName[env] = playpen(env)
 			case config.KindHost:
 				there.ByName[env] = bare
 			}
@@ -178,8 +181,9 @@ func (b boundary) Allows() environment.Allows {
 	return a
 }
 
-// Preflight implements environment.Environment: Preflight's lines, and the state directories, without
-// which there is nowhere for a run's policy, nor for a reviewer.
+// Preflight implements environment.Environment: Preflight's lines, the state directories, without
+// which there is nowhere for a run's policy, nor for a reviewer, and the harness's toolchain on a machine that
+// declares it, this one only when there is another: a config with no other machine is checked as it was.
 func (b boundary) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
 	if b.p.Machine != nil {
 		return b.preflightThere(ctx, harnesses)
@@ -192,6 +196,13 @@ func (b boundary) Preflight(ctx context.Context, harnesses ...string) []environm
 		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
 		if b.p.Dir == "" || b.p.Agents == "" {
 			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
+		}
+		if name := b.cfg.MainMachine(); len(b.cfg.Machine) > 1 && b.cfg.Declares(name, harness, config.KindPlaypen) {
+			toolchain, err := b.lacksToolchain(ctx, name, harness)
+			if err != nil {
+				toolchain = []string{fmt.Sprintf("harness %s: %v", harness, err)}
+			}
+			failures = append(failures, toolchain...)
 		}
 		out[i] = environment.Readiness{Failures: failures, Warnings: warnings}
 	}
@@ -212,7 +223,8 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 				continue
 			}
 			boxable[i] = h
-			names = append(names, b.cfg.Harness[h].SandboxProgram())
+			program, _ := b.cfg.Sandboxed(b.on, h)
+			names = append(names, program)
 		}
 	}
 	if len(boxable) == 0 {
@@ -233,7 +245,12 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 			return err
 		}
 		for i, h := range boxable {
-			failures, warnings := lacks(b.cfg, b.command, h, launch, programsHere(b.p.Host.Env))
+			failures, warnings := lacks(b.cfg, b.command, b.on, h, launch, programsHere(b.p.Host.Env))
+			toolchain, err := b.lacksToolchain(ctx, b.on, h)
+			if err != nil {
+				return err
+			}
+			failures = append(failures, toolchain...)
 			if state != "" {
 				failures = append(failures, fmt.Sprintf("harness %s: %s", h, state))
 			}
@@ -247,6 +264,23 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 		}
 	}
 	return out
+}
+
+// lacksToolchain is a line for each path of harness's sandbox_toolchain that is not there on b's machine, the
+// one called name.
+func (b boundary) lacksToolchain(ctx context.Context, name, harness string) ([]string, error) {
+	_, toolchain := b.cfg.Sandboxed(name, harness)
+	found, err := machine.Look(ctx, b.p.machine(), toolchain...)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i, f := range found {
+		if !f.Leads() {
+			out = append(out, fmt.Sprintf("harness %s: sandbox_toolchain path %s does not exist on machine %s", harness, toolchain[i], name))
+		}
+	}
+	return out, nil
 }
 
 // lacksState is why p's state directories on its machine will not do, "" when they will: one that is not
@@ -391,14 +425,15 @@ func startedBy(unlock func()) func() []string {
 // run is r as Playpen takes it.
 func (b boundary) run(r environment.Run) Run {
 	h := b.cfg.Harness[r.Harness]
+	program, toolchain := b.cfg.Sandboxed(b.on, r.Harness)
 	account := b.cfg.Account[h.AccountName()]
 	host := b.p.Host.For(r.Repo)
 	name := host.Identity.MinterName(account.GitHubMinter)
 	account.GitHubMinter = host.Minter(account.GitHubMinter)
 	run := Run{
 		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
-		Program: h.SandboxProgram(), Args: r.Args, Account: account, GitHubMinter: name,
-		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: h.SandboxToolchain,
+		Program: program, Args: r.Args, Account: account, GitHubMinter: name,
+		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: toolchain,
 		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
 	}
 	if r.Review {

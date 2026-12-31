@@ -20,7 +20,7 @@
 // from it (Boxed, whether it is sandboxed; CanBox; CanReview, what a reviewer can run on; Claim,
 // what its record keeps), [Config.Boxable] (what playpen can run), [Config.ReviewEnvironment] (the one
 // rule of which environment reviews another's runs: itself when a playpen, else the default
-// playpen), [Config.PlaypenCommand] (a playpen environment's executable), and the warning for the
+// playpen), [Config.PlaypenCommand] (a playpen environment's executable here; [Config.PlaypenOn] on any machine), and the warning for the
 // deprecated `sandbox`.
 //
 // identity.go holds the `[identity.<name>]` tables, the GitHub identities, and [Config.IdentityOf], the one
@@ -639,7 +639,8 @@ type Harness struct {
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
 	// SandboxCommand is the program of a sandboxed launch (a worker's or a reviewer's), one word
-	// as Command is; empty means Program. Only with Sandbox or a playpen or vm environment.
+	// as Command is; empty means Program. Only with Sandbox or a playpen or vm environment. It and
+	// SandboxToolchain are of this machine: Config.Sandboxed has those of a launch on any.
 	SandboxCommand string `toml:"sandbox_command"`
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
 	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
@@ -693,7 +694,7 @@ func (h Harness) Program() string {
 	return h.Kind
 }
 
-// SandboxProgram is the program a sandboxed launch of h runs: SandboxCommand, or Program when
+// SandboxProgram is the program a sandboxed launch of h on this machine runs (Config.Sandboxed): SandboxCommand, or Program when
 // SandboxCommand is empty.
 func (h Harness) SandboxProgram() string {
 	if h.SandboxCommand != "" {
@@ -701,6 +702,10 @@ func (h Harness) SandboxProgram() string {
 	}
 	return h.Program()
 }
+
+// SandboxName is the name a sandboxed launch of h off this machine, on another one or in a vm's guest, looks
+// its program up by: the last element of SandboxProgram, whose path is this machine's.
+func (h Harness) SandboxName() string { return path.Base(h.SandboxProgram()) }
 
 // Prompt is text as h's harness runs it. The note writes a route's command as `/<name>`,
 // which claude runs as a skill; omp runs a skill only as `/skill:<name>`, so for kind omp a

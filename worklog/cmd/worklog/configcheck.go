@@ -18,10 +18,11 @@ import (
 )
 
 // configVerb is `worklog config check [--config <file>] [--file-only]`: it loads the configuration as every
-// other verb does, prints nothing but a line per deprecated key, one for each
-// machine where a project's needs cost it the boundary it prefers, one for each project whose identity has its
-// fresh dispatches refused, and one for a file that does not
-// state its surfaces, and exits 0 when it loads, and
+// other verb does, prints nothing but a line per deprecated key, one for each harness and playpen that another
+// machine would look up by its name (config.Config.ByNameElsewhere), one for each such key of a machine that nothing reads
+// (config.Config.UnreadElsewhere), one for each machine where a project's needs
+// cost it the boundary it prefers, one for each project whose identity has its fresh dispatches refused, and
+// one for a file that does not state its surfaces, and exits 0 when it loads, and
 // prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
 // otherwise. It touches no vault, state directory, checkout or program on PATH. It also looks, unless
 // --file-only is given, for the login and the signing key of each identity a project names: the home-manager module
@@ -61,7 +62,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 		}
 		return 1
 	}
-	for _, w := range slices.Concat(cfg.Warnings, dispatch.Bare(cfg, envs), dispatch.Refused(cfg, envs)) {
+	for _, w := range slices.Concat(cfg.Warnings, cfg.ByNameElsewhere(), cfg.UnreadElsewhere(), dispatch.Bare(cfg, envs), dispatch.Refused(cfg, envs)) {
 		_, _ = fmt.Fprintln(stderr, "worklog config check: warning:", w)
 	}
 	if cfg.Dashboard.Surfaces == nil {

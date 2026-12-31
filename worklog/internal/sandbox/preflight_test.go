@@ -8,6 +8,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 func TestPreflight(t *testing.T) {
@@ -81,5 +82,42 @@ func TestPreflight(t *testing.T) {
 		if !slices.Equal(got, c.want) || !slices.Equal(warns, c.warns) {
 			t.Errorf("%s: got %q and %q, want %q and %q", c.name, got, warns, c.want, c.warns)
 		}
+	}
+}
+
+// Where another machine is configured, a sandboxed launch on this one is checked for its toolchain too, if its
+// table declares the harness and playpen; a config with no other machine is checked as it was.
+func TestPreflightToolchainHere(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "nix", "playpen", "mint"} {
+		if err := exectest.WriteExecutable(filepath.Join(bin, name), []byte("\x7fELF")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := filepath.Join(bin, "gone")
+	all, away := []string{"playpen", "cl"}, config.Machine{Rex: "shirka"}
+	for name, c := range map[string]struct {
+		machines map[string]config.Machine
+		want     []string
+	}{
+		"no machine":       {nil, nil},
+		"this one alone":   {map[string]config.Machine{"ash": {Capabilities: all}}, nil},
+		"with another":     {map[string]config.Machine{"ash": {Capabilities: all}, "shirka": away}, []string{"harness cl: sandbox_toolchain path " + gone + " does not exist on machine ash"}},
+		"no playpen here":  {map[string]config.Machine{"ash": {Capabilities: []string{"cl"}}, "shirka": away}, nil},
+		"no such harness":  {map[string]config.Machine{"ash": {Capabilities: []string{"playpen"}}, "shirka": away}, nil},
+		"this one unnamed": {map[string]config.Machine{"shirka": away}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := boundary{cfg: config.Config{
+				Harness: map[string]config.Harness{"cl": {Kind: "claude", Sandbox: config.SandboxPlaypen, SandboxToolchain: []string{bin, gone}}},
+				Account: map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}},
+				Machine: c.machines,
+			}, command: "playpen", p: Playpen{Dir: "/state", Agents: "/agents", Host: hosttools.Tools{Env: []string{"PATH=" + bin}}}}
+			if got := b.Preflight(t.Context(), "cl")[0].Failures; !slices.Equal(got, c.want) {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
 	}
 }

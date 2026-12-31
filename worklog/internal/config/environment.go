@@ -247,7 +247,7 @@ func boxedKind(kind string) bool { return kind == quota.KindClaude || kind == qu
 
 func noProgram(argv []string) bool { return len(argv) == 0 || argv[0] == "" }
 
-// PlaypenCommand is the playpen executable of the playpen environment called name.
+// PlaypenCommand is the playpen executable, on this machine (PlaypenOn), of the playpen environment called name.
 func (c Config) PlaypenCommand(name string) string {
 	return cmp.Or(c.Environment[name].Command, c.Playpen.Command)
 }
