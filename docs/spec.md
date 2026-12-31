@@ -1385,9 +1385,10 @@ which no section has.
 The files:
 
 - `Work items.base`: Bases views over `file.inFolder("items")`, in Obsidian's syntax
-  (<https://obsidian.md/help/bases/syntax>). Every view shows the same columns: the state's icon
+  (<https://obsidian.md/help/bases/syntax>). Every view shows the same columns, but for **held**: the state's icon
   (a formula), the action, the title, the `repo`, the `batch` it is in, the `stage`, **held** (a
-  formula: for a run whose publish is held for the signing agent, since when and why, in plain words,
+  formula, in *Next*, *In progress* and *Backlog* alone, as only an `IN_PROGRESS` run is held: for a
+  run whose publish is held for the signing agent, since when and why, in plain words,
   which tells it from one an agent works on; empty for any other), the `summary`, the `pr` as a
   `🔗 PR` link (a formula; `owner/repo#N` as written), the `links`, the `model` that ran it (a
   formula) and the **age** (a formula: how long ago `waiting_since` was, or the file's last change

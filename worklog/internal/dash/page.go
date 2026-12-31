@@ -259,7 +259,9 @@ func columns(s viewmodel.Section, r viewmodel.Row, now time.Time) (fields []stri
 	}
 	add("batch ", r.Batch)
 	add("stage ", string(r.Stage))
-	add("", held(r, now))
+	if viewmodel.ShowsHeld(s.Name) {
+		add("", held(r, now))
+	}
 	add("model ", model(r.Model, r.AboveMinimum))
 	add("waiting ", age(r.Since, now))
 	add("PR ", r.PR)

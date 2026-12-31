@@ -490,15 +490,21 @@ func dayViews() []view {
 func build(cfg config.Config) base {
 	// The summary is plain prose (record.SetSummary): Bases would show a link inside it as raw
 	// Markdown. What it linked to is in the pr and links columns.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeyStage, formulaHeld, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeyStage, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
 		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320, formulaPR: 90,
 		notePrefix + record.KeyLinks: 160, formulaModel: 140, formulaAge: 120,
-		notePrefix + record.KeyStage: 90, formulaHeld: 260,
+		notePrefix + record.KeyStage: 90,
 	}
 	table := func(name string, and ...string) view {
-		return view{Type: "table", Name: name, Filters: &filter{And: append([]string{viewed}, and...)}, Order: cols, ColumnSize: sizes}
+		order, size := cols, sizes
+		if viewmodel.ShowsHeld(name) {
+			order = slices.Insert(slices.Clone(cols), slices.Index(cols, record.KeySummary), formulaHeld)
+			size = maps.Clone(sizes)
+			size[formulaHeld] = 260
+		}
+		return view{Type: "table", Name: name, Filters: &filter{And: append([]string{viewed}, and...)}, Order: order, ColumnSize: size}
 	}
 	next := table(viewmodel.SectionNext, append(open(), fmt.Sprintf("%s > %d", formulaRank, viewmodel.NotRanked))...)
 	next.Sort = []sort{{Property: formulaRank, Direction: sortAsc}, {Property: record.KeyNext, Direction: sortAsc}}

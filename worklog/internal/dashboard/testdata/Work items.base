@@ -73,11 +73,10 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:") || summary.startsWith("worker exited:")))))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (phase == "stuck" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("stuck:"))))))'
-    order: [formula.icon, formula.action, title, repo, batch, stage, formula.held, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
-      formula.held: 260
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
@@ -95,11 +94,10 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:") || summary.startsWith("worker exited:")))))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (phase == "stuck" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("stuck:"))))))
-    order: [formula.icon, formula.action, title, repo, batch, stage, formula.held, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
-      formula.held: 260
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
@@ -133,11 +131,10 @@ views:
       and:
         - formula.in_view == true
         - state == "IN_REVIEW"
-    order: [formula.icon, formula.action, title, repo, batch, stage, formula.held, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
-      formula.held: 260
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
@@ -154,11 +151,10 @@ views:
         - (kind == "issue" || kind == "batch")
         - state == "TODO"
         - route.isEmpty() == false
-    order: [formula.icon, formula.action, title, repo, batch, stage, formula.held, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
-      formula.held: 260
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
