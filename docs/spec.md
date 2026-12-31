@@ -66,7 +66,7 @@ One binary, several subcommands:
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` or a `container` environment on this machine start from, its base and a project's template or volume, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
 | `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, or its volume, for those in a container, and print what it did ([§9.2], [ADR 0032]) |
-| `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, and remove the images nothing uses, waiting for neither; bosun's every tick calls it ([§9.2], [ADR 0036]) |
+| `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, remove the `vm` images nothing uses, and start the removal of such bases and volumes of containers, waiting for neither process; bosun's every tick calls it ([§9.2], [ADR 0036]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -138,7 +138,7 @@ kind = "host"
 # Optional: what runs start from is prepared by bosun's ticks once work waits for it (ADR 0036).
 # [prepare]
 # auto = true                   # false leaves it to you: `worklog environment prepare`; do so when you run no bosun
-# keep_unused = "24h"           # how long an image stays once nothing can use it
+# keep_unused = "24h"           # how long an image or a volume stays once nothing can use it
 
 # Optional: the machines runs may go to (ADR 0033); none by default, and every run works on this one.
 [machine.ash]                   # a name of your own; with no `rex` it is this machine, the one the worklog runs on
@@ -511,7 +511,7 @@ has bosun's ticks prepare it once work waits for it and remove what nothing uses
 Set it to false when you run no bosun: nothing else acts on true, so nothing would be prepared by itself, and the old templates that the end of a guest
 deletes with it off would stay until a preparation by hand.
 `keep_unused` (`"24h"`), a
-positive Go duration, is how long an image that nothing can use stays.
+positive Go duration, is how long an image, or a container's volume, that nothing can use stays.
 
 An environment may have to be prepared for a project first: a `vm` whose template for the
 `flake.lock` of the project's trunk is not made ([§9.2]), whatever older one there is, is not ready for it, nor is a `container` whose volume for it is not, nor a playpen on
@@ -3227,12 +3227,12 @@ a preparation by hand fetches trunk first (`fresh`, above), as does that of a `v
 by `worklog environment prepare <name> [<owner/repo>]`, which with no project prepares those that a `vm`'s would, below, and has no `--from-scratch`. The first form prepares all that the
 project's runs may start from there, a playpen's devshell too when it accepts one.
 
-- The **base** is the image `qm-container-base:…`, one for each `base`: nix there builds it, and `docker load` takes it. The worklog removes none: `docker image rm` does.
+- The **base** is the image `qm-container-base:…`, one for each `base`: nix there builds it, and `docker load` takes it. The name it was loaded with is dropped.
 - A **volume**, `qm-container-…`, is one for each project, `flake.lock` at trunk and base. Docker fills it with the image's nix store, and trunk's devshell is entered in it once, in a
   container with no agent and no credential, on Docker's ordinary network. Trunk's files are sent as an archive, and removed. What the project's last volume has of the devshell is copied from it.
   It is ready once it is whole, which a file in `containers/`, in the directory the machine's runs are kept in (`.playpen` in `workspace_root` on another machine), says with what it can run. One that fails or is interrupted is removed, and one that a kill
-  left is made again. The next preparation then removes the project's volumes of other locks, but one that a container has mounted. Nothing removes one of the same lock and an older base before that, nor those of a project that no
-  longer works in containers: `docker volume rm` does, and also has a current one made again.
+  left is made again. The next preparation then removes the project's volumes of other locks, but one that a container has mounted. `docker volume rm` has a current one made again.
+- Bosun's ticks remove the bases and the volumes that no run can use any more (*Upkeep*, below). With `[prepare] auto` off `docker image rm` and `docker volume rm` are yours to run.
 
 **A run in a container** is made, collected, renewed and removed as one in a playpen on its machine: its checkout is a directory there, mounted at its own path, and its policy and tokens are beside it, out of the container. The policy
 has a `container` table, with the image, `egress: open` and the volume at `/nix`, and grants, beside the checkout and the agent's own directories, one directory with the run's identity and
@@ -3313,8 +3313,8 @@ configuration, offers the environment's key alone and does not check the guest's
 and `tart run`'s logs are also under `vm/` in the worklog's state directory.
 
 **Upkeep** ([ADR 0036]). `worklog environment tend` does what `worklog environment prepare` does, with nobody asking. Each of bosun's ticks calls it
-([bosun.md](bosun.md#images)), and it waits for no preparation. Given what work waits for and bosun's projects, as JSON, it answers what of it is ready, what
-is not and why, and what it removed. With `[prepare] auto` off it answers `{"off":true}` and does nothing.
+([bosun.md](bosun.md#images)), and it waits for no preparation, nor for the removal of what containers start from. Given what work waits for and bosun's projects, as JSON, it answers what of it is ready, what
+is not and why, and what was removed. With `[prepare] auto` off it answers `{"off":true}` and does nothing.
 
 - **What it prepares.** What work waits for, and nothing before some does: the template of a project whose environment is a `vm` on this
   machine, after its base when that is missing too, the volume of one whose environment is a `container` here, or what its runs start from on another machine. It is for the `flake.lock` at trunk as the project's main
@@ -3328,9 +3328,15 @@ is not and why, and what it removed. With `[prepare] auto` off it answers `{"off
   long time (*What it removes*). A guest already cloned from it goes on.
 - **What it removes.** A base that no `vm` environment has, nor makes its next one from while that is not there, and a template whose project no longer works in one here, with no open run claimed there,
   or whose project has its current one made. While that is not made, the last template made for the project is kept, however old, as is the one the next is made from, and the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
-  table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other. It removes nothing of a `container` environment's (above).
+  table is not complete, or `projects.root` or an entry of it that does not read, as a dangling link, it removes nothing, and says why at each tick: such an entry is named, to be mounted or, when stale, removed. It knows its own images by the whole form of their names, and touches no other.
+- **What it removes of containers**, on this machine, once something was prepared for one here, and on every other that declares `container`. A base, when no `container` environment's `base` gives its name; its disk is freed, as
+  the name it was loaded with goes too, which one of an earlier version may have still. A volume, unless it is the current one, for trunk's `flake.lock` and the environment's `base`, of a project whose new runs go to a container on that machine or that has an open run claimed in that
+  environment. While the current one is not made, the project's last one made is kept too, as the next is filled from it. Each goes, a volume with its record, once it has been so for `keep_unused`, and none that a container uses, running or not. Nothing is removed while a preparation runs on
+  that machine, and none starts during a removal: one by hand waits for it, and says so. As a whole nix store takes minutes to remove, that is done by `worklog environment remove-unused [<machine>]`, a process of its own that the tick
+  starts and that is not for use by hand. It starts on nothing more after ten minutes, and gives up on one thing after ten. It wakes bosun when something went, and the next tick tells what did, or did not and why, and starts another for what is left. Meanwhile the ticks ask that machine nothing about what is unused. When it cannot tell, as with a project there whose trunk has no `flake.lock`, or an entry of `projects.root` that does not read, as above, it removes nothing on that machine and says so. A machine that is not reachable is left alone, and its times go on. Only what has the whole form of
+  the worklog's names is touched, and of volumes only those with its label.
 
-What runs, what failed and since when an image is unused are files under `upkeep/` in the worklog's state directory, as are the logs of the preparations, `upkeep/logs/`.
+What runs, what failed, what a removal did and since when an image or a volume is unused, for each machine, are files under `upkeep/` in the worklog's state directory, as are the logs of the preparations and the removals, `upkeep/logs/`.
 
 **A run in a guest.** The run's checkout on the host is made as a sandboxed run's is (step 3), and stays
 there: its tab opens in it, its record names it, and its reviewer reads it. No agent works in it. The

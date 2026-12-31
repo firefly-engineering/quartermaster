@@ -5,8 +5,9 @@
 // the launch itself is package sandbox's, through playpen, which starts the container.
 //
 // container.go is the client of Docker and what is looked at before a launch ([Store.Lacks], [Store.Find]); prepare.go
-// makes the image and the volume ([Store.Prepare]) and removes the volumes of older locks ([Store.Prune]); launch.go holds
-// the scripts that run inside.
+// makes the image and the volume ([Store.Prepare]) and removes the volumes of older locks ([Store.Prune]); stock.go lists and
+// removes what there is of every base and project ([Store.Stock]), for package upkeep to prune; launch.go holds the scripts
+// that run inside.
 package container
 
 import (
@@ -76,7 +77,7 @@ func lockKey(lock string) string { return lock[:min(len(lock), 10)] }
 func lockOf(volume string) (lock string, ok bool) {
 	rest, ok := strings.CutPrefix(volume, prefix)
 	parts := strings.SplitN(rest, "-", 4)
-	if !ok || len(parts) != 4 {
+	if !ok || len(parts) != 4 || parts[3] == "" || !isDigest(parts[0]) || !isDigest(parts[1]) || !isDigest(parts[2]) {
 		return "", false
 	}
 	return parts[1], true
@@ -179,8 +180,10 @@ func (s Store) find(ctx context.Context, volume, image string) (Ready, bool, err
 }
 
 // image is the id of the base image, "" when it is not there.
-func (s Store) image(ctx context.Context) (string, error) {
-	out, err := s.docker(ctx, "image", "ls", "--quiet", "--no-trunc", s.Tag())
+func (s Store) image(ctx context.Context) (string, error) { return s.imageID(ctx, s.Tag()) }
+
+func (s Store) imageID(ctx context.Context, name string) (string, error) {
+	out, err := s.docker(ctx, "image", "ls", "--quiet", "--no-trunc", name)
 	return strings.TrimSpace(out), err
 }
 

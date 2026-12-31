@@ -17,12 +17,16 @@ import (
 // Archive is the image that the fake's nix builds.
 const Archive = "/nix/store/aaa-image.tar.gz"
 
+// Loaded is the name that the image has in it. It is not lib.mkContainer's: what Docker says it loaded is what tells it.
+const Loaded = "loaded-image:latest"
+
 // Docker is a daemon. Its fields are read and set between commands.
 type Docker struct {
 	Options  string   // `docker info`'s security options, as JSON
 	Down     bool     // it does not answer
 	Programs []string // what a prepared devshell has
 	Fails    string   // why entering a devshell fails, "" when it does not
+	Image    string   // the id of the image that is loaded next
 
 	mu         sync.Mutex
 	images     map[string]string // the id of each name
@@ -36,7 +40,7 @@ type volume struct{ created, label string }
 
 // New is a rootful daemon with nothing in it, whose devshells have what a run on claude needs.
 func New() *Docker {
-	return &Docker{Options: `["name=seccomp,profile=builtin","name=cgroupns"]`, Programs: []string{"claude", "git", "jj"},
+	return &Docker{Options: `["name=seccomp,profile=builtin","name=cgroupns"]`, Programs: []string{"claude", "git", "jj"}, Image: "sha256:abc",
 		images: map[string]string{}, volumes: map[string]volume{}, containers: map[string][]string{}}
 }
 
@@ -68,11 +72,29 @@ func (d *Docker) do(args []string) (string, error) {
 	switch verb := strings.Join(args[:min(2, len(args))], " "); {
 	case args[0] == "info":
 		return d.Options, nil
+	case verb == "image ls" && slices.Contains(args, "--format"):
+		return strings.Join(slices.DeleteFunc(d.names(), func(n string) bool { return !strings.HasPrefix(n, last+":") }), "\n"), nil
 	case verb == "image ls":
 		return d.images[last], nil
+	case verb == "image rm":
+		id, ok := d.images[last]
+		if !ok {
+			break
+		}
+		names := 0
+		for _, of := range d.images {
+			if of == id {
+				names++
+			}
+		}
+		if users := d.matching([]string{"ancestor=" + last}); names == 1 && len(users) > 0 {
+			return "", fmt.Errorf("conflict: unable to remove repository reference %q - container %s is using its referenced image", last, users[0])
+		}
+		delete(d.images, last)
+		return "", nil
 	case args[0] == "load" && last == Archive:
-		d.images["agent:latest"] = "sha256:abc"
-		return "Loaded image: agent:latest\n", nil
+		d.images[Loaded] = d.Image
+		return "Loaded image: " + Loaded + "\n", nil
 	case args[0] == "tag":
 		d.images[last] = d.images[args[1]]
 		return "", nil
@@ -130,7 +152,7 @@ func (d *Docker) list(filter string) string {
 	var out []string
 	for name, v := range d.volumes {
 		part, isName := strings.CutPrefix(filter, "name=")
-		if isName && strings.Contains(name, part) || !isName && "label="+v.label == filter {
+		if isName && strings.Contains(name, part) || !isName && ("label="+v.label == filter || strings.HasPrefix("label="+v.label, filter+"=")) {
 			out = append(out, name)
 		}
 	}
@@ -138,8 +160,16 @@ func (d *Docker) list(filter string) string {
 	return strings.Join(out, "\n")
 }
 
-// matching are the containers that have each of filters, label=<key>[=<value>] or volume=<path>.
+func (d *Docker) names() []string { return slices.Sorted(maps.Keys(d.images)) }
+
+// matching are the containers that have each of filters, label=<key>[=<value>], volume=<path> or ancestor=<image>.
 func (d *Docker) matching(filters []string) (ids []string) {
+	filters = slices.Clone(filters)
+	for i, f := range filters {
+		if name, ok := strings.CutPrefix(f, "ancestor="); ok {
+			filters[i] = "ancestor=" + d.images[name]
+		}
+	}
 	for id, has := range d.containers {
 		if !slices.ContainsFunc(filters, func(f string) bool {
 			return !slices.ContainsFunc(has, func(h string) bool { return h == f || strings.HasPrefix(h, f+"=") })
@@ -158,7 +188,21 @@ func (d *Docker) Volume(name string) {
 	d.volume(name)
 }
 
-// Start has a container called id, with has: label=<key>=<value> and volume=<path or name>.
+// Tag gives the image whose id is image the name too, as `docker tag` does.
+func (d *Docker) Tag(image, name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.images[name] = image
+}
+
+// Images are the names of the images, sorted.
+func (d *Docker) Images() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.names()
+}
+
+// Start has a container called id, with has: label=<key>=<value>, volume=<path or name> and ancestor=<id of its image>.
 func (d *Docker) Start(id string, has ...string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

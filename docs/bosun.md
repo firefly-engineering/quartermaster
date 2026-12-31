@@ -872,12 +872,12 @@ skip as well. A run that **no** machine of the pool could ever take is a failure
 
 After its passes, a tick of a config with a `dispatch` or an `auto_merge` table calls `worklog environment tend` once
 ([spec §9.2](spec.md), [ADR 0036](adr/0036-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
-environments, the volumes of the `container` ones and the devshells on other machines, and removes the bases and templates that nothing uses. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
+environments, the volumes of the `container` ones and the devshells on other machines, and removes the bases, templates and volumes that nothing uses, those of containers on other machines too. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
 off or not, by which it tells whose a template is, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
-its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.
+its pass lock, nor any removal of a container's base or volume: each goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then. What a removal did is told by the next tick.
 
 - A tick prints one line for a preparation that it started or that runs, `bosun: images: environment box for o/web is being prepared since 2026-12-31 10:00 UTC`,
-  one for each image removed, with the space freed, and one for each thing that could not be looked at.
+  one for each image or volume removed, with the space freed for a `vm`'s and the machine when it is another, and one for each thing that could not be looked at.
 - What waits is what the `template` [events](#events) say: those this tick raised, and the open ones of projects whose work it held back for another reason, as a full cap, before
   their environment was asked for. An event names one wait. Of a project that waits for several images, as an environment here and another machine, a tick that holds
   the work back before asking knows only the one its open event names: the others are asked for again once a pass gets to ask. A preparation that runs goes on meanwhile.

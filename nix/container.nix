@@ -39,8 +39,9 @@ in
 assert lib.assertMsg pkgs.stdenv.hostPlatform.isLinux
   "lib.mkContainer: a container's packages are Linux's: give it the pkgs of x86_64-linux or aarch64-linux";
 pkgs.dockerTools.buildLayeredImageWithNixDb {
+  # The worklog tags it anew, by the flake reference it was built from, and drops this name, which `docker load` tells it.
   name = "quartermaster-agent";
-  tag = "latest"; # the worklog tags it anew, by the flake reference it was built from
+  tag = "latest";
   contents = [
     pkgs.nix
     pkgs.git

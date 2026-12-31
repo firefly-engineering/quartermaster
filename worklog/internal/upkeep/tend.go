@@ -35,11 +35,12 @@ type tending struct {
 	stock vm.Stock
 	repos []string // every project known, sorted
 	out   vocab.Tended
-	mu    sync.Mutex // guards out.Warnings while the machines are asked
+	mu    sync.Mutex // guards out while the machines are asked
 }
 
 // Tend looks at what work waits for (in.Demand) and starts what of it is missing, one at a time on each machine, a base
-// before its templates. Nothing is prepared before work waits for it. Last, it removes the images that nothing can use. With
+// before its templates. Nothing is prepared before work waits for it. Last, it removes the images that nothing can use, and starts the removal
+// of such bases and volumes of containers. With
 // [prepare] auto off it does nothing.
 func (k Keeper) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
 	if !k.Config.Prepare.Auto {
@@ -66,6 +67,7 @@ func (k Keeper) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
 	if looked {
 		t.prune(ctx)
 	}
+	t.pruneContainers(ctx)
 	if err := t.sweepFailures(); err != nil {
 		t.warn("%v", err)
 	}
@@ -96,8 +98,16 @@ func (t *tending) unknown(u vocab.Unprepared, err error) {
 // template of any other for one that nothing uses, as its name says no more of its project than a digest.
 func (t *tending) known() []string {
 	repos := slices.Concat(slices.Collect(maps.Keys(t.Config.Projects.Repos)), t.in.Projects)
+	for _, u := range t.in.Demand {
+		if u.Repo != "" {
+			repos = append(repos, u.Repo)
+		}
+	}
 	root := t.Config.Projects.Root
 	for _, owner := range subdirectories(root) {
+		if strings.HasPrefix(owner, ".") {
+			continue // no owner's name does, though a repo's may, as .github
+		}
 		for _, name := range subdirectories(filepath.Join(root, owner)) {
 			repos = append(repos, owner+"/"+name)
 		}
@@ -109,11 +119,38 @@ func (t *tending) known() []string {
 func subdirectories(dir string) (names []string) {
 	entries, _ := os.ReadDir(dir) // one that does not read has none
 	for _, e := range entries {
-		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && fi.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && fi.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
 	return names
+}
+
+// listed is why known may lack a project that has a checkout under the projects' root, nil when it lacks none: the root or an owner's
+// directory does not read, as on a disk that is not mounted. It says which, and what to do.
+func (t *tending) listed() error {
+	root := t.Config.Projects.Root
+	unread := func(at string, err error) error {
+		return fmt.Errorf("%s in projects.root does not read, and may hold a project that uses it: have it read again, or remove it if it is stale: %w", at, err)
+	}
+	owners, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("projects.root does not read, so the projects there are not known: %w", err)
+	}
+	for _, e := range owners {
+		at := filepath.Join(root, e.Name())
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		fi, err := os.Stat(at)
+		if err == nil && fi.IsDir() {
+			_, err = os.ReadDir(at)
+		}
+		if err != nil {
+			return unread(at, err)
+		}
+	}
+	return nil
 }
 
 // serves is the vm environment that new runs of repo work in on this machine, "" for none.
@@ -179,8 +216,7 @@ func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 	return wants, true
 }
 
-// contained is what is wanted of this machine's containers. A volume's base is made with it. Nothing here removes either,
-// an exception to ADR 0036 that ADR 0037 records: a preparation removes its project's volumes of other locks, and no more.
+// contained is what is wanted of this machine's containers. A volume's base is made with it.
 func (t *tending) contained(ctx context.Context) (wants []want) {
 	for _, u := range t.in.Demand {
 		if u.Machine != "" || t.Config.Environment[u.Environment].Kind != config.KindContainer {
@@ -334,45 +370,56 @@ func (t *tending) start(at place, now running) error {
 
 const gb = 1e9
 
-// prune removes the images that have been of no use for [prepare] keep_unused, and keeps since when the others are.
+// prune removes the images of vm environments that have been of no use for [prepare] keep_unused, and keeps since when the others are.
 func (t *tending) prune(ctx context.Context) {
-	file := filepath.Join(t.Dir, "unused.json")
-	since := map[string]time.Time{}
-	read(file, &since)
 	unused, err := t.unused(ctx)
 	if err != nil {
 		t.warn("no image is removed: %v", err)
 		return
 	}
-	kept := map[string]time.Time{}
-	for _, name := range unused {
-		from, ok := since[name]
-		if !ok {
-			from = t.Now()
-		}
-		kept[name] = from
-		if t.Now().Sub(from) < time.Duration(t.Config.Prepare.KeepUnused) {
-			continue
-		}
+	file := filepath.Join(t.Dir, "unused.json")
+	since, due := t.expired(file, unused)
+	for _, name := range due {
 		before, freeErr := t.Free()
 		removed, err := t.stock.Remove(ctx, name)
 		if err != nil {
 			t.warn("%s, unused, is not removed: %v", name, err)
+		}
+		if err != nil || !removed {
 			continue
 		}
-		if !removed {
-			continue
-		}
-		delete(kept, name)
-		line := fmt.Sprintf("removed %s, unused since %s", name, from.UTC().Format("2006-01-02 15:04 UTC"))
+		line := removedLine(name, since[name])
 		if after, err := t.Free(); err == nil && freeErr == nil {
 			line += fmt.Sprintf(": %.1f GB freed, %.1f GB free", float64(max(after, before)-before)/gb, float64(after)/gb)
 		}
 		t.out.Removed = append(t.out.Removed, line)
+		delete(since, name)
 	}
-	if err := write(file, kept); err != nil {
+	if err := write(file, since); err != nil {
 		t.warn("%v", err)
 	}
+}
+
+// expired is since when each of unused is so, by the times in file, or now, and those that have been for [prepare] keep_unused.
+func (t *tending) expired(file string, unused []string) (since map[string]time.Time, due []string) {
+	was := map[string]time.Time{}
+	read(file, &was)
+	since = map[string]time.Time{}
+	for _, name := range unused {
+		from, ok := was[name]
+		if !ok {
+			from = t.Now()
+		}
+		since[name] = from
+		if t.Now().Sub(from) >= time.Duration(t.Config.Prepare.KeepUnused) {
+			due = append(due, name)
+		}
+	}
+	return since, due
+}
+
+func removedLine(name string, since time.Time) string {
+	return fmt.Sprintf("removed %s, unused since %s", name, since.UTC().Format("2006-01-02 15:04 UTC"))
 }
 
 // unused is the images that no run can start from any more, with no guest: a base that no environment has, nor makes its next one from, and a template
@@ -410,7 +457,7 @@ func (t *tending) unused(ctx context.Context) ([]string, error) {
 		out = append(out, name)
 	}
 	if len(out) > 0 {
-		if _, err := os.ReadDir(t.Config.Projects.Root); err != nil {
+		if err := t.listed(); err != nil {
 			return nil, err // the project of any image may have its checkout there
 		}
 	}

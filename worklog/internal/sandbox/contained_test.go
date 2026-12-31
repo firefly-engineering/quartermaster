@@ -186,6 +186,53 @@ func TestContainedWithoutHarness(t *testing.T) {
 	}
 }
 
+// What the containers of a machine start from is found from any environment there, and removed where it was made. This machine is not
+// asked before something was prepared on it.
+func TestContainersOf(t *testing.T) {
+	t.Parallel()
+	env, _, m, docker := containedOn(t)
+	if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	volume := docker.Volumes()[0]
+	playpen := env
+	playpen.container = nil
+	there, ok := ContainersOf(playpen)
+	if !ok {
+		t.Fatal("none on a machine that has a directory for its runs")
+	}
+	var stock container.Stock
+	if err := there.Look(t.Context(), func(ctx context.Context, s container.Store) (err error) {
+		stock, err = s.Stock(ctx)
+		return err
+	}); err != nil || !slices.Equal(stock.Volumes, []string{volume}) || !slices.Equal(stock.Bases, []string{env.store().Tag()}) {
+		t.Errorf("%+v, %v", stock, err)
+	}
+	for _, name := range append(stock.Bases, volume) {
+		if err := there.Remove(t.Context(), name); err != nil {
+			t.Error(err)
+		}
+	}
+	if left := slices.Concat(docker.Images(), docker.Volumes(), m.Files("/box/state/containers")); len(left) != 0 {
+		t.Errorf("left %q", left)
+	}
+
+	playpen.p.Dir = ""
+	if _, ok := ContainersOf(playpen); ok {
+		t.Error("some on a machine with no directory for runs")
+	}
+	here := boundary{p: Playpen{Dir: t.TempDir()}}
+	if _, ok := ContainersOf(here); ok {
+		t.Error("some here, where nothing was prepared")
+	}
+	if err := os.MkdirAll(here.store().Locks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ContainersOf(here); !ok {
+		t.Error("none here, where something was prepared")
+	}
+}
+
 // A Docker daemon of this machine that hangs is given up on, and the caller's own end is told from that.
 func TestContainedLookBounded(t *testing.T) {
 	t.Parallel()

@@ -62,12 +62,12 @@ opens every destination but the machine itself: nix fetches from more places tha
   mount that holds Docker's socket.
 - Nothing collects garbage in a volume while its lock is current. The next lock's volume takes from it only what its devshell needs, and
   the old one is then removed.
+- **A base image or a volume that no run can use is removed after a time**, on this machine and on every other that declares `container`
+  ([ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md#amendment-what-containers-start-from-is-pruned-on-every-machine-2026-12-31)). One that a container uses never is. With
+  `[prepare] auto` off the developer removes them: `docker image rm`, `docker volume rm`.
 - **A run that collects garbage may delete what another run built or is using**, as nix in one container does not see the processes of
   another. What the image holds and the prepared devshell are kept by roots of their own, so the other run builds or fetches the rest again.
 - **The machine's firewall must let its containers reach the machine**, on the port of playpen's proxy, which differs by run: NixOS's own drops that by default. Preflight
   cannot tell, as it starts no container; the launch tries the proxy first, and starts no agent when it does not answer.
-- **Nothing prunes a base image or a volume that no run can use**, an exception to [ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md), on this machine as on another. An old base image stays for good.
-  A volume of the current lock and an older base stays until a preparation for another lock, and that of a project that no longer works in containers stays for good. Each
-  holds a whole nix store. The developer removes them: `docker image rm`, `docker volume rm`.
 - **A project could not use a `vm` on one machine and a `container` on another** as first decided here, as it named one environment. It can since: it names one of each kind
   ([ADR 0032, "an environment for each kind"](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md#amendment-an-environment-for-each-kind-2026-12-31)).
