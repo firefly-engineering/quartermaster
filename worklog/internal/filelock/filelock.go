@@ -1,5 +1,5 @@
-// Package filelock is an exclusive lock between processes, by a file: what the environments hold
-// while they make something of theirs that two launches must not make at once.
+// Package filelock is an exclusive lock between processes, by a file: what the environments and the
+// machines hold while they make something of theirs that two processes must not make at once.
 package filelock
 
 import (

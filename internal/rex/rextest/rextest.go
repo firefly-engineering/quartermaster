@@ -190,7 +190,7 @@ type Fake struct {
 	mu      sync.Mutex
 	state   State
 	calls   []string
-	running map[string]*exec.Cmd // what `run` runs, by its window's tab id, which closing it ends
+	running map[string]*exec.Cmd // what `run` runs, by its pane id, which closing the pane or its tab ends
 }
 
 // New is a fake with no session, its executable written in a directory of its own and served
@@ -290,13 +290,14 @@ func (f *Fake) Edit(edit func(*State)) {
 //	send-key <pane> <key>
 //	capture <pane>
 //	close <tab>
+//	close-pane <pane>
 //	focus <pane>
 //	focus-back
 //	new <label> <cwd>
 //	window new <session> <label> <cwd>
 //	window run <session> <label> <cwd> <argv, space-joined>
 //	window once <the same>, for a tab that closes when argv exits
-//	run <session> <argv, space-joined>
+//	run <the pane it is beside> <argv, space-joined>
 //	cp <source> <destination>
 //
 // One made on a server by name, with -S, starts with `-S <server> `.
@@ -380,11 +381,15 @@ func (f *Fake) answer(c call, args []string) ([]byte, error) {
 	case "cp":
 		return nil, f.copy(c, args)
 	case "run":
-		return f.start(c, gone)
+		return f.start(c, args)
 	}
 	out, err := answer(s, c, gone, fail)
-	if tab := c.session + "/" + c.target; err == nil && c.name == "close" && f.running[tab] != nil {
-		_ = syscall.Kill(-f.running[tab].Process.Pid, syscall.SIGKILL)
+	if err == nil && (c.name == "close" || c.name == "close-pane") {
+		for pane, cmd := range f.running { // what runs in a pane that is no more
+			if s.Block(pane) == nil {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+		}
 	}
 	return out, err
 }
@@ -412,13 +417,13 @@ func (f *Fake) copy(c call, args []string) error {
 	return nil
 }
 
-// start starts what c, a run, runs, in a process group and a window of its own, and is the answer rex
+// start starts what c, a run, runs, in a process group and a pane of its own beside c's target, and is the answer rex
 // gives before it waits.
-func (f *Fake) start(c call, gone func(string) error) ([]byte, error) {
+func (f *Fake) start(c call, args []string) ([]byte, error) {
 	s := &f.state
-	i := s.session(c.session)
-	if i < 0 {
-		return nil, gone("session_not_found")
+	beside := s.Block(c.session + "/" + c.target)
+	if beside == nil {
+		return nil, &rex.ExitError{Args: args, Code: 1, Stderr: []byte("Error: no block " + c.target + "\n")}
 	}
 	if s.Home == "" {
 		return nil, errors.New("rextest: run on a server with no Home")
@@ -430,36 +435,37 @@ func (f *Fake) start(c call, gone func(string) error) ([]byte, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	s.Sessions[i].Blocks = append(s.Sessions[i].Blocks, Block{ID: "p" + n, Window: "t" + n})
+	win, sess := beside.Window, &s.Sessions[s.session(c.session)]
+	sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: win})
 	if f.running == nil {
 		f.running = map[string]*exec.Cmd{}
 	}
-	f.running[c.session+"/t"+n] = cmd
-	return []byte(`{"window_id":"t` + n + `","block_ids":["p` + n + `"]}`), nil
+	f.running[c.session+"/p"+n] = cmd
+	return []byte(`{"window_id":"` + win + `","block_ids":["p` + n + `"]}`), nil
 }
 
-// wait waits for what c, a run whose answer is made, runs, whose window then closes. When ctx ends
-// first, rex is what ends: the window stays, with what runs in it.
+// wait waits for what c, a run whose answer is made, runs, whose pane then closes. When ctx ends
+// first, rex is what ends: the pane stays, with what runs in it.
 func (f *Fake) wait(ctx context.Context, c call, args []string, made []byte) ([]byte, error) {
 	var in struct {
-		Window string `json:"window_id"`
+		Blocks []string `json:"block_ids"`
 	}
 	if err := json.Unmarshal(made, &in); err != nil {
 		return nil, err
 	}
-	tab := c.session + "/" + in.Window
+	pane := c.session + "/" + in.Blocks[0]
 	f.mu.Lock()
-	cmd := f.running[tab]
+	cmd := f.running[pane]
 	f.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		delete(f.running, tab)
+		delete(f.running, pane)
 		if i := f.state.session(c.session); i >= 0 {
 			sess := &f.state.Sessions[i]
-			sess.Blocks = slices.DeleteFunc(sess.Blocks, func(b Block) bool { return b.Window == in.Window })
+			sess.Blocks = slices.DeleteFunc(sess.Blocks, func(b Block) bool { return b.ID == in.Blocks[0] })
 		}
 		done <- err
 	}()
@@ -468,7 +474,7 @@ func (f *Fake) wait(ctx context.Context, c call, args []string, made []byte) ([]
 		return nil, &rex.ExitError{Args: args, Code: 137, Stdout: made}
 	case err := <-done:
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-			return nil, &rex.ExitError{Args: args, Code: exit.ExitCode(), Stdout: made}
+			return nil, &rex.ExitError{Args: args, Code: max(exit.ExitCode(), 1), Stdout: made}
 		}
 		return made, err
 	}
@@ -580,6 +586,8 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		return json.Marshal(map[string]any{"records": []map[string]any{rec}})
 	case "label":
 		b.Label = c.text
+	case "close-pane":
+		sess.Blocks = slices.Delete(sess.Blocks, j, j+1)
 	case "focus":
 		if s.Focused != "" {
 			s.History = append(s.History, s.Focused)
@@ -664,7 +672,7 @@ func (c call) String() string {
 	case "window new":
 		return "window new " + c.session + " " + c.label + " " + c.cwd
 	case "run":
-		return "run " + c.session + " " + strings.Join(c.argv, " ")
+		return "run " + pane + " " + strings.Join(c.argv, " ")
 	case "cp":
 		return "cp " + c.text + " " + c.target
 	case "window run":
@@ -726,6 +734,8 @@ func parse(args []string) (call, error) {
 				return call{}, bad
 			}
 			c.name, c.text = "paste", in.Event.Payload.Text
+		case "block.close":
+			c.name = "close-pane"
 		case "session.focus_block":
 			c.name = "focus"
 		case "focus_history.reverse":
@@ -746,7 +756,7 @@ func parse(args []string) (call, error) {
 		c.name, rest = "window new", args[2:]
 	}
 	var words []string
-	waits := false
+	waits, splits := false, false
 	for i := 0; i < len(rest); i++ {
 		if rest[i] == "--" && c.name == "run" {
 			c.argv = rest[i+1:]
@@ -758,7 +768,7 @@ func parse(args []string) (call, error) {
 			break
 		}
 		switch a := rest[i]; a {
-		case "-s", "-b", "-c":
+		case "-s", "-b", "-c", "--ratio":
 			if i+1 == len(rest) {
 				return call{}, bad
 			}
@@ -775,6 +785,8 @@ func parse(args []string) (call, error) {
 			c.recursive = true
 		case "--wait":
 			waits = true
+		case "--split=below":
+			splits = true
 		case "--keep-open":
 			c.keepOpen = true
 		case "--json", "--focus=false", "--trim", "--unwrap":
@@ -799,7 +811,7 @@ func parse(args []string) (call, error) {
 		}
 		c.text, c.target = words[0], words[1]
 	case "run":
-		if len(words) != 0 || len(c.argv) == 0 || !waits {
+		if len(words) != 0 || len(c.argv) == 0 || !waits || !splits || c.target == "" {
 			return call{}, bad
 		}
 	case "capture":

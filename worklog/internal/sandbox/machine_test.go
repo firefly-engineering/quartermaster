@@ -1410,7 +1410,7 @@ func adapters(t *testing.T) []adapter {
 	return []adapter{
 		{"local", local(), real()},
 		{"fake", fake, "/work"},
-		{"rex", machine.Remote(f.Client(), "studio", t.TempDir(), func(err error) { t.Errorf("left behind: %v", err) }), real()},
+		{"rex", machine.Remote(f.Client(), "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), func(err error) { t.Errorf("left behind: %v", err) }), real()},
 	}
 }
 

@@ -8,7 +8,7 @@
 //
 // [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
 // reached through `rex -S <host>` and nothing else, whose commands go through files (`rex cp`,
-// `rex run --wait`), as a terminal gives back no bytes. dispatch makes a clone and sandbox
+// `rex run --wait`, a pane for each in one tab that stays), as a terminal gives back no bytes. dispatch makes a clone and sandbox
 // prepares a run on one, all of it but its locks and the staged copy of the developer's files,
 // which stay on the main machine; sandbox's environment of the runs on another machine is written over
 // one too. main makes one for each configured machine that is not this one.

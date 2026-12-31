@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func studio(t *testing.T) (*rextest.Fake, machine.Machine, string) {
 	home, temp := realDir(t), t.TempDir()
 	f := rextest.New(t)
 	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, os.Getenv("PATH") })
-	return f, machine.Remote(f.Client(), "studio", temp, nothingLeft(t)), home
+	return f, machine.Remote(f.Client(), "studio", temp, filepath.Join(temp, "lock"), nothingLeft(t)), home
 }
 
 // nothingLeft fails t when a machine leaves files behind.
@@ -73,7 +75,7 @@ func TestContract(t *testing.T) {
 		f, m, home := studio(t)
 		machinetest.Contract(t, m, program(t), realDir(t))
 
-		// Every call went to the machine, nothing is left on it, and no window stays open.
+		// Every call went to the machine, nothing is left on it, and no pane of a command stays open.
 		for _, c := range f.Calls() {
 			if !strings.HasPrefix(c, "-S studio ") {
 				t.Errorf("a call not on studio: %s", c)
@@ -180,18 +182,30 @@ func TestLocalCopyInFails(t *testing.T) {
 // with, and what a failure leaves there is said.
 func TestRemoteRexFails(t *testing.T) {
 	t.Parallel()
-	for _, call := range []string{"session.list", "new", "cp", "run"} {
+	for _, call := range []string{"session.list", "session.list_blocks", "new", "tab-label", "label", "cp", "run"} {
 		f, m, _ := studio(t)
-		f.Edit(func(s *rextest.State) { s.Fail = map[string]string{call: "no server"} })
+		f.Edit(func(s *rextest.State) {
+			s.Fail = map[string]string{call: "no server"}
+			if call == "session.list_blocks" {
+				s.Workspace("w1", machine.Session) // whose panes are asked for
+			}
+		})
 		_, err := m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", "exit 0"}})
 		if exit := (*command.ExitError)(nil); err == nil || errors.As(err, &exit) || !strings.Contains(err.Error(), "machine studio: ") || !strings.Contains(err.Error(), "no server") {
 			t.Errorf("%s: %v", call, err)
 		}
+		// Before the copy, nothing was run.
+		if silent := errors.Is(err, machine.ErrNotReachable); silent != (call != "cp" && call != "run") {
+			t.Errorf("%s: not reachable is %t: %v", call, silent, err)
+		}
 		if said := err != nil && strings.Contains(err.Error(), "is left on studio"); said != (call == "run") {
 			t.Errorf("%s: %v", call, err)
 		}
+		if tabs := tabs(f); (call == "tab-label" || call == "label") && len(tabs) != 0 {
+			t.Errorf("%s: left tabs %q, which nobody would find again", call, tabs)
+		}
 	}
-	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir(), nothingLeft(t)).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
+	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), nothingLeft(t)).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
 		t.Errorf("no rex: %v", err)
 	}
 }
@@ -209,7 +223,7 @@ func TestRemoteLeftBehind(t *testing.T) {
 		return f.Run(ctx, args...)
 	}
 	var left []error
-	m := machine.Remote(c, "studio", t.TempDir(), func(err error) { left = append(left, err) })
+	m := machine.Remote(c, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), func(err error) { left = append(left, err) })
 	sh := func(script string) ([]byte, error) {
 		return m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", script}})
 	}
@@ -321,11 +335,14 @@ func TestRemoteKeepsNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "input\nresult\nrun\n"; string(out) != want {
+	if want := "input\nresult\nrun\n"; string(out) != want { // the script greps for the token, and finds none
 		t.Errorf("on disk as it runs: %q, want %q", out, want)
 	}
-	if calls := strings.Join(f.Calls(), "\n"); strings.Contains(calls, "s3cret") {
-		t.Errorf("a call holds the token:\n%s", calls)
+	// What is typed into a terminal or run in one is in the calls.
+	for _, secret := range []string{"s3cret", "TOKEN", "input", "grep -rl"} {
+		if calls := strings.Join(f.Calls(), "\n"); strings.Contains(calls, secret) {
+			t.Errorf("a call holds %q:\n%s", secret, calls)
+		}
 	}
 }
 
@@ -343,7 +360,7 @@ func TestRemoteGivenUpWhileCopied(t *testing.T) {
 		}
 		return out, err
 	}
-	if _, err := machine.Remote(c, "studio", t.TempDir(), nothingLeft(t)).Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
+	if _, err := machine.Remote(c, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), nothingLeft(t)).Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
 	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
@@ -367,10 +384,253 @@ func TestRemoteRefuses(t *testing.T) {
 	if err := m.WriteFile(t.Context(), "relative", nil, 0o644); err == nil {
 		t.Error("written to a relative path")
 	}
-	if _, err := machine.Remote(f.Client(), "studio", "", nothingLeft(t)).Run(t.Context(), machine.Command{Program: "p"}); err == nil {
+	if _, err := machine.Remote(f.Client(), "studio", "", "", nothingLeft(t)).Run(t.Context(), machine.Command{Program: "p"}); err == nil {
 		t.Error("ran with no temporary directory")
 	}
 	if calls := f.Calls(); len(calls) != 0 {
 		t.Errorf("calls %q", calls)
 	}
+}
+
+// tabs are the tabs of f's sessions, `<session>/<window> <label>`, one for each pane.
+func tabs(f *rextest.Fake) (out []string) {
+	f.Edit(func(s *rextest.State) {
+		for _, sess := range s.Sessions {
+			for _, b := range sess.Blocks {
+				out = append(out, sess.ID+"/"+b.Window+" "+sess.WindowLabels[b.Window])
+			}
+		}
+	})
+	return out
+}
+
+// tabCalls are how many calls to f made or closed a tab.
+func tabCalls(f *rextest.Fake) (n int) {
+	for _, c := range f.Calls() {
+		c = strings.TrimPrefix(c, "-S studio ")
+		if strings.HasPrefix(c, "new ") || strings.HasPrefix(c, "window ") || strings.HasPrefix(c, "close ") {
+			n++
+		}
+	}
+	return n
+}
+
+// echo runs a command on m that writes text and exits with code, and checks that both come back.
+func echo(t *testing.T, m machine.Machine, text string, code int) {
+	t.Helper()
+	out, err := m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", `printf %s "$1"; exit "$2"`, "sh", text, strconv.Itoa(code)}})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+		if exit.Code != code || string(exit.Stdout) != text {
+			t.Errorf("%q, status %d; want %q, %d", exit.Stdout, exit.Code, text, code)
+		}
+	} else if err != nil || code != 0 || string(out) != text {
+		t.Errorf("%q, %v; want %q, status %d", out, err, text, code)
+	}
+}
+
+// Commands one after the other and at once, of several processes, share one tab, which only the first of
+// them makes.
+func TestRemoteOneTab(t *testing.T) {
+	t.Parallel()
+	f := rextest.New(t)
+	home, lock := realDir(t), filepath.Join(t.TempDir(), "lock")
+	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, os.Getenv("PATH") })
+	process := func() machine.Machine {
+		return machine.Remote(f.Client(), "studio", t.TempDir(), lock, nothingLeft(t))
+	}
+	atOnce := func() {
+		var all sync.WaitGroup
+		for i := range 4 {
+			m := process()
+			all.Go(func() { echo(t, m, "at once "+strconv.Itoa(i), i) })
+		}
+		all.Wait()
+	}
+	atOnce() // with no tab yet
+	made := tabs(f)
+	if len(made) != 1 || !strings.HasSuffix(made[0], " "+machine.Tab) || tabCalls(f) != 1 {
+		t.Fatalf("tabs %q after %d calls that make or close one", made, tabCalls(f))
+	}
+	f.ClearCalls()
+	m := process()
+	for i := range 20 {
+		echo(t, m, "in a row "+strconv.Itoa(i), i%3)
+	}
+	atOnce()
+	if got := tabs(f); !slices.Equal(got, made) || tabCalls(f) != 0 {
+		t.Errorf("tabs %q after %d calls that make or close one, want %q as before", got, tabCalls(f), made)
+	}
+}
+
+// hang starts a command on m that does not end, and returns once it runs, with its end.
+func hang(ctx context.Context, t *testing.T, m machine.Machine) <-chan error {
+	t.Helper()
+	started := filepath.Join(t.TempDir(), "started")
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Run(ctx, machine.Command{Program: "/bin/sh", Args: []string{"-c", `: >"$1"; exec sleep 20`, "sh", started}})
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(started); err == nil {
+			return done
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("ended before it hung: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// A tab closed by hand ends the command in it, as a failure of the machine, and the next makes it again,
+// also when it is closed between the look for it and the command.
+func TestRemoteTabClosed(t *testing.T) {
+	t.Parallel()
+	f, m, home := studio(t)
+	closeTab := func() {
+		tab, _, _ := strings.Cut(tabs(f)[0], " ")
+		if err := f.Client().TabClose(t.Context(), tab); err != nil {
+			t.Error(err)
+		}
+	}
+	done := hang(t.Context(), t, m)
+	closeTab()
+	err := <-done
+	if exit := (*command.ExitError)(nil); err == nil || errors.As(err, &exit) || !strings.Contains(err.Error(), "machine studio: ") {
+		t.Errorf("in a tab that was closed: %v", err)
+	}
+	closeTab()
+	echo(t, m, "again", 0)
+
+	c, once := f.Client(), false
+	c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "run") && !once {
+			once = true
+			closeTab()
+		}
+		return f.Run(ctx, args...)
+	}
+	echo(t, machine.Remote(c, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), nothingLeft(t)), "in between", 3)
+	if got := tabs(f); len(got) != 1 || !strings.HasSuffix(got[0], " "+machine.Tab) {
+		t.Errorf("tabs %q", got)
+	}
+	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
+		t.Errorf("left: %v, %v", left, err)
+	}
+}
+
+// bound is a context whose deadline passes when the test says, so that a slow start is never past it.
+type bound struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (b bound) Done() <-chan struct{} { return b.passed }
+
+func (b bound) Err() error {
+	select {
+	case <-b.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A command that outlives its bound is stopped, holds up no other meanwhile, and leaves the tab.
+func TestRemoteOutlivesItsBound(t *testing.T) {
+	t.Parallel()
+	f, m, _ := studio(t)
+	ctx := bound{t.Context(), make(chan struct{})}
+	done := hang(ctx, t, m)
+	echo(t, m, "beside it", 0)
+	if len(tabs(f)) != 2 {
+		t.Errorf("panes %q, want the one that stays and the one that hangs", tabs(f))
+	}
+	close(ctx.passed)
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+	if got := tabs(f); len(got) != 1 {
+		t.Errorf("panes %q, want the one that stays", got)
+	}
+	echo(t, m, "after it", 0)
+	if tabCalls(f) != 1 {
+		t.Errorf("%d calls made or closed a tab, want the first alone", tabCalls(f))
+	}
+}
+
+// A command rex refuses a pane for, as in a full window, fails with rex's reason and is not tried again
+// while the tab is there.
+func TestRemoteNoPane(t *testing.T) {
+	t.Parallel()
+	f, m, _ := studio(t)
+	echo(t, m, "first", 0)
+	f.ClearCalls()
+	f.Edit(func(s *rextest.State) { s.Fail = map[string]string{"run": "too many panes"} })
+	_, err := m.Run(t.Context(), machine.Command{Program: "test"})
+	if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "too many panes") {
+		t.Errorf("%v", err)
+	}
+	runs := 0
+	for _, c := range f.Calls() {
+		if strings.HasPrefix(c, "-S studio run ") {
+			runs++
+		}
+	}
+	if runs != 2 || tabCalls(f) != 0 { // the command, and removing its directory
+		t.Errorf("%d runs, want 2, in calls %q", runs, f.Calls())
+	}
+}
+
+// A caller that gives up while the tab is made leaves one that the next command finds.
+func TestRemoteGivenUpWhileTabMade(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{"new", "session.set_window_label", "session.set_block_label"} {
+		f, _, _ := studio(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		c := f.Client()
+		c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, call) {
+				cancel()
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return f.Run(ctx, args...)
+		}
+		m := machine.Remote(c, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), nothingLeft(t))
+		if _, err := m.Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v", call, err)
+		}
+		echo(t, m, "next", 0)
+		if got := tabs(f); len(got) != 1 || tabCalls(f) != 1 {
+			t.Errorf("%s: tabs %q, made or closed by %d calls", call, got, tabCalls(f))
+		}
+	}
+}
+
+// Before a command is run, a rex that does not answer is a machine that is not reachable, at any call,
+// and a session closed since it was listed is one that is not there.
+func TestRemoteLookFails(t *testing.T) {
+	t.Parallel()
+	f, m, _ := studio(t)
+	f.Edit(func(s *rextest.State) {
+		s.Workspace("w1", machine.Session)
+		s.Fail = map[string]string{"session.list_blocks": "no route"}
+	})
+	if _, err := m.Run(t.Context(), machine.Command{Program: "test"}); !errors.Is(err, machine.ErrNotReachable) {
+		t.Errorf("no answer: %v", err)
+	}
+	c := f.Client()
+	c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "session.list_blocks") {
+			f.Edit(func(s *rextest.State) {
+				s.Fail = nil
+				s.Sessions = slices.DeleteFunc(s.Sessions, func(x rextest.Session) bool { return x.ID == "w1" })
+			})
+		}
+		return f.Run(ctx, args...)
+	}
+	echo(t, machine.Remote(c, "studio", t.TempDir(), filepath.Join(t.TempDir(), "lock"), nothingLeft(t)), "made", 0)
 }
