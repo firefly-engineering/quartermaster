@@ -281,18 +281,22 @@ func TestPlace(t *testing.T) {
 		review                bool   // CanReview on claude
 		reviewer              string // ReviewEnvironment
 		claimClaude, claimKey string
+		kind                  string // Kind on claude
 	}{
-		{"o/none", "", "", false, true, false, true, false, "", "+none", "+sandbox"},
-		{"o/box", "", "box", true, true, true, true, true, "box", "box", "box"},
-		{"o/open", "box", "box", true, true, true, true, true, "box", "box", "box"},
-		{"o/box", "open", "open", false, false, false, false, true, "", "open", "open"},
-		{"o/box", "+none", "+none", false, false, false, false, true, "", "+none", "+none"},
-		{"o/none", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox"},
-		{"o/box", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox"},
-		{"o/none", "box", "box", true, true, true, true, true, "box", "box", "box"},
-		{"o/box", "gone", "gone", true, true, true, true, true, "gone", "gone", "gone"},
+		{"o/none", "", "", false, true, false, true, false, "", "+none", "+sandbox", "host"},
+		{"o/box", "", "box", true, true, true, true, true, "box", "box", "box", "playpen"},
+		{"o/open", "box", "box", true, true, true, true, true, "box", "box", "box", "playpen"},
+		{"o/box", "open", "open", false, false, false, false, true, "", "open", "open", "host"},
+		{"o/box", "+none", "+none", false, false, false, false, true, "", "+none", "+none", "host"},
+		{"o/none", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox", "playpen"},
+		{"o/box", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox", "playpen"},
+		{"o/none", "box", "box", true, true, true, true, true, "box", "box", "box", "playpen"},
+		{"o/box", "gone", "gone", true, true, true, true, true, "gone", "gone", "gone", ""},
 	} {
 		p := cfg.Place(c.repo, c.claimed)
+		if p.Kind("claude") != c.kind {
+			t.Errorf("%s claimed in %s: of kind %q, want %q", c.repo, c.claimed, p.Kind("claude"), c.kind)
+		}
 		at := c.repo + " claimed in " + c.claimed
 		if p.Name != c.name || p.Claim("claude") != c.claimClaude || p.Claim("keyed") != c.claimKey {
 			t.Errorf("%s: %q, claims %q and %q", at, p.Name, p.Claim("claude"), p.Claim("keyed"))

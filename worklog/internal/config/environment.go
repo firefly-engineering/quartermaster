@@ -172,16 +172,18 @@ func (c Config) Place(repo, claimed string) Place {
 
 // Boxed reports whether a run there on harness works inside a boundary. One whose environment is no
 // longer configured does: no other takes its place.
-func (p Place) Boxed(harness string) bool {
-	switch p.Name {
-	case "":
-		return p.cfg.Harness[harness].Sandbox != ""
-	case environment.BySandbox:
-		return true
-	case environment.None:
-		return false
+func (p Place) Boxed(harness string) bool { return p.Kind(harness) != KindHost }
+
+// Kind is the kind of environment a run there on harness works in, "" for one that is no longer
+// configured.
+func (p Place) Kind(harness string) string {
+	switch {
+	case p.Name == environment.BySandbox, p.Name == "" && p.cfg.Harness[harness].Sandbox != "":
+		return KindPlaypen
+	case p.Name == environment.None, p.Name == "":
+		return KindHost
 	}
-	return p.cfg.Environment[p.Name].Kind != KindHost
+	return p.cfg.Environment[p.Name].Kind
 }
 
 // CanBox reports whether an agent there on harness works inside a boundary, and can.

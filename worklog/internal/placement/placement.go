@@ -21,22 +21,65 @@ type Machine struct {
 	Harnesses    []string // the harnesses a run may start on there
 	// Only is, by the kind of environment, those of Harnesses that may start in one there; a kind with no
 	// entry takes them all.
-	Only    map[string][]string
-	Max     int      // the most runs at once; 0 is no cap
-	Running []string // the ids of the records whose runs hold a place there
-	Answers bool     // whether it can be reached
+	Only map[string][]string
+	Max  int // the most runs at once; 0 is no cap
+	// MaxBy is, by the kind of environment, the most runs at once in one of that kind, beside Max; a kind
+	// with no entry, or 0, has no cap of its own.
+	MaxBy   map[string]int
+	Running []Run // those that hold a place there
+	Answers bool  // whether it can be reached
 	// Broken is why it takes no run for now, and Missing each of Capabilities and Harnesses that was
 	// looked for and is not there, to why.
 	Broken  string
 	Missing map[string]string
 }
 
-// free is how many more runs m takes.
-func (m Machine) free() int {
-	if m.Max <= 0 {
-		return math.MaxInt
+// Run is a run that holds a place on a machine.
+type Run struct {
+	ID        string // its record's
+	Isolation string // the kind of environment its agent works in; "" is not known, and counts under every kind's cap
+}
+
+// Capped reports whether a cap of m bears on a run isolated as isolation, "" for one that may be isolated
+// in any way.
+func (m Machine) Capped(isolation string) bool {
+	for kind, most := range m.MaxBy {
+		if most > 0 && (isolation == "" || isolation == kind) {
+			return true
+		}
 	}
-	return m.Max - len(m.Running)
+	return m.Max > 0
+}
+
+// Room is how many more runs isolated as isolation m takes, the lower of what Max and that kind's cap
+// leave, and Max's alone for "". A run of no known isolation counts under each kind's, as it may hold a place
+// of any: a needless wait costs less than one run too many. full says which of them is reached and by which runs, "" for none.
+func (m Machine) Room(isolation string) (free int, full string) {
+	free = math.MaxInt
+	var reached []string
+	for _, kind := range slices.Compact([]string{"", isolation}) {
+		most, of := m.Max, ""
+		if kind != "" {
+			most, of = m.MaxBy[kind], " for "+kind
+		}
+		if most <= 0 {
+			continue
+		}
+		var ids []string
+		for _, r := range m.Running {
+			if kind == "" || r.Isolation == "" || r.Isolation == kind {
+				ids = append(ids, "^"+r.ID)
+			}
+		}
+		free = min(free, most-len(ids))
+		if len(ids) >= most {
+			reached = append(reached, fmt.Sprintf("at its cap%s (%d/%d): %s", of, len(ids), most, strings.Join(ids, ", ")))
+		}
+	}
+	if len(reached) > 0 {
+		full = fmt.Sprintf("%s is %s", m, strings.Join(reached, ", and "))
+	}
+	return free, full
 }
 
 // HarnessesIn is the harnesses a run may start on there, isolated as kind.
@@ -179,14 +222,17 @@ func (n *None) Error() string {
 }
 
 // Choose picks the machine of pool that a run which wants w goes to. Of those that fit it, that
-// answer, whose preflight does not fail for it and that are under their cap, it is the one with the most free slots, the first in the
-// pool's order when several have as many; one with no cap is as free as can be. The error is a *None.
+// answer, whose preflight does not fail for it and that have room for it (Machine.Room), it is the one with the most free
+// slots, the first in the pool's order when several have as many; one with no cap is as free as can be. A
+// machine whose cap for the isolation the run gets there is reached is full for it: no cap gives a run another
+// isolation. The error is a *None.
 func Choose(pool []Machine, w Want) (Choice, error) {
 	var none None
 	var best Choice
 	most := 0
 	for _, m := range pool {
 		isolation, unfit := w.Fit(m)
+		free, full := m.Room(isolation)
 		switch {
 		case unfit != "":
 			none.Unfit = append(none.Unfit, unfit)
@@ -194,10 +240,10 @@ func Choose(pool []Machine, w Want) (Choice, error) {
 			none.Silent = append(none.Silent, fmt.Sprintf("%s does not answer", m))
 		case w.fails(m, isolation) != "":
 			none.Failing = append(none.Failing, fmt.Sprintf("%s fails its preflight: %s", m, w.fails(m, isolation)))
-		case m.free() <= 0:
-			none.Full = append(none.Full, fmt.Sprintf("%s is at its cap (%d/%d): ^%s", m, len(m.Running), m.Max, strings.Join(m.Running, ", ^")))
-		case m.free() > most:
-			best, most = Choice{Machine: m.Name, Isolation: isolation}, m.free()
+		case full != "":
+			none.Full = append(none.Full, full)
+		case free > most:
+			best, most = Choice{Machine: m.Name, Isolation: isolation}, free
 		}
 	}
 	if most == 0 {

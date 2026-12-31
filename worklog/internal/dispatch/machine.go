@@ -37,7 +37,7 @@ type destination struct {
 	// chosen is true when package placement chose it.
 	chosen bool
 	// fits refuses the harness the run is to start on, when it says how the run is isolated and that
-	// does not give the project what it needs.
+	// does not give the project what it needs, or is at its cap on the machine.
 	fits func(harness string) error
 	// release gives up the run's place on the machine, which place holds: at its claim, which counts
 	// from then, or when the dispatch fails.
@@ -48,7 +48,8 @@ type destination struct {
 // holds its place there: the runs are counted, and the choice made, under the locks of the machines that
 // could take it, of which the chosen one's alone is kept, until the destination's release. Which machines
 // answer, and what they lack, is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
-// it is: its machine's cap alone is asked, and not even that when the publisher sends it back. The machine of a project with no pool, when none is configured
+// it is: its machine's Max alone is asked, not the cap of its isolation, and not even that when the publisher
+// sends it back. The machine of a project with no pool, when none is configured
 // to be this one, is this one, and the project's environment alone says the rest.
 //
 // A record with a checkout left goes back to the machine that has it, in the pool still or not, or
@@ -93,7 +94,16 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 		}
 	}
 
+	busy := ErrBusy
+	if left {
+		busy = ErrHomeBusy
+	}
 	machines := candidates(cfg, pool)
+	if j.back != nil { // no kind's cap is asked of it, so none has it wait for a lock or count the runs
+		for i := range machines {
+			machines[i].MaxBy = nil
+		}
+	}
 	if err := d.ask(ctx, j, claimed, machines, want); err != nil {
 		return refuse(err)
 	}
@@ -111,10 +121,6 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	}
 	choice, err := placement.Choose(machines, want)
 	if none := (*placement.None)(nil); errors.As(err, &none) && none.Waits() {
-		busy := ErrBusy
-		if left {
-			busy = ErrHomeBusy
-		}
 		err = fmt.Errorf("%w: %w", busy, err)
 	} else if err != nil {
 		if left {
@@ -138,11 +144,8 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	}
 	held.release(choice.Machine)
 	out.machine, out.release = choice.Machine, func() { held.release("") }
-	for _, m := range machines {
-		if m.Name == choice.Machine {
-			out.without = m.Missing
-		}
-	}
+	chosen := machines[slices.IndexFunc(machines, func(m placement.Machine) bool { return m.Name == choice.Machine })]
+	out.without = chosen.Missing
 	if j.back != nil {
 		return out, nil
 	}
@@ -152,13 +155,18 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 		return out, nil
 	}
 	out.fits = func(harness string) error {
-		on, err := wants(cfg, d.Environment, j.repo, []string{kindOf(cfg, j.repo, harness)})
+		kind := kindOf(cfg, j.repo, harness)
+		on, err := wants(cfg, d.Environment, j.repo, []string{kind})
 		if err != nil {
 			return err
 		}
 		on.Labels = want.Labels
 		if _, unfit := on.Fit(cfg.Candidate(choice.Machine)); unfit != "" {
 			return fmt.Errorf("%s: not dispatched: on harness %s, %s", rec.ID, harness, unfit)
+		}
+		// The choice knew no kind to ask the cap of. The machine is held since, so its runs are as counted.
+		if _, full := chosen.Room(kind); full != "" {
+			return fmt.Errorf("%s: not dispatched: %w: on harness %s, %s", rec.ID, busy, harness, full)
 		}
 		return nil
 	}
@@ -209,13 +217,13 @@ func (l machineLocks) release(but string) {
 	}
 }
 
-// lock takes the lock of each of machines that has a cap and could take a run that wants want, for the
+// lock takes the lock of each of machines that could take a run that wants want and has a cap on it, for the
 // count of its runs to stand. They are taken in the order of their names, so two dispatches never wait
 // for each other. The wait may be long, so rec is read again after it (unchanged).
 func (d Dispatcher) lock(ctx context.Context, machines []placement.Machine, want placement.Want, rec *record.Record) (_ machineLocks, err error) {
 	var names []string
 	for _, m := range machines {
-		if _, unfit := want.Fit(m); m.Max > 0 && unfit == "" {
+		if isolation, unfit := want.Fit(m); unfit == "" && m.Capped(isolation) {
 			names = append(names, m.Name)
 		}
 	}
@@ -566,7 +574,7 @@ func (d Dispatcher) probe(ctx context.Context, name, repo, claimed string) Machi
 // count sets the runs with an agent running on each of machines, but for rec's own. With no cap on any
 // it reads nothing.
 func (d Dispatcher) count(machines []placement.Machine, rec *record.Record) error {
-	if !slices.ContainsFunc(machines, func(m placement.Machine) bool { return m.Max > 0 }) {
+	if !slices.ContainsFunc(machines, func(m placement.Machine) bool { return m.Capped("") }) {
 		return nil
 	}
 	running, err := d.store().List(func(r *record.Record) bool { return r.ID != rec.ID && r.AgentRunning() })
@@ -576,7 +584,7 @@ func (d Dispatcher) count(machines []placement.Machine, rec *record.Record) erro
 	for i := range machines {
 		for _, r := range running {
 			if worksOn(d.Config, r) == machines[i].Name {
-				machines[i].Running = append(machines[i].Running, r.ID)
+				machines[i].Running = append(machines[i].Running, placement.Run{ID: r.ID, Isolation: isolatedAs(d.Config, r)})
 			}
 		}
 	}
@@ -592,4 +600,13 @@ func worksOn(cfg config.Config, r *record.Record) string {
 		return cfg.MainMachine()
 	}
 	return name
+}
+
+// isolatedAs is the kind of environment the agent of r, a fresh dispatch's, works in, whatever named it:
+// playpen for a reviewer, and "" when its environment is no longer configured.
+func isolatedAs(cfg config.Config, r *record.Record) string {
+	if r.Phase == record.PhaseReview {
+		return config.KindPlaypen
+	}
+	return placeOf(cfg, r).Kind(r.Harness)
 }
