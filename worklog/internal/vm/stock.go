@@ -167,18 +167,31 @@ func (v VM) markAccess(name string) error {
 	return os.WriteFile(file, []byte(access), 0o644)
 }
 
-// serving is the template that serves the runs of t's project until bosun has made t: the last one that was
-// current, for another flake.lock or base, whose guests are reached as v's are. There is none when the developer
-// prepares by hand, as nothing says that t is ever made.
-func (v VM) serving(all []machine, t template) (old template, ok bool) {
+// Serving is the name of the template in s that serves the runs of repo while its current one is not there, "" for
+// none.
+func (v VM) Serving(s Stock, repo string) (string, error) {
+	old, ok, err := v.serving(s.all, digest(repo))
+	if !ok || err != nil {
+		return "", err
+	}
+	return old.name(), nil
+}
+
+// serving is the template that serves the runs of project, a repo's digest, until bosun has made its current one: the
+// last one that was current, for another flake.lock or base, whose guests are reached as v's are. There is none when
+// the developer prepares by hand, as nothing says that another is ever made.
+func (v VM) serving(all []machine, project string) (old template, ok bool, err error) {
+	if !v.cfg.Prepare.Auto {
+		return template{}, false, nil
+	}
 	access, err := v.access()
-	if !v.cfg.Prepare.Auto || err != nil {
-		return template{}, false
+	if err != nil {
+		return template{}, false, err
 	}
 	var last time.Time
 	for _, m := range all {
 		o, is := parseTemplate(m.Name)
-		if !is || o.project != t.project {
+		if !is || o.project != project {
 			continue
 		}
 		mark := v.accessMark(m.Name)
@@ -190,5 +203,5 @@ func (v VM) serving(all []machine, t template) (old template, ok bool) {
 			old, ok, last = o, true, fi.ModTime()
 		}
 	}
-	return old, ok
+	return old, ok, nil
 }

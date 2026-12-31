@@ -3210,7 +3210,7 @@ is not and why, and what it removed. With `[prepare] auto` off it answers `{"off
   `flake.lock` or base, if its guests are reached with the environment's present key and user. The devshell is entered at the run's commit in any case, so
   such a run only starts later. Once the current one is there no run starts from another. On another machine nothing older serves.
 - **What it removes.** A base that no `vm` environment has, and a template whose project no longer works in one here, with no open run claimed there,
-  or whose project has its current one made. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
+  or whose project has its current one made. While that is not made, only the one that serves counts as used: the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
   table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other.
 - **The disk.** Under `min_free_gb`, only what work waits for is prepared. Removing goes on.
 

@@ -341,7 +341,7 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 	}
 	all, err := v.list(ctx)
 	if err == nil && !has(all, t.name()) {
-		if old, ok := v.serving(all, t); ok {
+		if old, ok, _ := v.serving(all, t.project); ok { // one that cannot be told does not serve
 			return old, all, nil
 		}
 		err = &environment.NotReadyError{Environment: v.name, Repo: repo,

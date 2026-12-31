@@ -348,7 +348,7 @@ func (t *tending) underWay(at place) (now running, busy bool, err error) {
 	if !ok {
 		return now, false, nil
 	}
-	if now.Starting && t.Now().Sub(now.Since) < handover {
+	if t.awaited(now) {
 		return now, true, nil
 	}
 	if err := t.died(at); err != nil {
@@ -466,7 +466,8 @@ func (t *tending) unused(ctx context.Context) ([]string, error) {
 }
 
 // used reports whether a run of repo in one of the environments vms may start from the template called name: it is the
-// current one, or that is not there yet. What cannot be told is used.
+// current one, or the one that serves until that is there. An older one is of no use meanwhile either, so its time
+// goes on. What cannot be told is used.
 func (t *tending) used(ctx context.Context, name, repo string, vms []string) bool {
 	for _, env := range vms {
 		if t.serves(repo) != env {
@@ -475,7 +476,13 @@ func (t *tending) used(ctx context.Context, name, repo string, vms []string) boo
 			}
 		}
 		current, ready, err := t.image(ctx, vocab.Unprepared{Environment: env, Repo: repo}, &t.stock)
-		if err != nil || !ready || current == name {
+		if err != nil || current == name {
+			return true
+		}
+		if ready {
+			continue
+		}
+		if serving, err := t.serving(env, repo, t.stock); err != nil || serving == name {
 			return true
 		}
 	}

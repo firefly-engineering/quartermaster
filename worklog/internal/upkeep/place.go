@@ -82,10 +82,13 @@ func (k Keeper) fail(name, reason string) error {
 
 func (k Keeper) forget(name string) error { return remove(k.failed(name)) }
 
+// awaited reports whether r is of a process that Tend started and that may still come to take the place.
+func (k Keeper) awaited(r running) bool { return r.Starting && k.Now().Sub(r.Since) < handover }
+
 // died counts what p says is under way as failed, when it is one that Tend started and that is gone with no word: it
-// was killed, by a restart perhaps. The caller holds the place.
+// was killed, by a restart perhaps. One still awaited did not. The caller holds the place.
 func (k Keeper) died(p place) error {
-	if r, ok := p.get(); ok && r.Auto {
+	if r, ok := p.get(); ok && r.Auto && !k.awaited(r) {
 		return k.fail(r.Name, "it ended with no word: it was killed, or could not start")
 	}
 	return nil

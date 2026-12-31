@@ -3,6 +3,7 @@ package upkeep
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,8 +41,11 @@ type shirka struct {
 }
 
 func (s *shirka) Prepared(_ context.Context, repo string) (string, bool, error) {
+	if s.err != nil {
+		return "", false, s.err
+	}
 	name := repo + "@" + s.lock
-	return name, s.prepared[name], s.err
+	return name, s.prepared[name], nil
 }
 
 func (s *shirka) PrepareFor(_ context.Context, repo string, _ func(string)) error {
@@ -341,6 +345,24 @@ func TestTendFailure(t *testing.T) {
 	}
 }
 
+// A preparation whose look at what to make fails is a failure of the image that Tend started it for.
+func TestMakeLookFails(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.k.Config.Machine = map[string]config.Machine{"shirka": {Rex: "shirka"}}
+	there := vocab.Unprepared{Machine: "shirka", Repo: repo}
+	f.want(f.tend(nil, there), "machine shirka for o/r: started")
+	f.shirka.err = errors.New("boom")
+	if err := f.k.Make(t.Context(), there, func(string) {}); err == nil {
+		t.Fatal("it did not fail")
+	}
+	f.shirka.err = nil
+	out := f.tend(nil, there)
+	if f.want(out, "machine shirka for o/r: failed"); out.Images[0].Failed != "boom" {
+		t.Errorf("image %+v", out.Images[0])
+	}
+}
+
 // Under the floor nothing is prepared ahead, and it says why; what work waits for is, and pruning goes on.
 func TestTendFloor(t *testing.T) {
 	t.Parallel()
@@ -415,6 +437,40 @@ func TestTendPrune(t *testing.T) {
 	}
 }
 
+// A flake.lock that changes more often than keep_unused starts no template's time anew: only the one that serves
+// meanwhile is of use.
+func TestTendPruneBusyLock(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.ready(repo)
+	first := f.images("template")[0]
+	var removed []string
+	for i := range 5 {
+		removed = append(removed, f.tend([]string{repo}).Removed...)
+		serving := f.images("template")
+		f.Edit(func(s *vmtest.State) { s.Lock = fmt.Sprintf("lock %d", i+2) })
+		f.now = f.now.Add(10 * time.Hour)
+		removed = append(removed, f.tend([]string{repo}).Removed...) // the new one is not there yet
+		if _, err := f.run(repo); err != nil {
+			t.Fatalf("no template serves, there were %q: %v", serving, err)
+		}
+		v, err := vm.New(f.k.Config, "far", f.k.VM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.StopGuest(t.Context(), repo, "issue-1"); err != nil {
+			t.Fatal(err)
+		}
+		f.finish(template)
+	}
+	if len(removed) != 2 || !strings.Contains(removed[0], first) {
+		t.Errorf("removed %q, want two, the first of them %s", removed, first)
+	}
+	if got := f.images("template"); len(got) != 4 {
+		t.Errorf("templates %q, want 4", got)
+	}
+}
+
 // With the projects' root gone, as a disk not mounted, no image is taken for one of no project.
 func TestTendPruneNoRoot(t *testing.T) {
 	t.Parallel()
@@ -472,5 +528,24 @@ func TestByHand(t *testing.T) {
 	}
 	if len(f.started) != 0 {
 		t.Errorf("started %v", f.started)
+	}
+}
+
+// One by hand that takes the place before the process a tick started does not count that one as failed, unless it had
+// its time.
+func TestByHandBeforeStarted(t *testing.T) {
+	t.Parallel()
+	for wait, state := range map[time.Duration]vocab.ImageState{0: vocab.ImageStarted, handover: vocab.ImageFailed} {
+		f := setup(t)
+		f.ready(repo)
+		f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+		f.want(f.tend([]string{repo}), "environment far for o/r: started")
+		f.now = f.now.Add(wait)
+		if err := f.k.ByHand(t.Context(), base, func(string) {}, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if out := f.tend([]string{repo}); len(out.Images) != 1 || out.Images[0].State != state || (out.Images[0].Failed == "") != (wait == 0) {
+			t.Errorf("after %s: images %+v, want %s", wait, out.Images, state)
+		}
 	}
 }

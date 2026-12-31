@@ -61,12 +61,16 @@ func (k Keeper) Make(ctx context.Context, u vocab.Unprepared, say func(line stri
 		return err
 	}
 	defer release()
-	if r, ok := p.get(); ok && !r.Starting { // else it is what Tend wrote for this process
+	was, ok := p.get()
+	if ok && !was.Starting { // else it is what Tend wrote for this process
 		if err := k.died(p); err != nil {
 			return err
 		}
 	}
 	name, _, err := k.image(ctx, u, nil)
+	if err != nil && was.Starting && was.Unprepared == u {
+		name = was.Name // the look may give none, and Tend finds the failure by the name it knew
+	}
 	if err := p.set(running{Unprepared: u, Name: name, Since: k.Now(), Auto: true}); err != nil {
 		return err
 	}
@@ -136,6 +140,16 @@ func (k Keeper) image(ctx context.Context, u vocab.Unprepared, stock *vm.Stock) 
 		stock = &vm.Stock{}
 	}
 	return v.Image(ctx, *stock, u.Repo)
+}
+
+// serving is the template that serves repo's runs in the environment called env while its current one is not
+// there, "" for none.
+func (k Keeper) serving(env, repo string, stock vm.Stock) (string, error) {
+	v, err := vm.New(k.Config, env, k.VM)
+	if err != nil {
+		return "", err
+	}
+	return v.Serving(stock, repo)
 }
 
 func (k Keeper) prepare(ctx context.Context, u vocab.Unprepared, say func(string)) error {
