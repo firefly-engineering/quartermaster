@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // File is the name of the state file in bosun's state directory.
@@ -28,8 +30,8 @@ const File = "backoff.json"
 // Defaults are the timing defaults: the base is the interval of the timer that runs `bosun
 // tick` (the module's `interval`, which bosun cannot see), the cap what the ticket chose.
 const (
-	DefaultBase = 5 * time.Minute
-	DefaultMax  = 2 * time.Hour
+	DefaultBase = vocab.DefaultRetryBase
+	DefaultMax  = vocab.DefaultRetryMax
 )
 
 type entry struct {

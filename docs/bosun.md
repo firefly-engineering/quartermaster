@@ -18,7 +18,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 
 With a [`[pace]`](#pace) table, `tick` first probes whether a pass is due, and exits when not.
 
-`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, has the worklog [renew the tokens](#tokens-on-other-machines) of the runs on other machines, [checks the rate-limit budget](#the-rate-limit-budget) of each GitHub identity in use, runs the [preflight](#preflight), runs the worklog's `refresh`, but for the projects that a budget holds (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, has the worklog [renew the tokens](#tokens-on-other-machines) of the runs on other machines, [checks the rate-limit budget](#the-rate-limit-budget) of each GitHub identity in use, runs the [preflight](#preflight), runs the worklog's `refresh`, but for the projects that a budget holds (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order, and has what runs start from [prepared](#images); the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -807,8 +807,8 @@ the refusal, which names the command to run, `worklog environment prepare box o/
 nothing more of that project into its environment this tick, gives the slot back, and goes on with
 the others, those of the same environment included. It is an expected skip, for a pick and an unblock
 alike: no failed tick, no stale-skip clock, no backoff. A triage works in the project's session, so
-it never waits for this. No tick ends this wait, though, only you: it raises one `template`
-[event](#events) per project.
+it never waits for this. The tick then has it [prepared](#images), unless the worklog's `[prepare] auto` is off: then
+only you end this wait. Either way it raises one `template` [event](#events) per project.
 
 bosun fetches no project's trunk. With the worklog's `[dispatch] fetch_trunk` on, each `fresh` dispatch it starts
 does so first, and judges the environment by the trunk fetched ([spec §9.2](spec.md#92-task_dispatch)). What a dispatch that started warns of, a trunk that
@@ -860,6 +860,23 @@ with no dispatch tried: one that needs a full Mac does not hold back one that a 
 record with a checkout left, an unblock's or a reopened issue's, goes back to the machine that has it, so it
 waits for that one alone, which the refusal says, and holds back no other work. This is an expected
 skip as well. A run that **no** machine of the pool could ever take is a failure, and raises the project's event.
+
+### Images
+
+After its passes, a tick of a config with a `dispatch` table calls `worklog environment tend` once
+([spec §9.2](spec.md), [ADR 0035](adr/0035-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares the bases and templates of the `vm`
+environments and the devshells on other machines, and removes the images that nothing uses. bosun gives it the projects it dispatches for, those switched
+off, what this tick's work waits for, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
+its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.
+
+- A tick prints one line for a preparation that it started or that runs, `bosun: images: environment box for o/web is being prepared since 2026-12-31 10:00 UTC`,
+  one for each image removed, with the space freed, and one for each thing that could not be looked at.
+- The `template` event of work that waits says how its preparation stands: since when it runs, or what goes before it.
+- A preparation that failed raises its project's `template` event, whether or not work waits, with the reason and the time of the next try. A base's raises
+  `prepare-base-<environment>`. Each closes once a preparation succeeds, or another image is wanted; a tick that cannot look at the images leaves it as it is.
+- Too little free disk space to prepare ahead of the work raises `disk`, while there is something to prepare.
+
+With `[prepare] auto = false` in the worklog's config none of this is done or said.
 
 ### Backpressure
 
@@ -1505,6 +1522,9 @@ A sandboxed run, by its project's environment or its harness's `sandbox`, needs 
 add its own, such as `/nix/var/nix/profiles/default/bin`. The tick's [preflight](#preflight) says
 what is missing, which a dispatch from a login shell would not show.
 
+A [preparation](#images) that a tick starts goes on after it. launchd leaves it alone, as it has a session of its own; the
+module sets `KillMode=process` on the systemd service, and a timer of your own there needs the same.
+
 The timer does not inherit the rest of your shell's environment either. `environment` adds
 variables to the launchd agent's `EnvironmentVariables` and the systemd service's `Environment`.
 The usual one is `SSH_AUTH_SOCK`: jj (and git) run under the timer sign commits with whatever
@@ -1732,7 +1752,9 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under 9m0s` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
-| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries``; for a playpen on another machine, ``machine shirka`` and ``prepare --machine shirka o/r`` |
+| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps), or [preparing it](#images) failed | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries``; for a playpen on another machine, ``machine shirka`` and ``prepare --machine shirka o/r``. While bosun has it prepared, ``work in o/r waits: environment box is not prepared for it, it is being prepared since 2026-12-31 10:00 UTC; nothing to do, or run `worklog environment prepare box o/r` yourself``; once that failed, ``bosun could not prepare environment box for o/r: <first line of the error>; tried again after 2026-12-31 10:10 UTC, fix the cause, or run `worklog environment prepare box o/r` to try sooner`` |
+| `prepare-base-<environment>` | `bosun-prepare-base-<environment>` | the base of a `vm` environment could not be [prepared](#images). One per environment, which belongs to no project: its record has no repo | as the line above, for `the base of environment box` |
+| `disk` | `bosun-disk` | too little disk space is free to [prepare](#images) ahead of the work, and there is something to prepare. It belongs to no project: its record has no repo | `bosun prepares nothing ahead: 31 GB of disk are free, prepare.min_free_gb is 50; free some space, work that waits for an image is still served` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

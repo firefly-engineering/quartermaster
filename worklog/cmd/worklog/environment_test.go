@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
@@ -239,7 +240,7 @@ func TestEnvironmentPrepareMovedProject(t *testing.T) {
 // once; the preflight asks for it before, and for nothing after.
 func TestEnvironmentPrepare(t *testing.T) {
 	t.Parallel()
-	h, bin, cfg := guestHost(t, "")
+	h, bin, cfg := guestHost(t, "[prepare]\nauto = false\n")
 	try := func(want int, args ...string) (stdout, stderr string) {
 		t.Helper()
 		return runHost(t, h, want, args...)
@@ -378,4 +379,54 @@ esac
 			}
 		})
 	}
+}
+
+// `worklog environment tend` starts this executable on what is missing, in a process of its own, which wakes bosun
+// once it ends; with [prepare] auto off it answers that alone.
+func TestEnvironmentTend(t *testing.T) {
+	t.Parallel()
+	h, bin, cfg := guestHost(t, "[prepare]\nmin_free_gb = 0\n[bosun]\nwake = \"~/wake\"\n[projects.\"o/r\"]\nenvironment = \"guest\"\n")
+	h.wake = &waker{}
+	h.exe = filepath.Join(bin, "worklog")
+	started := filepath.Join(bin, "started")
+	if err := exectest.WriteScript(h.exe, `echo "$*" > "$0.new"; mv "$0.new" "${0%/*}/started"`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(h.cwd, "o", "r", "flake.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tend := func(want string) {
+		t.Helper()
+		if out, _ := runHost(t, h, 0, "environment", "tend", "--config", cfg, `{"demand":[{"environment":"guest","repo":"o/r"}]}`); !strings.Contains(out, want) {
+			t.Errorf("stdout %s, want %s", out, want)
+		}
+	}
+	tend(`"environment":"guest","state":"started"`)
+	var line []byte
+	for end := time.Now().Add(10 * time.Second); len(line) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		line, _ = os.ReadFile(started)
+	}
+	if got, want := string(line), "environment prepare --auto --config "+cfg+" guest\n"; got != want {
+		t.Fatalf("started %q, want %q", got, want)
+	}
+	tend(`"environment":"guest","state":"running"`)
+	runHost(t, h, 0, strings.Fields(string(line))...)
+	if _, err := os.Stat(filepath.Join(h.home, "wake")); err != nil {
+		t.Errorf("bosun is not woken: %v", err)
+	}
+	if made, err := filepath.Glob(filepath.Join(bin, "vms", "qm-vm-*")); err != nil || len(made) != 1 {
+		t.Errorf("made %q, err %v: want the base alone", made, err)
+	}
+	tend(`"environment":"guest","repo":"o/r","state":"started"`)
+	runHost(t, h, 0, "environment", "prepare", "--auto", "--config", cfg, "guest", "o/r")
+	tend(`"ready":[{"environment":"guest","repo":"o/r"},{"environment":"guest"}]`)
+
+	h, _, cfg = guestHost(t, "[prepare]\nauto = false\n")
+	tend("{\"off\":true}\n")
+	runHost(t, h, 2, "environment", "tend", "--config", cfg, "{}", "{}")
+	runHost(t, h, 1, "environment", "tend", "--config", cfg, "{")
 }

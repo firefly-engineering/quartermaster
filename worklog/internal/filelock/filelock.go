@@ -11,6 +11,19 @@ import (
 	"time"
 )
 
+// ErrHeld is a lock that another holds.
+var ErrHeld = errors.New("another holds the lock")
+
+// Try is Lock, but an ErrHeld when another holds it.
+func Try(path string) (release func(), err error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Lock tries before it waits, so this takes a free lock and waits for no other
+	if release, err = Lock(ctx, path); errors.Is(err, context.Canceled) {
+		err = ErrHeld
+	}
+	return release, err
+}
+
 // Lock waits, until ctx ends, for an exclusive flock on the file at path, making it and its
 // directory, and returns its release. The lock is the open descriptor's, so the OS frees it when
 // its holder dies.

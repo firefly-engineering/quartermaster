@@ -369,6 +369,24 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+// Tend is a verb of the worklog's own, not of `note`, and passes the config bosun was given.
+func TestTend(t *testing.T) {
+	t.Parallel()
+	var got []string
+	c := New(func(_ context.Context, args ...string) ([]byte, error) {
+		got = args
+		return []byte(`{"images":[{"machine":"shirka","repo":"o/r","state":"queued","behind":"machine shirka for o/s"}],"disk":"full"}`), nil
+	}, "/w.toml")
+	u := vocab.Unprepared{Machine: "shirka", Repo: "o/r"}
+	out, err := c.Tend(t.Context(), vocab.Tend{Demand: []vocab.Unprepared{u}, RetryBase: time.Second})
+	if err != nil || out.Disk != "full" || len(out.Images) != 1 || out.Images[0].Unprepared != u || out.Images[0].State != vocab.ImageQueued {
+		t.Errorf("%+v, %v", out, err)
+	}
+	if want := []string{"environment", "tend", "--config", "/w.toml", `{"demand":[{"machine":"shirka","repo":"o/r"}],"retry_base":1000000000}`}; !slices.Equal(got, want) {
+		t.Errorf("args %q, want %q", got, want)
+	}
+}
+
 // TestDispatchIntoAnEnvironmentNotReady: the worklog's refusal for want of a project's template is
 // ErrNotReady, however it is wrapped, and no other refusal.
 func TestDispatchIntoAnEnvironmentNotReady(t *testing.T) {

@@ -3,7 +3,8 @@
 // that order), one state type opens and saves the state directory's stores (nil is off), and the
 // passes are run with them and one worklog client, in the order of ADR 0015. The refresh's runs that
 // wait for their environment raise their project's template event there (passes.go). Before any of it the tokens
-// of the runs on other machines are renewed, and again while the tick runs (renew.go). [Tick.Due] decides whether
+// of the runs on other machines are renewed, and again while the tick runs (renew.go). After the passes, what runs start from is prepared and pruned, in processes
+// that outlive the tick (images.go). [Tick.Due] decides whether
 // a firing runs a full tick.
 //
 // The package reads neither the environment nor the cwd, and finds no program: main resolves them
@@ -195,6 +196,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		r.unlessHeld(h, passMerge, func(held map[string]bool) error { return r.mergePass(ctx, held) }),
 		r.unlessHeld(h, passDispatch, func(held map[string]bool) error { return r.dispatchPass(ctx, failing, held, qm) }))
+	err = errors.Join(err, r.tendImages(ctx)) // after both: it takes what they met that waits
 	changed = changed || st.backoff.Changed()
 	err = errors.Join(err, st.save(out), r.finish(ctx))
 	// The pulse comes last, so it counts what this tick wrote.

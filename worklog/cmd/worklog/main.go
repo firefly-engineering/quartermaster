@@ -152,6 +152,7 @@ func usage(stderr io.Writer) int {
 		"       worklog preflight [--config <file>]\n"+
 		"       worklog environment prepare [--config <file>] [--from-scratch] <name> [<owner/repo>]\n"+
 		"       worklog environment prepare [--config <file>] --machine <machine> <owner/repo>\n"+
+		"       worklog environment tend [--config <file>] [--vault <repo>] [<json input>]\n"+
 		"       worklog reports [--config <file>] [--vault <repo>]\n"+
 		"       worklog renew [--config <file>] [--vault <repo>]\n"+
 		"       worklog decisions [--config <file>]\n"+

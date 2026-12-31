@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	remote "github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -64,8 +65,8 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	case r.Shared:
 		return none, errors.New(v.Allows().NoSharedStore)
 	}
-	release, err := v.tryLock(ctx, startLock(r.Checkout))
-	waited := errors.Is(err, errHeld)
+	release, err := v.tryLock(startLock(r.Checkout))
+	waited := errors.Is(err, filelock.ErrHeld)
 	if waited {
 		release, err = v.lock(ctx, startLock(r.Checkout))
 	}
@@ -715,14 +716,14 @@ func startLock(c environment.Checkout) string { return startOf(guestRun(c.Repo, 
 // startOf is startLock, by what guestRun gave for the run.
 func startOf(run string) string { return run + "starting" }
 
-// tryBoth takes the two locks of the guest of run, as guestRun names it, and waits for neither: an errHeld
+// tryBoth takes the two locks of the guest of run, as guestRun names it, and waits for neither: a filelock.ErrHeld
 // when another holds one.
 func (v VM) tryBoth(ctx context.Context, run string) (release func(), err error) {
-	start, err := v.tryLock(ctx, startOf(run))
+	start, err := v.tryLock(startOf(run))
 	if err != nil {
 		return nil, err
 	}
-	own, err := v.tryLock(ctx, run)
+	own, err := v.tryLock(run)
 	if err != nil {
 		start()
 		return nil, err
@@ -739,7 +740,7 @@ func (v VM) Rest(ctx context.Context, c environment.Checkout, read environment.R
 		return err
 	}
 	release, err := v.tryBoth(ctx, guestRun(c.Repo, c.Name))
-	if errors.Is(err, errHeld) {
+	if errors.Is(err, filelock.ErrHeld) {
 		return ctx.Err()
 	}
 	if err != nil {
@@ -895,7 +896,7 @@ func (v VM) disposable() (map[string]bool, error) {
 // lets go of them only once it has claimed the run, or given it up.
 func (v VM) sweepRun(ctx context.Context, run string, unclaimed func() (bool, error)) (gone []string, err error) {
 	release, err := v.tryBoth(ctx, run)
-	if errors.Is(err, errHeld) {
+	if errors.Is(err, filelock.ErrHeld) {
 		return nil, ctx.Err()
 	}
 	if err != nil {

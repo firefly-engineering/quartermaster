@@ -1,7 +1,7 @@
 // Package events writes bosun's events as records (ADR 0018, ADR 0021): what bosun met in a tick
 // that only the developer can settle, such as a project's pass failing, a `max_in_review` hold, a
 // failed triage dispatch, a project's triage stopped, a project's template missing, a publish held for the signing agent, a machine
-// that does not answer, lacks what it declares or whose tokens are not renewed, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
+// that does not answer, lacks what it declares or whose tokens are not renewed, an environment's base that could not be prepared, a disk too full to prepare ahead, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
 //
@@ -50,6 +50,8 @@ const (
 	// RenewalGap is bosun's full ticks being too far apart to renew the tokens of runs on other machines in
 	// time; it belongs to no project.
 	RenewalGap Kind = "renewal-gap"
+	// Disk is the free disk space being too low to prepare images ahead of the work; it belongs to no project.
+	Disk Kind = "disk"
 )
 
 // QuotaKind is the kind of the event of a quota being ahead of pace (ADR 0024):
@@ -98,6 +100,10 @@ const (
 	// MachineRenewal is one whose runs' tokens could not be renewed: `machine-renewal-<name>`.
 	MachineRenewal = "machine-renewal-"
 )
+
+// PrepareBase starts the kind of the event of the base of an environment that could not be prepared, before the
+// environment's name sanitised as [Project] does, with no repo: `prepare-base-<name>`.
+const PrepareBase = "prepare-base-"
 
 // BudgetAs starts the kind of the [Budget] event of an identity that is not the default one, before its name
 // sanitised as [Project] does, with no repo: `budget-as-<name>`. With no `as`, an identity's event could take the
@@ -213,14 +219,15 @@ type Recorder struct {
 	raised   map[key]Event
 	cleared  map[key]bool
 	settled  []settling
+	kept     []settling
 	swept    []sweeping
 	prefixed []prefixing
 }
 
-// settling is one [Recorder.Settle].
+// settling is one [Recorder.Settle] or [Recorder.Keep].
 type settling struct {
 	kind Kind
-	gone func(open []worklog.Item, repo string) bool
+	when func(open []worklog.Item, repo string) bool
 }
 
 // sweeping is one [Recorder.SettleAll].
@@ -246,6 +253,27 @@ func (r *Recorder) Raise(e Event) {
 	if _, ok := r.raised[k]; !ok {
 		r.raised[k] = e
 	}
+}
+
+// Keep has [Recorder.Flush] leave open the event of kind of each project for which so holds of the open records, though
+// it was cleared or settled: nothing was learned of it. A Raise still wins.
+func (r *Recorder) Keep(kind Kind, so func(open []worklog.Item, repo string) bool) {
+	r.kept = append(r.kept, settling{kind, so})
+}
+
+// Replace is a Raise that takes the place of an earlier one of its kind and project.
+func (r *Recorder) Replace(e Event) { r.raised[key{e.Kind, e.Repo}] = e }
+
+// Raised is the events of kind raised so far, by project.
+func (r *Recorder) Raised(kind Kind) []Event {
+	var out []Event
+	for k, e := range r.raised {
+		if k.kind == kind {
+			out = append(out, e)
+		}
+	}
+	slices.SortFunc(out, func(a, b Event) int { return strings.Compare(a.Repo, b.Repo) })
+	return out
 }
 
 // Empty reports whether nothing was raised, cleared or settled: Flush would do nothing.
@@ -383,7 +411,7 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 	day, dayErr := notes.Day(ctx)
 	for _, s := range r.settled { // none when the day could not be read: it has no records
 		for _, i := range day.Items {
-			if n, _ := open(day, s.kind, i.Repo); n > 0 && s.gone(day.Items, i.Repo) {
+			if n, _ := open(day, s.kind, i.Repo); n > 0 && s.when(day.Items, i.Repo) {
 				r.Clear(s.kind, i.Repo)
 			}
 		}
@@ -397,6 +425,13 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 			name, _, _ = strings.Cut(name, again)
 			if !slices.ContainsFunc(s.except, func(e string) bool { return Project(e) == name }) {
 				r.Clear(Kind(s.prefix+name), "")
+			}
+		}
+	}
+	for _, s := range r.kept {
+		for _, i := range day.Items {
+			if s.when(day.Items, i.Repo) {
+				delete(r.cleared, key{s.kind, i.Repo})
 			}
 		}
 	}
@@ -508,6 +543,7 @@ var summaries = map[Kind]string{
 	Budget:     budgetCleared,
 	RenewalGap: "cleared: the full ticks are close enough, or no project has another machine",
 	Template:   "cleared: the project's environment is prepared, or nothing waits on it",
+	Disk:       "cleared: there is room to prepare ahead, or nothing to prepare",
 }
 
 const budgetCleared = "cleared: GitHub's rate-limit budget recovered, or no project uses it"
@@ -537,6 +573,9 @@ func summary(kind Kind) string {
 	}
 	if strings.HasPrefix(string(kind), PublishPrefix) {
 		return "cleared: the publish is held for a signature no more, or not for longer than the worklog's [refresh] held_after"
+	}
+	if strings.HasPrefix(string(kind), PrepareBase) {
+		return "cleared: the base is prepared, or no project needs it"
 	}
 	if strings.HasPrefix(string(kind), stalePrefix) {
 		return "cleared: the issue is no longer skipped for that reason"
@@ -605,12 +644,51 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 }
 
 // TemplateMissing is the event of the work of project u.Repo, a dispatch or the rework, response or rebase of a
-// run, waiting for u to be prepared for it: no tick ends that wait, unlike that of a full environment. Its
-// title holds u's command, by which vocab.UnpreparedIn tells u again.
+// run, waiting for u to be prepared for it, by the developer unless BeingPrepared takes its place. Its
+// title holds u's command, by which vocab.UnpreparedIn tells u again, as do those of the two below.
 func TemplateMissing(u vocab.Unprepared) Event {
 	kind, name := u.Subject()
 	return Event{Kind: Template, Repo: u.Repo, Title: fmt.Sprintf("work in %s waits: %s %s is not prepared for it; run `%s`, the next tick retries",
 		u.Repo, kind, name, u.Command())}
+}
+
+// BeingPrepared is TemplateMissing once the tick's upkeep sees to it: how says how that stands.
+func BeingPrepared(u vocab.Unprepared, how string) Event {
+	kind, name := u.Subject()
+	return Event{Kind: Template, Repo: u.Repo, Title: fmt.Sprintf("work in %s waits: %s %s is not prepared for it, %s; nothing to do, or run `%s` yourself",
+		u.Repo, kind, name, line(how, 160), u.Command())}
+}
+
+// unpreparable starts the title of every PreparationFailed.
+const unpreparable = "bosun could not prepare "
+
+// PreparationFailed is the event of the upkeep failing to prepare i: of its project, whether or not work waits for it, or,
+// for a base, of its environment and no project. It holds until a preparation succeeds, or another image is wanted.
+func PreparationFailed(i vocab.Image) Event {
+	kind := Template
+	if i.Repo == "" {
+		kind = Kind(PrepareBase + Project(i.Environment))
+	}
+	first, _, _ := strings.Cut(i.Failed, "\n")
+	return Event{Kind: kind, Repo: i.Repo, Title: fmt.Sprintf("%s%s: %s; tried again after %s, fix the cause, or run `%s` to try sooner",
+		unpreparable, i.What(), line(first, 160), i.Retry.UTC().Format("2006-01-02 15:04 UTC"), i.Command())}
+}
+
+// FailedToPrepare is what the open [Template] event of project repo among items says could not be prepared; ok is
+// false when none is open or it is of another cause.
+func FailedToPrepare(items []worklog.Item, repo string) (u vocab.Unprepared, ok bool) {
+	n, it := open(worklog.Day{Items: items}, Template, repo)
+	if n == 0 || !strings.HasPrefix(it.Title, unpreparable) {
+		return u, false
+	}
+	return vocab.UnpreparedIn(it.Title)
+}
+
+// DiskLow is the event of images not being prepared ahead for want of disk space, for reason. It belongs to no
+// project: its record has no repo.
+func DiskLow(reason string) Event {
+	return Event{Kind: Disk, Title: fmt.Sprintf("bosun prepares nothing ahead: %s; free some space, work that waits for an image is still served",
+		line(reason, 160))}
 }
 
 // WaitsFor is what the open [Template] event of project repo among items, the open records, says must be

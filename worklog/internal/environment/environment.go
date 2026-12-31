@@ -85,8 +85,11 @@ type Sweeper interface {
 	Sweeps() string
 }
 
-// Preparer is an Environment that the developer prepares for a project by its machine, not by its name.
+// Preparer is an Environment that is prepared for a project by its machine, not by its name.
 type Preparer interface {
+	// Prepared names what the runs of project repo start from there, another for each flake.lock of its trunk, and
+	// reports whether it is there. It is "", and ready, for a project that needs nothing prepared. It makes nothing.
+	Prepared(ctx context.Context, repo string) (name string, ready bool, err error)
 	// PrepareFor makes what ReadyFor finds missing for project repo, for as long as that takes, and says each
 	// thing it does, or found done. Once ctx ends it stops, and leaves nothing half made.
 	PrepareFor(ctx context.Context, repo string, say func(line string)) error

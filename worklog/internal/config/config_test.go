@@ -50,6 +50,7 @@ func wantDefaults() Config {
 		Publish:     Publish{Mentions: []string{"me"}, ConflictRounds: new(2)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter), HeldAfter: Duration(DefaultHeldAfter)},
 		Stages:      StageSettings{OptOutLabel: "no-stages"},
+		Prepare:     Prepare{Auto: true, MinFreeGB: 50, KeepUnused: Duration(24 * time.Hour)},
 	}
 }
 
@@ -220,6 +221,16 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			want:        func(c *Config) { c.Publish.Mentions = []string{} },
 		},
 		{
+			name:        "a key of prepare leaves the others at their defaults",
+			defaultFile: "[prepare]\nmin_free_gb = 0\n",
+			want:        func(c *Config) { c.Prepare.MinFreeGB = 0 },
+		},
+		{
+			name:        "prepare off",
+			defaultFile: "[prepare]\nauto = false\nkeep_unused = \"1h\"\n",
+			want:        func(c *Config) { c.Prepare.Auto, c.Prepare.KeepUnused = false, Duration(time.Hour) },
+		},
+		{
 			name:        "a bare ~ is the home directory",
 			defaultFile: "[dispatch]\nworkspace_root = \"~\"\n",
 			want:        func(c *Config) { c.Dispatch.WorkspaceRoot = home },
@@ -275,6 +286,16 @@ func TestLoadErrors(t *testing.T) {
 			name: "unknown top-level key",
 			file: "colour = \"red\"\n",
 			want: []string{"unknown key", "colour"},
+		},
+		{
+			name: "a negative floor of free disk space",
+			file: "[prepare]\nmin_free_gb = -1\n",
+			want: []string{"prepare.min_free_gb is -1"},
+		},
+		{
+			name: "an image kept for no time",
+			file: "[prepare]\nkeep_unused = \"0s\"\n",
+			want: []string{"must be positive"},
 		},
 		{
 			name: "multiplexer, gone with the one choice it had",

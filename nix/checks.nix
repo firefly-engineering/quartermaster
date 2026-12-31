@@ -236,6 +236,7 @@ let
         ]
     else
       config.systemd.user.timers.bosun.Timer.OnUnitActiveSec == "300s"
+      && config.systemd.user.services.bosun.Service.KillMode == "process"
       && config.systemd.user.services.bosun.Service.ExecStart == [ "${pkgs.lib.getExe qm.bosun} tick" ];
   # The example of docs/spec.md §3, against this flake. Its nixpkgs-unstable is this flake's nixpkgs, which
   # follows the same branch at the commit locked here: this shows that the example evaluates, and nothing of
