@@ -45,7 +45,7 @@ func TestTemplateWaitIsPerProject(t *testing.T) {
 		!strings.Contains(out.String(), "`worklog environment prepare box o/a`") || !strings.Contains(out.String(), "dispatched ^b-4 in o/b") {
 		t.Errorf("out:\n%s", out)
 	}
-	if len(s.raised) != 1 || !strings.Contains(s.raised["template o/a"], "`worklog environment prepare box o/a`") ||
+	if len(s.raised) != 1 || !strings.HasPrefix(s.raised["template o/a"], "work in o/a waits (o/a#1, o/a#2, o/a#3): ") || !strings.Contains(s.raised["template o/a"], "`worklog environment prepare box o/a`") ||
 		!s.cleared["error o/a"] || !s.cleared["template o/b"] {
 		t.Errorf("raised %q, cleared %v", s.raised, s.cleared)
 	}
@@ -66,6 +66,24 @@ func TestTemplateWaitUnfetched(t *testing.T) {
 	}
 }
 
+// TestTemplateWaitNamesTheFirst: an event names the first of many issues, and counts the others.
+func TestTemplateWaitNamesTheFirst(t *testing.T) {
+	t.Parallel()
+	f, n := trackertest.New(t), &notes{failDisp: map[string]error{}}
+	for i := range 7 {
+		f.Add(ready("o/a", i+1))
+		id := fmt.Sprintf("a-%d", i+1)
+		n.failDisp[id] = notReady(id, "o/a")
+	}
+	s := newSink()
+	if err := (Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Events: s}).Run(t.Context(), boxed(ghCfg(1, "o/a"), "o/a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.raised["template o/a"]; !strings.HasPrefix(got, "work in o/a waits (o/a#1, o/a#2, o/a#3, o/a#4, o/a#5 and 2 more): ") {
+		t.Errorf("raised %q", got)
+	}
+}
+
 // TestTemplateWaitOnAMachine: the event names what the refusal does, a machine, and not the environment of
 // the project.
 func TestTemplateWaitOnAMachine(t *testing.T) {
@@ -78,7 +96,7 @@ func TestTemplateWaitOnAMachine(t *testing.T) {
 	if err := (Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Events: s}).Run(t.Context(), boxed(ghCfg(1, "o/a"), "o/a")); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.raised["template o/a"]; got != events.TemplateMissing(u).Title || !strings.Contains(got, "machine shirka is not prepared for it; run `worklog environment prepare --machine shirka o/a`") {
+	if got := s.raised["template o/a"]; got != events.TemplateMissing(u, "o/a#1").Title || !strings.Contains(got, "machine shirka is not prepared for it; run `worklog environment prepare --machine shirka o/a`") {
 		t.Errorf("raised %q", s.raised)
 	}
 }
@@ -105,7 +123,7 @@ func TestTemplateWaitOfAnUnblock(t *testing.T) {
 			t.Errorf("err %v, parts %v, log %q, out:\n%s", err, n.parts, n.log, out)
 		}
 	}
-	if len(s.raised) != 1 || s.raised["template o/r"] == "" {
+	if len(s.raised) != 1 || !strings.HasPrefix(s.raised["template o/r"], "work in o/r waits (^r-5, ^r-6, o/r#7): ") {
 		t.Errorf("raised %q", s.raised)
 	}
 	n.failDisp = nil

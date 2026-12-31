@@ -60,18 +60,12 @@ func (e Environment) Disk() int { return cmp.Or(e.DiskGB, DefaultDiskGB) }
 // machines, prepared and removed by bosun's ticks. The preparations by hand do not depend on it.
 type Prepare struct {
 	Auto bool `toml:"auto"` // false leaves all of it to the developer
-	// MinFreeGB is the free disk space, in GB, under which nothing is prepared on this machine before some work
-	// waits for it; 0 is no such floor.
-	MinFreeGB int `toml:"min_free_gb"`
 	// KeepUnused is how long an image stays once nothing can use it.
 	KeepUnused Duration `toml:"keep_unused"`
 }
 
-// The defaults of Prepare. A base and two templates took 42 GB.
-const (
-	DefaultMinFreeGB  = 50
-	DefaultKeepUnused = 24 * time.Hour
-)
+// DefaultKeepUnused is Prepare's.
+const DefaultKeepUnused = 24 * time.Hour
 
 // vmKey is a key that only KindVM has.
 type vmKey struct {
@@ -306,9 +300,6 @@ func (c Config) boundaryConfigured() bool {
 // kind with that kind's keys, a name that is configured, and needs this worklog knows. What an
 // environment that misses a key, or lacks a need, refuses is left to `config check` and the dispatch, so one project's mistake stops no other command.
 func validateEnvironments(cfg Config) error {
-	if cfg.Prepare.MinFreeGB < 0 {
-		return fmt.Errorf("prepare.min_free_gb is %d: want 0 or more", cfg.Prepare.MinFreeGB)
-	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
 		at, e := "environment."+strconv.Quote(name), cfg.Environment[name]
 		switch {

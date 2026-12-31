@@ -11,7 +11,7 @@
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
 // it uses of the pinned devbox's, from the file devbox.json, which lib.mkGuest and the flake check
 // `guest` read too. stock.go is what bosun's ticks keep up with no developer (package upkeep): what images there are,
-// which one a project's runs start from meanwhile, making one, and removing one. vmtest is a fake of the programs, in process.
+// which one of a project stays meanwhile, making one, and removing one. vmtest is a fake of the programs, in process.
 //
 // The first base is installed from an image nix builds, then switched to the whole configuration, which nix
 // builds too; one for another base reference is a clone of the last, switched to its own. From a base comes a
@@ -193,7 +193,7 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 }
 
 // lacks is Preflight's failures and warnings that no harness changes. A base that bosun makes (config.Prepare) is
-// only a warning, as ReadyFor says which projects wait for it, and another base may serve them meanwhile. The builder
+// only a warning: ReadyFor refuses the work that waits for it, by which bosun knows to make it. The builder
 // is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it. That a project has no
 // template is not seen here, as no project is given: ReadyFor says it.
 func (v VM) lacks(ctx context.Context) (failures, warnings []string) {
@@ -332,8 +332,9 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 		base: strings.TrimPrefix(base, basePrefix), repo: repoLabel(repo)}, nil
 }
 
-// templateReady is repo's template for its trunk's flake.lock, or the one that serves until bosun has made
-// it (serving), and every machine there is; an environment.NotReadyError saying how to make it when there is neither.
+// templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
+// environment.NotReadyError saying how to make it when it is not there, whatever older one is: the run that waits
+// is what has it made.
 func (v VM) templateReady(ctx context.Context, repo string) (template, []machine, error) {
 	_, _, t, err := v.trunk(ctx, repo)
 	if err != nil {
@@ -341,9 +342,6 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 	}
 	all, err := v.list(ctx)
 	if err == nil && !has(all, t.name()) {
-		if old, ok, _ := v.serving(all, t.project); ok { // one that cannot be told does not serve
-			return old, all, nil
-		}
 		err = &environment.NotReadyError{Environment: v.name, Repo: repo,
 			Lacks: fmt.Sprintf("no template ready for the flake.lock of %s's trunk", repo)}
 	}
@@ -1166,7 +1164,7 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.record(name)), removeFile(v.restedMark(name)), removeFile(v.accessMark(name)))
+	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.record(name)), removeFile(v.restedMark(name)))
 }
 
 // discardRun discards the guest that all has of run, as guestRun names it, then its disposableMark, which

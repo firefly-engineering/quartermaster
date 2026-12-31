@@ -404,6 +404,9 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 				continue
 			}
 			if r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)] {
+				if r.fresh[c.repo] == freshWaits {
+					r.awaitTemplate(c.repo, c.names()...)
+				}
 				r.keepFailedSkips(c)
 				continue
 			}
@@ -419,7 +422,7 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 			r.waitsOnEnvironment(c.repo, err)
 		case c.kind == implement && errors.Is(err, worklog.ErrNotReady): // a triage starts in no environment
 			left.giveBack(c)
-			r.waitsOnTemplate(c.repo, err)
+			r.waitsOnTemplate(c.repo, err, c.names()...)
 		case errors.Is(err, worklog.ErrBusy):
 			left.giveBack(c)
 			if r.busy == nil {
@@ -495,9 +498,10 @@ func (r *run) reach(repo string, s freshState) {
 // waitsOnTemplate keeps that the environment of project repo's runs is not prepared for it, as the
 // worklog's refusal err says, naming the command, and says so once, with the warning that its trunk could not
 // be fetched, if any: nothing more of the project goes
-// into it this pass, and the environment's other projects go on. The project's template event, raised
-// here, wins over any clear of it.
-func (r *run) waitsOnTemplate(repo string, err error) {
+// into it this pass, and the environment's other projects go on. The project's template event, which
+// settleTemplates raises, names each of items, what was refused, and what awaitTemplate adds.
+func (r *run) waitsOnTemplate(repo string, err error, items ...string) {
+	defer r.awaitTemplate(repo, items...)
 	if r.fresh[repo] == freshWaits {
 		return
 	}
@@ -507,7 +511,10 @@ func (r *run) waitsOnTemplate(repo string, err error) {
 		u.Environment = r.cfg.Projects[repo].Environment
 	}
 	u.Repo = repo
-	r.Events.Raise(events.TemplateMissing(u))
+	if r.unready == nil {
+		r.unready = map[string]*unready{}
+	}
+	r.unready[repo] = &unready{what: u}
 	said, _, _ := strings.Cut(err.Error(), "\n")
 	if _, why, ok := strings.Cut(err.Error(), vocab.RefusalWarning); ok {
 		why, _, _ = strings.Cut(why, "\n")
@@ -518,7 +525,35 @@ func (r *run) waitsOnTemplate(repo string, err error) {
 	}
 }
 
-// settleTemplates clears the template event of each project whose dispatch was not refused for want of
+// unready is what a project waits for, and the issues and records that do.
+type unready struct {
+	what  vocab.Unprepared
+	items []string
+}
+
+// awaitTemplate keeps that items of project repo wait for its template too, which waitsOnTemplate knows is missing.
+func (r *run) awaitTemplate(repo string, items ...string) {
+	u := r.unready[repo]
+	for _, i := range items {
+		if !slices.Contains(u.items, i) {
+			u.items = append(u.items, i)
+		}
+	}
+}
+
+// maxNamed is how many of what waits an event names.
+const maxNamed = 5
+
+// title is u's items for an event, the first of them alone when there are many.
+func (u unready) title() string {
+	if more := len(u.items) - maxNamed; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(u.items[:maxNamed], ", "), more)
+	}
+	return strings.Join(u.items, ", ")
+}
+
+// settleTemplates raises the template event of each project that waits for one (waitsOnTemplate), naming what does,
+// which wins over any clear of it. It clears the event of each project whose dispatch was not refused for want of
 // its template (waitsOnTemplate), or that has nothing waiting: all its
 // issues were listed, no work seen was held back untried and nothing failed. Of any other the pass
 // cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
@@ -529,6 +564,7 @@ func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
+			r.Events.Raise(events.TemplateMissing(r.unready[repo].what, r.unready[repo].title()))
 		case events.AwaitsRefresh(r.day.Items, repo):
 		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil && r.pickFailed[repo] == "":
 			r.Events.Clear(events.Template, repo)
@@ -702,6 +738,8 @@ type run struct {
 	full map[string]bool
 	// fresh is how far each project's work for a new agent got (settleTemplates).
 	fresh map[string]freshState
+	// unready is what each project at freshWaits waits for.
+	unready map[string]*unready
 	// busy holds the work the worklog refused for want of a free machine (machinesKey), and saidBusy
 	// the projects the report has said it of.
 	busy, saidBusy map[string]bool

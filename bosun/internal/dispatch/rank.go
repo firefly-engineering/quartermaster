@@ -43,6 +43,15 @@ func (c candidate) starts() []tracker.Issue {
 	return []tracker.Issue{c.issue}
 }
 
+// names is starts, by their refs.
+func (c candidate) names() []string {
+	var names []string
+	for _, is := range c.starts() {
+		names = append(names, is.Ref.String())
+	}
+	return names
+}
+
 // noPriority sorts after the lowest real priority: Linear's priority 0 means none.
 const noPriority = 5
 

@@ -30,6 +30,7 @@ type fixture struct {
 	started []vocab.Unprepared
 	said    []string
 	open    map[string]bool // projects with an open run claimed in far
+	made    time.Duration   // what the last template was made after the first
 	shirka  *shirka
 }
 
@@ -117,15 +118,38 @@ func (f *fixture) finish(want ...vocab.Unprepared) {
 		if err := f.k.Make(f.t.Context(), u, func(l string) { f.said = append(f.said, l) }); err != nil {
 			f.t.Fatal(err)
 		}
+		f.date()
 	}
 	f.started = nil
 }
 
-// ready brings everything projects need up to date.
+// date gives a template that was just made a time of its own, after the others: made at once, they could share one.
+func (f *fixture) date() {
+	files, err := filepath.Glob(filepath.Join(f.k.VM.Dir, "programs", "*"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, file := range files {
+		if fi, err := os.Stat(file); err == nil && fi.ModTime().Before(time.Now().Add(-time.Hour)) {
+			continue // dated
+		}
+		f.made += time.Second
+		when := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Add(f.made)
+		if err := os.Chtimes(file, when, when); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// ready has everything prepared that work in projects needs.
 func (f *fixture) ready(projects ...string) {
 	f.t.Helper()
+	var demand []vocab.Unprepared
+	for _, p := range projects {
+		demand = append(demand, vocab.Unprepared{Environment: "far", Repo: p})
+	}
 	for range 10 {
-		f.tend(projects)
+		f.tend(projects, demand...)
 		if len(f.started) == 0 {
 			return
 		}
@@ -203,16 +227,22 @@ func TestTendOnDemand(t *testing.T) {
 	}
 }
 
-// With no work, a project's template follows its trunk's flake.lock, and every one its base. The old one serves
-// until the new one is there, and no run after.
-func TestTendAhead(t *testing.T) {
+// Nothing is prepared for a project that no work waits in, whether its template is missing or outdated. The outdated one
+// starts no run, so that the work that comes has the new one made, and stays until that is there, however long that takes.
+func TestTendOnlyOnDemand(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	f.checkout(other)
-	f.ready(repo)
-	if len(f.images("base")) != 1 || len(f.images("template")) != 1 {
-		t.Fatalf("machines %q, want nothing made for a project that nobody works on", f.Machines())
+	f.k.Config.Machine = map[string]config.Machine{"shirka": {Rex: "shirka"}, "ash": {}}
+	f.k.Config.Projects.Repos = map[string]config.Project{repo: {Pool: []string{"ash", "shirka"}, Isolation: []string{config.KindVM, config.KindPlaypen}}}
+	idle := func(when string) {
+		t.Helper()
+		out := f.tend([]string{repo})
+		if f.want(out); len(f.started) != 0 || len(out.Removed) != 0 {
+			t.Errorf("%s: started %v, removed %q", when, f.started, out.Removed)
+		}
 	}
+	idle("no template")
+	f.ready(repo)
 	for name, change := range map[string]func(){
 		"lock": func() { f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" }) },
 		"base": func() {
@@ -221,69 +251,64 @@ func TestTendAhead(t *testing.T) {
 			f.k.Config.Environment["far"] = env
 		},
 	} {
-		old := f.images("template")
+		old := f.images("template")[0]
+		bases := f.images("base")
 		change()
-		from := func() string {
-			t.Helper()
-			f.Forget()
-			v, err := f.run(repo)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if _, err := v.StopGuest(t.Context(), repo, "issue-1"); err != nil {
-				t.Fatal(err)
-			}
-			for _, c := range f.Calls() {
-				if args := strings.Fields(c); len(args) > 2 && args[1] == "clone" {
-					return args[2]
-				}
-			}
-			return ""
+		for range 3 { // the base before goes, as no environment has it
+			f.tend([]string{repo})
+			f.now = f.now.Add(48 * time.Hour)
 		}
-		if got := from(); !slices.Contains(old, got) {
-			t.Errorf("%s: a run started from %q, want one of the old %q", name, got, old)
+		idle(name)
+		if got := f.images("template"); !slices.Equal(got, []string{old}) {
+			t.Errorf("%s: templates %q, want the outdated %q alone", name, got, old)
+		}
+		if got := f.images("base"); name == "lock" && !slices.Equal(got, bases) || name == "base" && len(got) != 0 {
+			t.Errorf("%s: bases %q", name, got)
+		}
+		if _, err := f.run(repo); err == nil {
+			t.Fatalf("%s: a run started from the outdated template", name)
 		}
 		f.ready(repo)
-		if got := from(); got == "" || slices.Contains(old, got) {
-			t.Errorf("%s: a run started from %q, want the new one", name, got)
+		v, err := f.run(repo)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		f.now = f.now.Add(time.Hour)
-	}
-	// Switched off, a project has nothing prepared before work waits.
-	f.Edit(func(s *vmtest.State) { s.Lock = "lock 3" })
-	out, err := f.k.Tend(t.Context(), vocab.Tend{Projects: []string{repo}, Off: []string{repo}})
-	if err != nil || len(out.Images) != 0 {
-		t.Errorf("images %v, err %v", out.Images, err)
+		if _, err := v.StopGuest(t.Context(), repo, "issue-1"); err != nil {
+			t.Fatal(err)
+		}
+		f.tend([]string{repo})
+		f.now = f.now.Add(25 * time.Hour)
+		if out := f.tend([]string{repo}); len(out.Removed) != 1 || !strings.Contains(out.Removed[0], old) {
+			t.Errorf("%s: removed %q, want %s", name, out.Removed, old)
+		}
 	}
 }
 
-// What work waits for goes before what is ahead of any, and each machine prepares one thing at a time.
+// Each machine prepares one thing at a time, a base before any template.
 func TestTendOrder(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	f.ready(repo)
 	f.checkout(other)
-	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
 	f.k.Config.Machine = map[string]config.Machine{"shirka": {Rex: "shirka"}, "ash": {}}
 	last := vocab.Unprepared{Environment: "far", Repo: other}
-	there := vocab.Unprepared{Machine: "shirka", Repo: repo}
-	f.want(f.tend([]string{repo}, last, there), "environment far for o/s: started", "environment far for o/r: queued", "machine shirka for o/r: started")
-	f.finish(last, there)
-	f.want(f.tend([]string{repo}, there), "environment far for o/r: started")
-	f.finish(template)
-	// A machine that does not answer is asked for nothing.
+	there, alsoThere := vocab.Unprepared{Machine: "shirka", Repo: repo}, vocab.Unprepared{Machine: "shirka", Repo: other}
+	all := []vocab.Unprepared{last, alsoThere, there, template}
+	f.want(f.tend(nil, all...), "the base of environment far: started", "environment far for o/r: queued", "environment far for o/s: queued",
+		"machine shirka for o/r: started", "machine shirka for o/s: queued")
+	f.finish(base, there)
+	f.want(f.tend(nil, all...), "environment far for o/r: started", "environment far for o/s: queued", "machine shirka for o/s: started")
+	f.finish(template, alsoThere)
+	f.want(f.tend(nil, all...), "environment far for o/s: started")
+	f.finish(last)
+	// A machine that does not answer is asked for nothing, and what Tart does not tell is unknown.
 	f.shirka.err = machine.ErrNotReachable
-	out := f.tend([]string{repo}, there)
-	if f.want(out); !out.IsUnknown(there) || out.IsUnknown(template) {
+	out := f.tend(nil, there)
+	if f.want(out); !slices.Equal(out.Unknown, []vocab.Unprepared{{Machine: "shirka"}}) {
 		t.Errorf("unknown %v", out.Unknown)
 	}
-	// A project known by its template alone is prepared elsewhere too, and one whose images Tart does not tell is unknown.
-	f.shirka.err, f.shirka.lock = nil, "2"
-	f.k.Config.Projects.Wildcards = map[string]config.Project{"o": {Pool: []string{"ash", "shirka"}, Isolation: []string{config.KindVM, config.KindPlaypen}}}
-	f.want(f.tend(nil), "machine shirka for o/r: started", "machine shirka for o/s: queued")
 	f.Edit(func(s *vmtest.State) { s.Fail = map[string]string{"tart list": "boom"} })
-	out, err := f.k.Tend(t.Context(), vocab.Tend{Projects: []string{repo}})
-	if err != nil || !out.IsUnknown(template) || !out.IsUnknown(base) || len(out.Warnings) != 1 {
+	out, err := f.k.Tend(t.Context(), vocab.Tend{Demand: []vocab.Unprepared{template}})
+	if err != nil || !slices.Equal(out.Unknown, []vocab.Unprepared{base}) || len(out.Warnings) != 1 {
 		t.Errorf("%+v, %v", out, err)
 	}
 }
@@ -308,38 +333,38 @@ func TestTendFailure(t *testing.T) {
 			t.Fatal("it did not fail")
 		}
 	}
-	f.tend([]string{repo})
+	f.tend([]string{repo}, template)
 	fails()
 	for _, wait := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
 		f.now = f.now.Add(wait - time.Second)
-		out := f.tend([]string{repo})
+		out := f.tend([]string{repo}, template)
 		f.want(out, "environment far for o/r: failed")
 		if i := out.Images[0]; !strings.Contains(i.Failed, "no such") || !i.Retry.Equal(f.now.Add(time.Second)) {
 			t.Errorf("image %+v", i)
 		}
 		f.now = f.now.Add(time.Second)
-		if out = f.tend([]string{repo}); out.Images[0].State != vocab.ImageStarted || out.Images[0].Failed == "" {
+		if out = f.tend([]string{repo}, template); out.Images[0].State != vocab.ImageStarted || out.Images[0].Failed == "" {
 			t.Errorf("image %+v", out.Images[0])
 		}
 		fails()
 	}
 	f.Edit(func(s *vmtest.State) { s.Lock = "lock 3"; s.Fail = nil })
-	if out := f.tend([]string{repo}); out.Images[0].State != vocab.ImageStarted || out.Images[0].Failed != "" {
+	if out := f.tend([]string{repo}, template); out.Images[0].State != vocab.ImageStarted || out.Images[0].Failed != "" {
 		t.Errorf("image %+v", out.Images[0])
 	}
 	f.finish(template)
 
 	// One that was killed, or never began, failed; one that cannot be started did too.
 	f.Edit(func(s *vmtest.State) { s.Lock = "lock 4" })
-	f.tend([]string{repo})
+	f.tend([]string{repo}, template)
 	f.now = f.now.Add(handover)
-	out := f.tend([]string{repo})
+	out := f.tend([]string{repo}, template)
 	if f.want(out, "environment far for o/r: failed"); !strings.Contains(out.Images[0].Failed, "ended with no word") {
 		t.Errorf("image %+v", out.Images[0])
 	}
 	f.Edit(func(s *vmtest.State) { s.Lock = "lock 5" })
 	f.k.Start = func(vocab.Unprepared, string) error { return errors.New("no executable") }
-	out = f.tend([]string{repo})
+	out = f.tend([]string{repo}, template)
 	if f.want(out, "environment far for o/r: failed"); out.Images[0].Failed != "no executable" {
 		t.Errorf("image %+v", out.Images[0])
 	}
@@ -363,30 +388,6 @@ func TestMakeLookFails(t *testing.T) {
 	}
 }
 
-// Under the floor nothing is prepared ahead, and it says why; what work waits for is, and pruning goes on.
-func TestTendFloor(t *testing.T) {
-	t.Parallel()
-	f := setup(t)
-	f.ready(repo)
-	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
-	f.free = 49 * gb
-	out := f.tend([]string{repo})
-	f.want(out, "environment far for o/r: held")
-	if out.Disk != "49 GB of disk are free, prepare.min_free_gb is 50" {
-		t.Errorf("disk %q", out.Disk)
-	}
-	out = f.tend([]string{repo}, template)
-	if f.want(out, "environment far for o/r: started"); out.Disk != "" {
-		t.Errorf("disk %q", out.Disk)
-	}
-	f.finish(template)
-	f.tend([]string{repo})
-	f.now = f.now.Add(25 * time.Hour)
-	if out = f.tend([]string{repo}); len(out.Removed) != 1 {
-		t.Errorf("removed %q", out.Removed)
-	}
-}
-
 // An image that nothing current names goes after a time, unless a guest is its clone or it is not ours.
 func TestTendPrune(t *testing.T) {
 	t.Parallel()
@@ -404,7 +405,7 @@ func TestTendPrune(t *testing.T) {
 	tend := func(after time.Duration, removed int) vocab.Tended {
 		t.Helper()
 		f.now = f.now.Add(after)
-		out := f.tend([]string{repo})
+		out := f.tend([]string{repo}, template)
 		if len(out.Removed) != removed {
 			t.Errorf("removed %q, want %d", out.Removed, removed)
 		}
@@ -437,8 +438,8 @@ func TestTendPrune(t *testing.T) {
 	}
 }
 
-// A flake.lock that changes more often than keep_unused starts no template's time anew: only the one that serves
-// meanwhile is of use.
+// A flake.lock that changes more often than keep_unused starts no template's time anew: only the last one is kept
+// while the next is made.
 func TestTendPruneBusyLock(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -446,21 +447,10 @@ func TestTendPruneBusyLock(t *testing.T) {
 	first := f.images("template")[0]
 	var removed []string
 	for i := range 5 {
-		removed = append(removed, f.tend([]string{repo}).Removed...)
-		serving := f.images("template")
+		removed = append(removed, f.tend([]string{repo}, template).Removed...)
 		f.Edit(func(s *vmtest.State) { s.Lock = fmt.Sprintf("lock %d", i+2) })
 		f.now = f.now.Add(10 * time.Hour)
-		removed = append(removed, f.tend([]string{repo}).Removed...) // the new one is not there yet
-		if _, err := f.run(repo); err != nil {
-			t.Fatalf("no template serves, there were %q: %v", serving, err)
-		}
-		v, err := vm.New(f.k.Config, "far", f.k.VM)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := v.StopGuest(t.Context(), repo, "issue-1"); err != nil {
-			t.Fatal(err)
-		}
+		removed = append(removed, f.tend([]string{repo}, template).Removed...) // the new one is not there yet
 		f.finish(template)
 	}
 	if len(removed) != 2 || !strings.Contains(removed[0], first) {
@@ -509,7 +499,7 @@ func TestByHand(t *testing.T) {
 	done := make(chan error, 1)
 	ran := false
 	err := f.k.ByHand(t.Context(), template, func(l string) { t.Errorf("said %q", l) }, func() error {
-		f.want(f.tend([]string{repo}), "environment far for o/r: running")
+		f.want(f.tend([]string{repo}, template), "environment far for o/r: running")
 		go func() {
 			done <- f.k.ByHand(t.Context(), base, func(l string) { said <- l }, func() error { ran = true; return nil })
 		}()
@@ -539,12 +529,12 @@ func TestByHandBeforeStarted(t *testing.T) {
 		f := setup(t)
 		f.ready(repo)
 		f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
-		f.want(f.tend([]string{repo}), "environment far for o/r: started")
+		f.want(f.tend([]string{repo}, template), "environment far for o/r: started")
 		f.now = f.now.Add(wait)
 		if err := f.k.ByHand(t.Context(), base, func(string) {}, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if out := f.tend([]string{repo}); len(out.Images) != 1 || out.Images[0].State != state || (out.Images[0].Failed == "") != (wait == 0) {
+		if out := f.tend([]string{repo}, template); len(out.Images) != 1 || out.Images[0].State != state || (out.Images[0].Failed == "") != (wait == 0) {
 			t.Errorf("after %s: images %+v, want %s", wait, out.Images, state)
 		}
 	}

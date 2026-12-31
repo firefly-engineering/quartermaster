@@ -1,10 +1,11 @@
 package vm
 
 import (
-	"os"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
 )
 
@@ -25,38 +26,26 @@ func TestPreflightBase(t *testing.T) {
 	}
 }
 
-// Another template serves until the current one is there only while bosun prepares, and only when its guests are
-// reached with the key and the user of today.
-func TestServing(t *testing.T) {
+// A template of another flake.lock starts no run, with bosun preparing as without, so the run is refused and has the new one made.
+func TestOutdatedTemplate(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
-	f.vm.cfg.Prepare.Auto = true
 	f.build(t, "o/r")
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	for _, auto := range []bool{true, false} {
+		f.vm.cfg.Prepare.Auto = auto
+		var unready *environment.NotReadyError
+		if _, _, err := f.vm.templateReady(t.Context(), "o/r"); !errors.As(err, &unready) {
+			t.Errorf("auto %v: err %v, want a refusal", auto, err)
+		}
+	}
 	s, err := Look(t.Context(), f.vm.at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ready, err := f.vm.Image(t.Context(), s, "o/r"); !ready || err != nil {
-		t.Fatal(ready, err)
+	if last := s.Last("o/r"); !s.Of(last, "o/r") || s.Last("o/other") != "" {
+		t.Errorf("the last is %q, and %q of a project with none", last, s.Last("o/other"))
 	}
-	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
-	serves := func(want bool) {
-		t.Helper()
-		if _, _, err := f.vm.templateReady(t.Context(), "o/r"); (err == nil) != want {
-			t.Errorf("served %v, want %v: %v", err == nil, want, err)
-		}
-	}
-	serves(true)
-	if _, _, err := f.vm.templateReady(t.Context(), "o/other"); err == nil {
-		t.Error("another project's template served")
-	}
-	f.vm.cfg.Prepare.Auto = false
-	serves(false)
-	f.vm.cfg.Prepare.Auto = true
-	if err := os.WriteFile(f.vm.publicKey(), []byte("ssh-ed25519 BBBB\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	serves(false)
 }
 
 // Remove refuses what is no image of the worklog's, and leaves one that is in use or being made.

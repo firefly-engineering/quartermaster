@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -96,8 +95,7 @@ func isImage(name string) bool {
 func isDigest(s string) bool { return len(s) == 10 && strings.Trim(s, "0123456789abcdef") == "" }
 
 // Image is what the runs of repo start from in v, its template for the flake.lock of trunk as its checkout
-// last fetched it, or v's base for "": its name, and whether s has it, ready. A template that is ready is marked as
-// one that was current, for serving.
+// last fetched it, or v's base for "": its name, and whether s has it, ready.
 func (v VM) Image(ctx context.Context, s Stock, repo string) (name string, ready bool, err error) {
 	if err := v.ready(); err != nil {
 		return "", false, err
@@ -117,7 +115,7 @@ func (v VM) Image(ctx context.Context, s Stock, repo string) (name string, ready
 		}
 		return t.name(), false, err
 	}
-	return t.name(), true, v.markAccess(t.name())
+	return t.name(), true, nil
 }
 
 // Make makes what Image names, unless it is there, and removes nothing but what a killed preparation left. A
@@ -140,68 +138,18 @@ func (v VM) Make(ctx context.Context, repo string, say func(line string)) error 
 	return err
 }
 
-// accessMark is the file that says how a guest of the template called name is reached (access). It is written
-// each time the template is seen to be its project's current one, so its time tells the newest of those that were.
-func (v VM) accessMark(name string) string { return filepath.Join(v.at.Dir, "access", name) }
-
-// access is what a guest must have been made with for v to reach it, and to trust it as its base's recipe
-// leaves it.
-func (v VM) access() (string, error) {
-	key, err := os.ReadFile(v.publicKey())
-	return digest(v.env.SSHUser, strings.TrimSpace(string(key)), recipe), err
-}
-
-func (v VM) markAccess(name string) error {
-	access, err := v.access()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(v.accessMark(name)), 0o755); err != nil {
-		return err
-	}
-	file := v.accessMark(name)
-	if had, err := os.ReadFile(file); err == nil && string(had) == access {
-		now := time.Now()
-		return os.Chtimes(file, now, now) // never written again, as a dispatch may read it
-	}
-	return os.WriteFile(file, []byte(access), 0o644)
-}
-
-// Serving is the name of the template in s that serves the runs of repo while its current one is not there, "" for
-// none.
-func (v VM) Serving(s Stock, repo string) (string, error) {
-	old, ok, err := v.serving(s.all, digest(repo))
-	if !ok || err != nil {
-		return "", err
-	}
-	return old.name(), nil
-}
-
-// serving is the template that serves the runs of project, a repo's digest, until bosun has made its current one: the
-// last one that was current, for another flake.lock or base, whose guests are reached as v's are. There is none when
-// the developer prepares by hand, as nothing says that another is ever made.
-func (v VM) serving(all []machine, project string) (old template, ok bool, err error) {
-	if !v.cfg.Prepare.Auto {
-		return template{}, false, nil
-	}
-	access, err := v.access()
-	if err != nil {
-		return template{}, false, err
-	}
+// Last is the template of repo in s that was made last, "" for none. Once trunk's flake.lock or the base has changed no
+// run starts from it (templateReady), but it stays until the one for them is made.
+func (s Stock) Last(repo string) (name string) {
 	var last time.Time
-	for _, m := range all {
-		o, is := parseTemplate(m.Name)
-		if !is || o.project != project {
+	for _, m := range s.all {
+		if !s.Of(m.Name, repo) {
 			continue
 		}
-		mark := v.accessMark(m.Name)
-		had, err := os.ReadFile(mark)
-		if err != nil || string(had) != access {
-			continue
-		}
-		if fi, err := os.Stat(mark); err == nil && fi.ModTime().After(last) {
-			old, ok, last = o, true, fi.ModTime()
+		// Its programs are listed as it is made.
+		if fi, err := os.Stat(s.v.programs(m.Name)); err == nil && fi.ModTime().After(last) {
+			name, last = m.Name, fi.ModTime()
 		}
 	}
-	return old, ok, nil
+	return name
 }

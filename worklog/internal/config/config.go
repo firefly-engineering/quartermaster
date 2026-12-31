@@ -1167,7 +1167,7 @@ func Defaults() Config {
 		Publish:     Publish{Mentions: []string{tracker.Me}, ConflictRounds: new(DefaultConflictRounds)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter), HeldAfter: Duration(DefaultHeldAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
-		Prepare:     Prepare{Auto: true, MinFreeGB: DefaultMinFreeGB, KeepUnused: Duration(DefaultKeepUnused)},
+		Prepare:     Prepare{Auto: true, KeepUnused: Duration(DefaultKeepUnused)},
 	}
 }
 

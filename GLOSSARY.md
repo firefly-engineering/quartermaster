@@ -195,14 +195,14 @@ reference's whole configuration. It holds no project.
 ## Template
 
 A clone of the **base**, or of the project's template before it, that holds one project's trunk and its devshell, entered once: one per project
-and `flake.lock`, kept stopped, and made ahead of any **run**, by bosun's ticks or `worklog environment prepare`.
-A playpen on another **machine** has none: the project's devshell is built there ahead by the same command, and bosun's `template`
+and `flake.lock`, kept stopped, and made before the **run** that needs it: by bosun's ticks once work waits for it, or by `worklog environment prepare`.
+A playpen on another **machine** has none: the project's devshell is built there by the same command, and bosun's `template`
 event covers that wait too.
 
 ## Image
 
 What **runs** start from and bosun's ticks keep up: a **base**, a **template**, or a project's devshell on another **machine**. An
-**upkeep** prepares those that are missing and removes the bases and templates that nothing can use.
+**upkeep** prepares those that are missing and that work waits for, and removes the bases and templates that nothing can use.
 
 ## Guest
 

@@ -50,7 +50,7 @@ func wantDefaults() Config {
 		Publish:     Publish{Mentions: []string{"me"}, ConflictRounds: new(2)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter), HeldAfter: Duration(DefaultHeldAfter)},
 		Stages:      StageSettings{OptOutLabel: "no-stages"},
-		Prepare:     Prepare{Auto: true, MinFreeGB: 50, KeepUnused: Duration(24 * time.Hour)},
+		Prepare:     Prepare{Auto: true, KeepUnused: Duration(24 * time.Hour)},
 	}
 }
 
@@ -222,8 +222,8 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 		},
 		{
 			name:        "a key of prepare leaves the others at their defaults",
-			defaultFile: "[prepare]\nmin_free_gb = 0\n",
-			want:        func(c *Config) { c.Prepare.MinFreeGB = 0 },
+			defaultFile: "[prepare]\nkeep_unused = \"1h\"\n",
+			want:        func(c *Config) { c.Prepare.KeepUnused = Duration(time.Hour) },
 		},
 		{
 			name:        "prepare off",
@@ -288,9 +288,9 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"unknown key", "colour"},
 		},
 		{
-			name: "a negative floor of free disk space",
-			file: "[prepare]\nmin_free_gb = -1\n",
-			want: []string{"prepare.min_free_gb is -1"},
+			name: "a floor of free disk space, which there is none of",
+			file: "[prepare]\nmin_free_gb = 50\n",
+			want: []string{"unknown key", "min_free_gb"},
 		},
 		{
 			name: "an image kept for no time",

@@ -13,22 +13,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
-// want is an image that runs start from, or will.
+// want is an image that work waits for.
 type want struct {
 	vocab.Unprepared
-	name     string
-	ready    bool
-	demanded bool // some work waits for it now
-	noBase   bool // a template whose base is not ready
+	name   string
+	ready  bool
+	noBase bool // a template whose base is not ready
 }
 
 // tending is one Tend.
@@ -41,9 +38,9 @@ type tending struct {
 	mu    sync.Mutex // guards out.Warnings while the machines are asked
 }
 
-// Tend looks at what the runs of the configuration, and of in's projects, start from. It starts what is missing, one
-// at a time on each machine: what work waits for first, a base before its templates, then what is ahead of any work,
-// unless the disk is too full. Last, it removes the images that nothing can use. With [prepare] auto off it does nothing.
+// Tend looks at what work waits for (in.Demand) and starts what of it is missing, one at a time on each machine, a base
+// before its templates. Nothing is prepared before work waits for it. Last, it removes the images that nothing can use. With
+// [prepare] auto off it does nothing.
 func (k Keeper) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
 	if !k.Config.Prepare.Auto {
 		return vocab.Tended{Off: true}, nil
@@ -58,7 +55,7 @@ func (k Keeper) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
 	defer release()
 	t := &tending{Keeper: k, in: in}
 	t.repos = t.known()
-	mine, looked := t.mine(ctx) // first: it finds the templates, by which ahead knows a project
+	mine, looked := t.mine(ctx)
 	wants := t.away(ctx)
 	wants[""] = mine
 	for _, machine := range slices.Sorted(maps.Keys(wants)) {
@@ -95,9 +92,10 @@ func (t *tending) unknown(u vocab.Unprepared, err error) {
 	t.out.Unknown = append(t.out.Unknown, u)
 }
 
-// known is every project that is configured, given by bosun, or has a checkout under the projects' root.
+// known is every project that is configured, given by bosun, or has a checkout under the projects' root: prune takes a
+// template of any other for one that nothing uses, as its name says no more of its project than a digest.
 func (t *tending) known() []string {
-	repos := slices.Concat(slices.Collect(maps.Keys(t.Config.Projects.Repos)), t.in.Projects, t.in.Off)
+	repos := slices.Concat(slices.Collect(maps.Keys(t.Config.Projects.Repos)), t.in.Projects)
 	root := t.Config.Projects.Root
 	for _, owner := range subdirectories(root) {
 		for _, name := range subdirectories(filepath.Join(root, owner)) {
@@ -118,20 +116,6 @@ func subdirectories(dir string) (names []string) {
 	return names
 }
 
-// ahead reports whether what repo's runs start from is prepared before any work waits for it: it is configured or
-// bosun works on it, or a template of it was made once, and it is not switched off and has a checkout.
-func (t *tending) ahead(repo string) bool {
-	if slices.Contains(t.in.Off, repo) {
-		return false
-	}
-	if _, configured := t.Config.Projects.Repos[repo]; !configured && !slices.Contains(t.in.Projects, repo) &&
-		!slices.ContainsFunc(t.stock.Images(), func(name string) bool { return t.stock.Of(name, repo) }) {
-		return false
-	}
-	fi, err := os.Stat(cmp.Or(t.Config.Projects.Project(repo).Path, projects.Checkout(t.Config.Projects.Root, repo)))
-	return err == nil && fi.IsDir()
-}
-
 // serves is the vm environment that new runs of repo work in on this machine, "" for none.
 func (t *tending) serves(repo string) string {
 	name, env := t.Config.EnvironmentOf(repo)
@@ -141,7 +125,7 @@ func (t *tending) serves(repo string) string {
 	return name
 }
 
-// mine is what is wanted of this machine's vms, bases included. looked is false when Tart was not asked, or could
+// mine is what is wanted of this machine's vms, with the bases it is made from. looked is false when Tart was not asked, or could
 // not say.
 func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 	var vms []string
@@ -163,21 +147,11 @@ func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 		}
 		return nil, false
 	}
-	demanded := map[vocab.Unprepared]bool{}
+	bases, needed := map[string]*want{}, map[string]bool{}
 	for _, u := range t.in.Demand {
-		if u.Machine == "" && t.Config.Environment[u.Environment].Kind == config.KindVM {
-			demanded[u] = true
+		if u.Machine != "" || t.Config.Environment[u.Environment].Kind != config.KindVM {
+			continue
 		}
-	}
-	for _, repo := range t.repos {
-		if env := t.serves(repo); env != "" && t.ahead(repo) {
-			if u := (vocab.Unprepared{Environment: env, Repo: repo}); !demanded[u] {
-				demanded[u] = false
-			}
-		}
-	}
-	bases := map[string]*want{}
-	for u, d := range demanded {
 		b := bases[u.Environment]
 		if b == nil {
 			b = &want{Unprepared: vocab.Unprepared{Environment: u.Environment}}
@@ -190,16 +164,16 @@ func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 		if b.name == "" {
 			continue
 		}
-		w := want{Unprepared: u, demanded: d, noBase: !b.ready}
+		w := want{Unprepared: u, noBase: !b.ready}
 		if w.name, w.ready, err = t.image(ctx, u, &t.stock); err != nil {
 			t.unknown(u, err)
 			continue
 		}
-		b.demanded = b.demanded || d && !w.ready
+		needed[u.Environment] = needed[u.Environment] || !w.ready
 		wants = append(wants, w)
 	}
-	for _, b := range bases {
-		if b.name != "" {
+	for env, b := range bases {
+		if needed[env] {
 			wants = append(wants, *b)
 		}
 	}
@@ -212,18 +186,7 @@ func (t *tending) away(ctx context.Context) map[string][]want {
 	asks := map[string][]want{}
 	for _, u := range t.in.Demand {
 		if _, ok := t.Config.Machine[u.Machine]; ok && t.Config.Elsewhere(u.Machine) {
-			asks[u.Machine] = append(asks[u.Machine], want{Unprepared: u, demanded: true})
-		}
-	}
-	for _, repo := range t.repos {
-		if !t.ahead(repo) || !t.playpened(repo) {
-			continue
-		}
-		for _, m := range t.Config.Pool(repo) {
-			u := vocab.Unprepared{Machine: m, Repo: repo}
-			if t.Config.Elsewhere(m) && !slices.ContainsFunc(asks[m], func(w want) bool { return w.Unprepared == u }) {
-				asks[m] = append(asks[m], want{Unprepared: u})
-			}
+			asks[u.Machine] = append(asks[u.Machine], want{Unprepared: u})
 		}
 	}
 	out := map[string][]want{}
@@ -256,37 +219,16 @@ func (t *tending) away(ctx context.Context) map[string][]want {
 	return out
 }
 
-// playpened reports whether new runs of repo may work in a playpen.
-func (t *tending) playpened(repo string) bool {
-	if kinds := t.Config.Isolations(repo); kinds != nil {
-		return slices.Contains(kinds, environment.KindPlaypen)
-	}
-	return slices.ContainsFunc(slices.Collect(maps.Keys(t.Config.Harness)), func(h string) bool { return t.Config.Boxed(repo, h) })
-}
-
 // schedule says how each of wants, the machine's, stands, and starts the first that may be, when nothing runs there.
 func (t *tending) schedule(machine string, wants []want) error {
 	slices.SortFunc(wants, func(a, b want) int {
-		first := func(x, y bool) int { // a true one
-			switch {
-			case x == y:
-				return 0
-			case x:
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(first(a.demanded, b.demanded), first(a.Repo == "", b.Repo == ""),
+		return cmp.Or(cmp.Compare(min(len(a.Repo), 1), min(len(b.Repo), 1)), // the bases
 			cmp.Compare(a.Environment, b.Environment), cmp.Compare(a.Repo, b.Repo))
 	})
 	at := t.place(machine)
 	now, busy, err := t.underWay(at)
 	if err != nil {
 		return err
-	}
-	full := ""
-	if machine == "" {
-		full = t.full()
 	}
 	listed := false
 	for _, w := range wants {
@@ -310,8 +252,6 @@ func (t *tending) schedule(machine string, wants []want) error {
 			img.State = vocab.ImageFailed
 		case w.noBase:
 			img.State, img.Behind = vocab.ImageQueued, vocab.Unprepared{Environment: w.Environment}.What()
-		case !w.demanded && full != "":
-			img.State, t.out.Disk = vocab.ImageHeld, full
 		case busy:
 			img.State, img.Behind = vocab.ImageQueued, now.what()
 		default:
@@ -374,22 +314,6 @@ func (t *tending) start(at place, now running) error {
 
 const gb = 1e9
 
-// full is why the disk has no room to prepare ahead, "" when it has.
-func (t *tending) full() string {
-	floor := t.Config.Prepare.MinFreeGB
-	if floor == 0 {
-		return ""
-	}
-	free, err := t.Free()
-	if err != nil {
-		return fmt.Sprintf("the free disk space is not known: %v", err)
-	}
-	if free >= uint64(floor)*gb {
-		return ""
-	}
-	return fmt.Sprintf("%d GB of disk are free, prepare.min_free_gb is %d", free/gb, floor)
-}
-
 // prune removes the images that have been of no use for [prepare] keep_unused, and keeps since when the others are.
 func (t *tending) prune(ctx context.Context) {
 	file := filepath.Join(t.Dir, "unused.json")
@@ -432,7 +356,7 @@ func (t *tending) prune(ctx context.Context) {
 }
 
 // unused is the images that no run can start from any more, with no guest: a base that no environment has, and a template
-// whose project no longer works in a vm here, or has its current one made. An err is that this cannot be told.
+// whose project no longer works in a vm here, or has its current one made, or a later one. An err is that this cannot be told.
 func (t *tending) unused(ctx context.Context) ([]string, error) {
 	bases := map[string]bool{}
 	var vms []string
@@ -465,9 +389,9 @@ func (t *tending) unused(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// used reports whether a run of repo in one of the environments vms may start from the template called name: it is the
-// current one, or the one that serves until that is there. An older one is of no use meanwhile either, so its time
-// goes on. What cannot be told is used.
+// used reports whether the template called name is kept for the runs of repo in one of the environments vms: it is the
+// current one, or the last one made, which stays until that is there, however long no work asks for it. An older one is of
+// no use meanwhile either, so its time goes on. What cannot be told is used.
 func (t *tending) used(ctx context.Context, name, repo string, vms []string) bool {
 	for _, env := range vms {
 		if t.serves(repo) != env {
@@ -479,10 +403,7 @@ func (t *tending) used(ctx context.Context, name, repo string, vms []string) boo
 		if err != nil || current == name {
 			return true
 		}
-		if ready {
-			continue
-		}
-		if serving, err := t.serving(env, repo, t.stock); err != nil || serving == name {
+		if !ready && t.stock.Last(repo) == name {
 			return true
 		}
 	}

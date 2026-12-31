@@ -1,7 +1,7 @@
 // Package upkeep prepares what runs start from and removes what none can use, with nobody asking (ADR 0035):
 // the bases and templates of the vm environments, and the devshells of projects on other machines.
 //
-// [Keeper.Tend] is `worklog environment tend`, which each of bosun's ticks calls: it looks at what there is, starts
+// [Keeper.Tend] is `worklog environment tend`, which each of bosun's ticks calls: of what work waits for, it starts
 // at most one preparation on each machine, in a process of its own, and removes the images that nothing has used
 // for a time. It waits for no preparation. [Keeper.Make] is that process, and [Keeper.ByHand] a preparation that
 // the developer asked for. Either holds its machine's place (place.go), so there is never a second one there.
@@ -140,16 +140,6 @@ func (k Keeper) image(ctx context.Context, u vocab.Unprepared, stock *vm.Stock) 
 		stock = &vm.Stock{}
 	}
 	return v.Image(ctx, *stock, u.Repo)
-}
-
-// serving is the template that serves repo's runs in the environment called env while its current one is not
-// there, "" for none.
-func (k Keeper) serving(env, repo string, stock vm.Stock) (string, error) {
-	v, err := vm.New(k.Config, env, k.VM)
-	if err != nil {
-		return "", err
-	}
-	return v.Serving(stock, repo)
 }
 
 func (k Keeper) prepare(ctx context.Context, u vocab.Unprepared, say func(string)) error {

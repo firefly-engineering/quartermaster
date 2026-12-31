@@ -385,7 +385,7 @@ esac
 // once it ends; with [prepare] auto off it answers that alone.
 func TestEnvironmentTend(t *testing.T) {
 	t.Parallel()
-	h, bin, cfg := guestHost(t, "[prepare]\nmin_free_gb = 0\n[bosun]\nwake = \"~/wake\"\n[projects.\"o/r\"]\nenvironment = \"guest\"\n")
+	h, bin, cfg := guestHost(t, "[bosun]\nwake = \"~/wake\"\n[projects.\"o/r\"]\nenvironment = \"guest\"\n")
 	h.wake = &waker{}
 	h.exe = filepath.Join(bin, "worklog")
 	started := filepath.Join(bin, "started")
@@ -423,7 +423,7 @@ func TestEnvironmentTend(t *testing.T) {
 	}
 	tend(`"environment":"guest","repo":"o/r","state":"started"`)
 	runHost(t, h, 0, "environment", "prepare", "--auto", "--config", cfg, "guest", "o/r")
-	tend(`"ready":[{"environment":"guest","repo":"o/r"},{"environment":"guest"}]`)
+	tend(`"ready":[{"environment":"guest","repo":"o/r"}]`)
 
 	h, _, cfg = guestHost(t, "[prepare]\nauto = false\n")
 	tend("{\"off\":true}\n")

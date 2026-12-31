@@ -864,17 +864,19 @@ skip as well. A run that **no** machine of the pool could ever take is a failure
 ### Images
 
 After its passes, a tick of a config with a `dispatch` table calls `worklog environment tend` once
-([spec §9.2](spec.md), [ADR 0035](adr/0035-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares the bases and templates of the `vm`
-environments and the devshells on other machines, and removes the images that nothing uses. bosun gives it the projects it dispatches for, those switched
-off, what this tick's work waits for, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
+([spec §9.2](spec.md), [ADR 0035](adr/0035-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
+environments and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. bosun gives it what waits, the projects it dispatches for, switched
+off or not, by which it tells whose a template is, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
 its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.
 
 - A tick prints one line for a preparation that it started or that runs, `bosun: images: environment box for o/web is being prepared since 2026-12-31 10:00 UTC`,
   one for each image removed, with the space freed, and one for each thing that could not be looked at.
-- The `template` event of work that waits says how its preparation stands: since when it runs, or what goes before it.
-- A preparation that failed raises its project's `template` event, whether or not work waits, with the reason and the time of the next try. A base's raises
-  `prepare-base-<environment>`. Each closes once a preparation succeeds, or another image is wanted; a tick that cannot look at the images leaves it as it is.
-- Too little free disk space to prepare ahead of the work raises `disk`, while there is something to prepare.
+- What waits is what the `template` [events](#events) say: those this tick raised, and the open ones of projects whose work it held back for another reason, as a full cap, before
+  their environment was asked for.
+- Each such event says how the preparation stands, on every tick while it runs: since when, or what goes before it. It names the issues (`o/web#5`) and the
+  records (`^web-2`) that wait, the first five issues when there are many. It closes once the work gets past the wait, once nothing waits, or, for held work, once the image is there.
+- After a preparation that failed, the event has the reason and the time of the next try, until that runs. A base's raises
+  `prepare-base-<environment>` too, which closes once it is made or no work waits for it; a tick that cannot look at the images leaves that one as it is.
 
 With `[prepare] auto = false` in the worklog's config none of this is done or said.
 
@@ -1752,9 +1754,8 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under 9m0s` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
-| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps), or [preparing it](#images) failed | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries``; for a playpen on another machine, ``machine shirka`` and ``prepare --machine shirka o/r``. While bosun has it prepared, ``work in o/r waits: environment box is not prepared for it, it is being prepared since 2026-12-31 10:00 UTC; nothing to do, or run `worklog environment prepare box o/r` yourself``; once that failed, ``bosun could not prepare environment box for o/r: <first line of the error>; tried again after 2026-12-31 10:10 UTC, fix the cause, or run `worklog environment prepare box o/r` to try sooner`` |
-| `prepare-base-<environment>` | `bosun-prepare-base-<environment>` | the base of a `vm` environment could not be [prepared](#images). One per environment, which belongs to no project: its record has no repo | as the line above, for `the base of environment box` |
-| `disk` | `bosun-disk` | too little disk space is free to [prepare](#images) ahead of the work, and there is something to prepare. It belongs to no project: its record has no repo | `bosun prepares nothing ahead: 31 GB of disk are free, prepare.min_free_gb is 50; free some space, work that waits for an image is still served` |
+| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps), or [preparing it](#images) failed. It names what waits | ``work in o/r waits (^r-2, o/r#7): environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries``; for a playpen on another machine, ``machine shirka`` and ``prepare --machine shirka o/r``. While bosun has it prepared, ``work in o/r waits (^r-2, o/r#7): environment box is not prepared for it, it is being prepared since 2026-12-31 10:00 UTC; nothing to do, or run `worklog environment prepare box o/r` yourself``; once that failed, ``work in o/r waits (^r-2, o/r#7): bosun could not prepare environment box for o/r: <first line of the error>; tried again after 2026-12-31 10:10 UTC, fix the cause, or run `worklog environment prepare box o/r` to try sooner`` |
+| `prepare-base-<environment>` | `bosun-prepare-base-<environment>` | the base of a `vm` environment could not be [prepared](#images). One per environment, which belongs to no project: its record has no repo | ``bosun could not prepare the base of environment box: <first line of the error>; tried again after 2026-12-31 10:10 UTC, fix the cause, or run `worklog environment prepare box` to try sooner`` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

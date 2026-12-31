@@ -68,7 +68,7 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	}
 	// Raised before the dispatch pass, whose clear of the same project's then loses.
 	for _, w := range done.Waits {
-		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}))
+		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}, "^"+w.Item))
 	}
 	r.settleTemplates(done.Started, skip)
 	return nil

@@ -40,6 +40,8 @@ func TestTickPreparesWhatWorkWaitsFor(t *testing.T) {
 			"", "the base of environment far goes first, and could not be prepared"},
 		"failed": {`{"images":[{` + theWork + `,"state":"failed","failed":"no such package\nmore",` + retryLater + `}]}`,
 			"", "bosun could not prepare environment far for o/web: no such package; tried again after 2026-12-19 12:10 UTC"},
+		"tried again": {`{"images":[{` + theWork + `,"state":"running","since":"2026-12-19T11:50:00Z","failed":"no such package\nmore",` + retryLater + `}]}`,
+			"bosun: images: environment far for o/web is being prepared since 2026-12-19 11:50 UTC\n", "it is being prepared since 2026-12-19 11:50 UTC, again, as it failed before: no such package; nothing to do"},
 		"off": {`{"off":true}`, "", "environment far is not prepared for it; run `worklog environment prepare far o/web`"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,7 +53,7 @@ func TestTickPreparesWhatWorkWaitsFor(t *testing.T) {
 				t.Errorf("output %s, want %q", out, tt.line)
 			}
 			got := f.calls.starting(raisedOf)
-			if len(got) != 1 || !strings.Contains(got[0], tt.event) || !strings.Contains(got[0], "`worklog environment prepare far o/web`") {
+			if len(got) != 1 || !strings.Contains(got[0], tt.event) || !strings.Contains(got[0], "work in o/web waits (o/web#5): ") || !strings.Contains(got[0], "`worklog environment prepare far o/web`") {
 				t.Errorf("raised %q, want one of %q", got, tt.event)
 			}
 			if n := len(f.calls.starting(`worklog item {"id":"bosun-prepare-base-far"`)); (n == 1) != (name == "the base failed") {
@@ -61,59 +63,85 @@ func TestTickPreparesWhatWorkWaitsFor(t *testing.T) {
 	}
 }
 
-// With no work, a failure ahead of it still raises its project's event, a full disk its own, and each closes once
-// that is over.
-func TestTickImageEvents(t *testing.T) {
+// The event of each project that waits says so on the tick that starts a preparation and on every tick while it runs, and
+// names the issues and runs that wait. So does that of a project whose work this tick holds back for another reason, and it
+// closes once its image is there.
+func TestTickEventsWhilePreparing(t *testing.T) {
 	t.Parallel()
-	const (
-		failed = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"bosun could not prepare environment far for o/web: x `worklog environment prepare far o/web`\"}"
-		base   = `{"id":"bosun-prepare-base-far","kind":"event","state":"TODO","title":"x"}`
-		disk   = `{"id":"bosun-disk","kind":"event","state":"TODO","title":"x"}`
-	)
-	run := func(read, tended string) *fixture {
-		f := setup(t, webTOML(t))
-		f.issues("o/web", `[]`)
-		f.wl.on("read ", `{"records":[`+read+`]}`)
-		f.wl.on("environment tend ", tended)
-		out := f.mustRun()
-		if strings.Contains(tended, "removed") && !strings.Contains(out, "bosun: images: removed qm-vm-base-0: 2.0 GB freed\n") {
-			t.Errorf("output %s", out)
+	const api = `"environment":"far","repo":"o/api"`
+	f := setup(t, webTOML(t)+dispatchTOML("o/api", tiers(t)[0], 2))
+	f.web()
+	f.issues("o/api", `[]`)
+	f.wl.fail("dispatch ", notReady)
+	f.wl.on("refresh ", `{"applied":[],"waits":[{"item":"api-3","repo":"o/api","environment":"far"},{"item":"web-2","repo":"o/web","environment":"far"}]}`)
+	const both = tend + `{"demand":[{` + api + `},{` + theWork + `}],"projects":["o/api","o/web"]`
+	titles := func(web, api string) (records string) {
+		t.Helper()
+		f.calls.reset()
+		f.mustRun()
+		f.calls.want(t, both)
+		var out []string
+		for _, w := range [][2]string{{"api", api}, {"web", web}} {
+			id, want := w[0], w[1]
+			got := f.calls.starting(`worklog item {"id":"bosun-template-o-` + id + `"`)
+			if len(got) != 1 || !strings.Contains(got[0], want) {
+				t.Fatalf("raised %q, want one of %q", got, want)
+			}
+			out = append(out, `{"id":"bosun-template-o-`+id+`","kind":"event","repo":"o/`+id+`","state":"TODO","title":"`+want+" `worklog environment prepare far o/"+id+"`\"}")
 		}
-		return f
+		return `{"records":[` + strings.Join(out, ",") + `]}`
 	}
-	f := run("", `{"images":[{`+theWork+`,"state":"failed","failed":"boom",`+retryLater+`}],"disk":"3 GB of disk are free, prepare.min_free_gb is 50"}`)
-	f.calls.want(t, raisedOf, "bosun could not prepare environment far for o/web: boom", `worklog item {"id":"bosun-disk"`, "3 GB of disk are free")
-
-	f = run(failed+","+base+","+disk, `{"ready":[{`+theWork+`}],"removed":["removed qm-vm-base-0: 2.0 GB freed"]}`)
-	for _, id := range []string{"template-o-web", "prepare-base-far", "disk"} {
-		f.calls.want(t, `worklog transition {"item":"bosun-`+id+`"`)
+	const waitWeb, waitAPI = "work in o/web waits (^web-2, o/web#5): environment far is not prepared for it, ", "work in o/api waits (^api-3): environment far is not prepared for it, "
+	answer := func(state string) string {
+		return `{"images":[{` + api + `,"state":"` + state + `","since":"2026-12-19T12:00:00Z"},{` + theWork + `,"state":"queued","behind":"environment far for o/api"}]}`
 	}
+	for _, state := range []string{"started", "running", "running"} {
+		f.wl.on("environment tend ", answer(state))
+		titles(waitWeb+"environment far for o/api goes first, being prepared since 2026-12-19 12:00 UTC", waitAPI+"it is being prepared since 2026-12-19 12:00 UTC")
+	}
+	// Nothing new is started: no pass asks for o/web's image, but its event is open, and names what waits.
+	open := titles(waitWeb, waitAPI)
+	f.wl.on("read ", open)
+	f.wl.on("refresh ", `{"applied":[]}`)
+	f.wl.on("profile ", `{"profile":"off","projects":[]}`)
+	f.wl.on("environment tend ", `{"images":[{`+theWork+`,"state":"started","since":"2026-12-19T12:30:00Z"}],"ready":[{`+api+`}]}`)
+	f.calls.reset()
+	f.mustRun()
+	f.calls.want(t, both, waitWeb+"it is being prepared since 2026-12-19 12:30 UTC", `worklog transition {"item":"bosun-template-o-api"`)
+	f.calls.lack(t, `worklog transition {"item":"bosun-template-o-web"`)
 }
 
-// A tick that learns nothing of the images leaves their events open, and one with the upkeep off closes them.
-func TestTickImagesUnknown(t *testing.T) {
+// With no work that waits, nothing is asked for, the events of a failure close, whatever is learned of the images, and
+// what was removed is said.
+func TestTickNothingWaits(t *testing.T) {
 	t.Parallel()
-	const open = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"bosun could not prepare environment far for o/web: x `worklog environment prepare far o/web`\"}," +
-		`{"id":"bosun-prepare-base-far","kind":"event","state":"TODO","title":"x"},{"id":"bosun-disk","kind":"event","state":"TODO","title":"x"}`
+	const open = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"work in o/web waits (o/web#5): bosun could not prepare environment far for o/web: x `worklog environment prepare far o/web`\"}," +
+		`{"id":"bosun-prepare-base-far","kind":"event","state":"TODO","title":"x"}`
 	for name, tt := range map[string]struct {
 		tended string
 		closed int
 	}{
-		"unknown": {`{"unknown":[{"environment":"far"}],"warnings":["the base of environment far: boom"]}`, 0},
-		"fails":   {"", 0},
-		"off":     {`{"off":true}`, 3},
+		"known":   {`{"removed":["removed qm-vm-base-0: 2.0 GB freed"]}`, 2},
+		"unknown": {`{"unknown":[{"environment":"far"}],"warnings":["the base of environment far: boom"]}`, 1},
+		"fails":   {"", 1},
+		"off":     {`{"off":true}`, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := setup(t, webTOML(t))
-			f.web() // its dispatch gets past the check, which closes the template's event
+			f.issues("o/web", `[]`)
 			f.wl.on("read ", `{"records":[`+open+`]}`)
 			f.wl.on("environment tend ", tt.tended)
-			if _, err := f.run(); (err != nil) != (name == "fails") {
+			out, err := f.run()
+			if (err != nil) != (name == "fails") {
 				t.Error(err)
 			}
+			f.calls.lack(t, `"demand"`)
 			if got := f.calls.starting("worklog transition "); len(got) != tt.closed {
 				t.Errorf("closed %q, want %d", got, tt.closed)
+			}
+			if name == "known" && !strings.Contains(out, "bosun: images: removed qm-vm-base-0: 2.0 GB freed\n") {
+				t.Errorf("output %s", out)
 			}
 		})
 	}

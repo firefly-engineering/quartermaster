@@ -375,11 +375,11 @@ func TestTend(t *testing.T) {
 	var got []string
 	c := New(func(_ context.Context, args ...string) ([]byte, error) {
 		got = args
-		return []byte(`{"images":[{"machine":"shirka","repo":"o/r","state":"queued","behind":"machine shirka for o/s"}],"disk":"full"}`), nil
+		return []byte(`{"images":[{"machine":"shirka","repo":"o/r","state":"queued","behind":"machine shirka for o/s"}]}`), nil
 	}, "/w.toml")
 	u := vocab.Unprepared{Machine: "shirka", Repo: "o/r"}
 	out, err := c.Tend(t.Context(), vocab.Tend{Demand: []vocab.Unprepared{u}, RetryBase: time.Second})
-	if err != nil || out.Disk != "full" || len(out.Images) != 1 || out.Images[0].Unprepared != u || out.Images[0].State != vocab.ImageQueued {
+	if err != nil || len(out.Images) != 1 || out.Images[0].Unprepared != u || out.Images[0].State != vocab.ImageQueued {
 		t.Errorf("%+v, %v", out, err)
 	}
 	if want := []string{"environment", "tend", "--config", "/w.toml", `{"demand":[{"machine":"shirka","repo":"o/r"}],"retry_base":1000000000}`}; !slices.Equal(got, want) {
