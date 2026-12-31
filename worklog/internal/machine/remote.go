@@ -11,22 +11,24 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 )
 
 // Remote is the machine whose rex server is host, a host's label, reached through c, the main
-// machine's client. temp is a directory of the main machine for what is on its way there or back.
+// machine's client. temp is a directory of the main machine for what is on its way there or back,
+// and lock a file of it that every process of this user names alike for this host, locked while the tab
+// commands run in is made.
 // leftBehind is told, maybe by several calls at once, of files that could not be removed after a
 // command or a write that did its work, which is no error of it; a failed one's error says so itself.
 //
 // A command goes through files, since a terminal gives back a screen and not the bytes written to it:
 //
 //  1. `rex cp -r` brings a directory to the home there, with a script, the command and its input;
-//  2. `rex run --wait` runs the script, in a window of the session named Session, which keeps the
+//  2. `rex run --wait` runs the script, in a pane of its own in the tab named Tab, and keeps the
 //     command's outputs, cut at its bound, and its status as files;
 //  3. `rex cp -r` brings those back;
 //  4. `rex run --wait` removes the directory.
@@ -34,26 +36,35 @@ import (
 // The status is read from its file, so a rex that failed is never taken for the command. The files
 // that hold the command, its environment and its input are only the user's to read, and are gone
 // once it starts. That rests on `rex cp` keeping their modes, as its reference says it does. A
-// command that is given up on has its window closed.
+// command that is given up on has its pane closed.
+//
+// The tab stays, so a command opens and closes none: its first pane is a shell that does nothing, found
+// again by its label, and each command is a pane split off it for as long as it runs. Commands at once
+// are panes at once. Whoever finds no such pane makes it, so closing the tab ends the commands in it, as
+// failures of the machine, and nothing else. A runner kept in the tab, fed through a spool directory,
+// would need no pane per command, but would have to be polled by rex cp, watched, and replaced with each
+// version of the worklog.
 //
 // The machine needs sh, env, head, cat, mv, mkdir and rm, and a rex server that offers copies (no
 // --no-fs).
-func Remote(c rex.Client, host, temp string, leftBehind func(error)) Machine {
-	return remote{host: host, client: c.On(host), temp: temp, leftBehind: leftBehind, making: new(sync.Mutex)}
+func Remote(c rex.Client, host, temp, lock string, leftBehind func(error)) Machine {
+	return remote{host: host, client: c.On(host), temp: temp, lock: lock, leftBehind: leftBehind}
 }
 
 // Session is the label of the rex session commands run in, made when there is none. A project's tabs
 // go to the session labelled with its repo's name, so this is no name a repo can have.
 const Session = "quartermaster commands"
 
+// Tab is the label of the tab of Session that commands run in, and of the pane that keeps it open.
+const Tab = "quartermaster: internal commands, leave open"
+
 // cleanWait bounds removing a command's directory, which is done even once the caller gave up.
 const cleanWait = 30 * time.Second
 
 type remote struct {
-	host, temp string
-	client     rex.Client
-	leftBehind func(error)
-	making     *sync.Mutex // held while looking for the session, so commands at once make one
+	host, temp, lock string
+	client           rex.Client
+	leftBehind       func(error)
 }
 
 // Rex implements Machine.
@@ -109,7 +120,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 			return nil, err
 		}
 	}
-	session, err := r.session(ctx)
+	pane, err := r.pane(ctx)
 	if err != nil {
 		return nil, r.failed(ctx, err)
 	}
@@ -121,7 +132,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 		}
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanWait)
 		defer cancel()
-		if e := r.client.RunWait(clean, session, []string{"/bin/sh", "-c", `rm -rf "$HOME/$1"`, "sh", name}); e != nil {
+		if e := r.runBeside(clean, &pane, []string{"/bin/sh", "-c", `rm -rf "$HOME/$1"`, "sh", name}); e != nil {
 			left = fmt.Errorf("~/%s is left on %s: %w", name, r.host, e)
 		}
 	}()
@@ -133,7 +144,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 	if c.MaxOutput > 0 {
 		keep = c.MaxOutput + 1
 	}
-	if err := r.client.RunWait(ctx, session, []string{"/bin/sh", "-c", `exec /bin/sh "$HOME/$1/run" "$HOME/$1" "$2"`, "sh", name, strconv.Itoa(keep)}); err != nil {
+	if err := r.runBeside(ctx, &pane, []string{"/bin/sh", "-c", `exec /bin/sh "$HOME/$1/run" "$HOME/$1" "$2"`, "sh", name, strconv.Itoa(keep)}); err != nil {
 		return nil, r.failed(ctx, err)
 	}
 	back := filepath.Join(stage, results)
@@ -258,27 +269,104 @@ func shellName(s string) bool {
 	return s != ""
 }
 
-// AnswerWait bounds asking a machine whether it answers, as the first call of a command does.
+// AnswerWait bounds asking a machine whether it answers, as the first call of a command does, and the few
+// quick calls that make the tab commands run in.
 const AnswerWait = 10 * time.Second
 
-// session is the id of the session named Session, made when there is none. Two processes may
-// each make one, and both are good: a command names the one it runs in by its id.
-func (r remote) session(ctx context.Context) (string, error) {
-	r.making.Lock()
-	defer r.making.Unlock()
+// runBeside runs argv beside the pane at pane, and beside a new one, then put there, when that one was
+// closed since it was found: argv has not run then.
+func (r remote) runBeside(ctx context.Context, pane *string, argv []string) error {
+	err := r.client.RunWait(ctx, *pane, argv)
+	if rex.Code(err) != rex.PaneNotFound {
+		return err
+	}
+	if *pane, err = r.pane(ctx); err != nil {
+		return err
+	}
+	return r.client.RunWait(ctx, *pane, argv)
+}
+
+// pane is the pane that keeps the tab named Tab open, made with its tab, and its session, when there is
+// none. It is made under the lock, so commands at once, of any process here, make one.
+func (r remote) pane(ctx context.Context) (string, error) {
+	if pane, _, err := r.find(ctx); err != nil || pane != "" {
+		return pane, err
+	}
+	release, err := filelock.Lock(ctx, r.lock)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	pane, session, err := r.find(ctx)
+	if err != nil || pane != "" {
+		return pane, err
+	}
+	// Bounded, as others wait for the lock, but not given up on with ctx: a tab made and not yet
+	// labelled is one that nobody finds again.
+	making, cancel := context.WithTimeout(context.WithoutCancel(ctx), AnswerWait)
+	defer cancel()
+	if session == "" {
+		p, err := r.client.WorkspaceCreate(making, "", Session)
+		if err != nil {
+			return "", unanswered(err)
+		}
+		pane, err = p.ID, r.client.TabRename(making, p.Tab, Tab)
+		if err != nil {
+			return "", r.unmade(ctx, pane, err)
+		}
+	} else if pane, err = r.client.TabCreate(making, session, "", Tab); err != nil {
+		return "", unanswered(err)
+	}
+	// Last, as it is what the others find it by.
+	if err := r.client.PaneRename(making, pane, Tab); err != nil {
+		return "", r.unmade(ctx, pane, err)
+	}
+	return pane, nil
+}
+
+// unanswered is err, of a call before anything was run, as ErrNotReachable unless rex answered with it.
+func unanswered(err error) error {
+	if rex.Answered(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrNotReachable, err)
+}
+
+// unmade is err, for which pane could not be labelled, once it is closed: nobody would find it again.
+func (r remote) unmade(ctx context.Context, pane string, err error) error {
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), AnswerWait)
+	defer cancel()
+	return errors.Join(err, r.client.PaneClose(closing, pane))
+}
+
+// find is the pane labelled Tab in a session named Session, and that session, or the first such session
+// when none has the pane; "" for each there is none of.
+func (r remote) find(ctx context.Context) (pane, session string, err error) {
 	asking, cancel := context.WithTimeout(ctx, AnswerWait)
 	defer cancel()
 	all, err := r.client.WorkspaceList(asking)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrNotReachable, err)
+		return "", "", fmt.Errorf("%w: %w", ErrNotReachable, err)
 	}
 	for _, w := range all {
-		if w.Label == Session {
-			return w.ID, nil
+		if w.Label != Session {
+			continue
+		}
+		pane, err := r.client.PaneLabelled(asking, w.ID, Tab)
+		if rex.Code(err) == rex.PaneNotFound {
+			continue // closed since it was listed
+		}
+		if err != nil {
+			return "", "", unanswered(err)
+		}
+		if pane != "" {
+			return pane, w.ID, nil
+		}
+		if session == "" {
+			session = w.ID
 		}
 	}
-	p, err := r.client.WorkspaceCreate(ctx, "", Session)
-	return p.Workspace, err
+	return "", session, nil
 }
 
 // stage is a new directory on the main machine, which the caller removes.

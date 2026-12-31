@@ -2345,6 +2345,13 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      alone, and nothing is installed there: the machine needs git, jj for a jj project, and the harness. Its paths
      are in the machine's `workspace_root`: the checkout at `<owner>/<repo>/<name>`, and a directory of the
      run's own, only its user's to read, at `.runs/<owner>/<repo>/<name>`.
+     - **The worklog's own commands there**, such as git, a look at a file or a preflight's questions, run in the workspace
+       `quartermaster commands`, in one tab that stays: `quartermaster: internal commands, leave open`. Its first pane is a shell that
+       does nothing and keeps the tab open, and each command is a pane beside it for as long as it runs, several at once when asked at
+       once. The tab is found again by the label of that pane, by every process and after a restart, and made when there is none, under a lock of
+       this machine. Closing it by hand is safe: the commands in it fail, as those of a machine that stops answering do, and the next one makes it
+       again. A command, its environment and its input are copied there as files, and never typed or put on a command line. One given up on has its pane closed,
+       which ends it.
      - **The checkout** is always a clone of its own, whatever the project's `sandbox_checkout`. A git bundle of
        trunk's history, and nothing else of the project's store, is made here, copied there and fetched into a new
        repository, whose `origin` is the same HTTPS URL as a sandboxed clone's, with any user or password taken out of

@@ -302,13 +302,17 @@ func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (Pane, e
 	return Pane{ID: join(r.Session, w.Blocks[0]), Workspace: r.Session, Tab: join(r.Session, w.ID), Cwd: cwd}, nil
 }
 
-// TabCreate is `rex window new`, unfocused, in session workspace at cwd, labelled label. It
-// returns the new window's shell pane.
+// TabCreate is `rex window new`, unfocused, in session workspace at cwd, or where rex starts a shell
+// when cwd is "", labelled label. It returns the new window's shell pane.
 func (c Client) TabCreate(ctx context.Context, workspace, cwd, label string) (string, error) {
 	var r struct {
 		Blocks []string `json:"block_ids"`
 	}
-	if err := c.json(ctx, &r, "window", "new", "-s", workspace, label, "-c", cwd, "--focus=false", "--json"); err != nil {
+	args := []string{"window", "new", "-s", workspace, label}
+	if cwd != "" {
+		args = append(args, "-c", cwd)
+	}
+	if err := c.json(ctx, &r, append(args, "--focus=false", "--json")...); err != nil {
 		return "", err
 	}
 	if len(r.Blocks) == 0 {
@@ -371,6 +375,46 @@ func (c Client) TabClose(ctx context.Context, id string) error {
 	}
 	err = c.call(ctx, nil, "session.close_window", map[string]string{"session_id": s, "window_id": w})
 	return gone(err, TabNotFound)
+}
+
+// PaneClose is `block.close`: it closes the pane, which ends what runs in it, and its tab when it was the
+// last one there. A pane already gone is an error whose Code is PaneNotFound.
+func (c Client) PaneClose(ctx context.Context, id string) error {
+	s, b, err := split(id)
+	if err != nil {
+		return err
+	}
+	err = c.call(ctx, nil, "block.close", map[string]string{"session_id": s, "block_id": b})
+	return gone(err, PaneNotFound)
+}
+
+// PaneRename is `session.set_block_label`: it sets the label of pane id, by which PaneLabelled finds
+// it. A pane that does not exist is an error whose Code is PaneNotFound.
+func (c Client) PaneRename(ctx context.Context, id, label string) error {
+	s, b, err := split(id)
+	if err != nil {
+		return err
+	}
+	return gone(c.setBlockLabel(ctx, s, b, label), PaneNotFound)
+}
+
+func (c Client) setBlockLabel(ctx context.Context, session, blk, label string) error {
+	return c.call(ctx, nil, "session.set_block_label", map[string]string{"session_id": session, "block_id": blk, "label": label})
+}
+
+// PaneLabelled is the first pane labelled label in a tab of session workspace, "" when there is none.
+// A session that does not exist is an error whose Code is PaneNotFound.
+func (c Client) PaneLabelled(ctx context.Context, workspace, label string) (string, error) {
+	blocks, err := c.blocks(ctx, workspace)
+	if err != nil {
+		return "", gone(err, PaneNotFound)
+	}
+	for _, b := range blocks {
+		if b.Label == label && b.Window != "" { // a detached block is in no window
+			return join(workspace, b.ID), nil
+		}
+	}
+	return "", nil
 }
 
 // TabRename is `session.set_window_label`: it sets the label of tab id (`<session_id>/<window_id>`,
@@ -447,7 +491,7 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 	if err != nil {
 		return err
 	}
-	if err := c.call(ctx, nil, "session.set_block_label", map[string]string{"session_id": s, "block_id": b, "label": name}); err != nil {
+	if err := c.setBlockLabel(ctx, s, b, name); err != nil {
 		return err
 	}
 	if err := c.submit(ctx, s, b, shellLine(append([]string{command}, args...))); err != nil {

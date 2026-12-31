@@ -17,6 +17,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -961,9 +962,10 @@ func environments(cfg config.Config, ht hosttools.Tools, at func(command string)
 // token may be in it.
 func machines(cfg config.Config, h host, ht hosttools.Tools) map[string]machine.Machine {
 	out := map[string]machine.Machine{}
+	locks := cmp.Or(stateDir(h, "quartermaster", "worklog", "machines"), h.tmp)
 	for name, m := range cfg.Machine {
 		if m.Rex != "" {
-			out[name] = machine.Remote(ht.Rex, m.Rex, h.tmp, func(err error) {
+			out[name] = machine.Remote(ht.Rex, m.Rex, h.tmp, filepath.Join(locks, url.PathEscape(m.Rex)+".lock"), func(err error) {
 				_, _ = fmt.Fprintln(os.Stderr, "worklog:", err)
 			})
 		}

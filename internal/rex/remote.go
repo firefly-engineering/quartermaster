@@ -12,8 +12,11 @@ import (
 // serverFlag names the rex server a call goes to.
 const serverFlag = "-S"
 
-// closeWait bounds closing the window of a RunWait that was given up on.
+// closeWait bounds closing the pane of a RunWait that was given up on.
 const closeWait = 10 * time.Second
+
+// ExitNotFound is the status rex exits with for a target that is not there.
+const ExitNotFound = 3
 
 // On is c with every call made on server, a host's label or a server's address, as `rex -S <server>`.
 func (c Client) On(server string) Client {
@@ -38,29 +41,40 @@ func (c Client) Copy(ctx context.Context, recursive bool, src, dst string) error
 	return err
 }
 
-// RunWait is `rex run --wait`: argv in a window of its own in session workspace, unfocused, until it
-// ends, with the environment of the login shell there. An argv that exits non-zero is an *ExitError,
-// and so is a rex that failed: the two cannot be told apart by it. When ctx ends first, the window
-// is closed, which hangs up on argv.
-func (c Client) RunWait(ctx context.Context, workspace string, argv []string) error {
-	out, err := c.run(ctx, append([]string{"run", "--wait", "--json", "--focus=false", "-s", workspace, "--"}, argv...)...)
-	if ctx.Err() == nil {
+// RunWait is `rex run --wait --split`: argv in a pane of its own beside pane, in the same tab and
+// unfocused, until it ends, with the environment of the login shell there. An argv that exits non-zero
+// is an *ExitError, and so is a rex that failed: the two cannot be told apart by it. A pane that is gone,
+// so that argv never ran, is an error whose Code is PaneNotFound. When ctx ends first, argv's own pane is
+// closed, which hangs up on it.
+func (c Client) RunWait(ctx context.Context, pane string, argv []string) error {
+	session, beside, err := split(pane)
+	if err != nil {
 		return err
 	}
-	// rex writes the window it made, then waits: a rex killed while it waits has written it.
-	if exit := (*ExitError)(nil); errors.As(err, &exit) {
+	out, err := c.run(ctx, append([]string{"run", "--wait", "--json", "--focus=false", "--split=below", "-s", session, "-b", beside, "--"}, argv...)...)
+	exit := (*ExitError)(nil)
+	failed := errors.As(err, &exit)
+	if ctx.Err() == nil {
+		// argv may exit with this status too, but only once rex has written the pane it made.
+		if failed && exit.Code == ExitNotFound && len(exit.Stdout) == 0 {
+			return &notFound{err: err, want: PaneNotFound}
+		}
+		return err
+	}
+	// rex writes the pane it made, then waits: a rex killed while it waits has written it.
+	if failed {
 		out = exit.Stdout
 	}
 	var made struct {
-		Window string `json:"window_id"`
+		Blocks []string `json:"block_ids"`
 	}
-	if json.NewDecoder(bytes.NewReader(out)).Decode(&made) != nil || made.Window == "" {
-		return fmt.Errorf("%w: rex named no window to close, so what it ran may still run", ctx.Err())
+	if json.NewDecoder(bytes.NewReader(out)).Decode(&made) != nil || len(made.Blocks) == 0 {
+		return fmt.Errorf("%w: rex named no pane to close, so what it ran may still run", ctx.Err())
 	}
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeWait)
 	defer cancel()
-	if err := c.TabClose(closing, join(workspace, made.Window)); err != nil && Code(err) != TabNotFound {
-		return errors.Join(ctx.Err(), fmt.Errorf("closing the window it ran in: %w", err))
+	if err := c.PaneClose(closing, join(session, made.Blocks[0])); err != nil && Code(err) != PaneNotFound {
+		return errors.Join(ctx.Err(), fmt.Errorf("closing the pane it ran in: %w", err))
 	}
 	return ctx.Err()
 }
