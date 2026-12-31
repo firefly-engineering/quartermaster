@@ -2,8 +2,10 @@ package vm
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
@@ -45,6 +47,88 @@ func TestOutdatedTemplate(t *testing.T) {
 	}
 	if last := s.Last("o/r"); !s.Of(last, "o/r") || s.Last("o/other") != "" {
 		t.Errorf("the last is %q, and %q of a project with none", last, s.Last("o/other"))
+	}
+}
+
+// Last orders templates by their image record's sequence number (even across kins or with equal file times),
+// falling back to the programs file's modification time for unnumbered or recordless templates.
+func TestStockLastOrder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	_, first := f.current(t)
+
+	// Another kin so the first template is kept without needing a guest, and is no start for the second.
+	f.vm.env.DiskGB = 120
+	f.redefine("two")
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	f.build(t, "o/r")
+	_, second := f.current(t)
+
+	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	for _, path := range []string{
+		f.vm.programs(first.Name), f.vm.record(first.Name),
+		f.vm.programs(second.Name), f.vm.record(second.Name),
+	} {
+		if err := os.Chtimes(path, early, early); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Look(t.Context(), f.vm.at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Last("o/r"); got != second.Name {
+		t.Fatalf("Last with equal times = %q, want %q", got, second.Name)
+	}
+
+	// Unnumbered / recordless templates fall back to their programs file's modification time.
+	if err := os.Remove(f.vm.record(first.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.vm.record(second.Name), []byte(`{"Kin":"x","Steps":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		firstAt, secondAt time.Time
+		want              string
+	}{
+		{early, late, second.Name},
+		{late, early, first.Name},
+	} {
+		if err := os.Chtimes(f.vm.programs(first.Name), tc.firstAt, tc.firstAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f.vm.programs(second.Name), tc.secondAt, tc.secondAt); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Last("o/r"); got != tc.want {
+			t.Fatalf("Last unnumbered = %q, want %q", got, tc.want)
+		}
+	}
+
+	// A numbered template ranks above unnumbered ones even with an earlier programs file time.
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 3" })
+	if err := f.vm.Make(t.Context(), "o/r", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	_, third := f.current(t)
+	if err := os.Chtimes(f.vm.programs(third.Name), early, early); err != nil {
+		t.Fatal(err)
+	}
+	later := late.Add(time.Hour)
+	for _, name := range []string{first.Name, second.Name} {
+		if err := os.Chtimes(f.vm.programs(name), later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err = Look(t.Context(), f.vm.at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Last("o/r"); got != third.Name {
+		t.Errorf("Last with numbered and unnumbered = %q, want %q", got, third.Name)
 	}
 }
 

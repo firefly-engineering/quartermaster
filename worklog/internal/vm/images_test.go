@@ -1,12 +1,14 @@
 package vm
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
@@ -47,6 +49,21 @@ func (f *fixture) saidOf(part string) string {
 		return ""
 	}
 	return f.said[i]
+}
+
+// tieRecordTimes gives every image record file the same modification time.
+func (f *fixture) tieRecordTimes(t *testing.T) {
+	t.Helper()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	entries, err := os.ReadDir(f.vm.records())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if err := os.Chtimes(f.vm.record(e.Name()), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // A changed definition makes the new base from the last, with no installer, and the new template from the
@@ -341,15 +358,18 @@ func TestFromScratch(t *testing.T) {
 	}
 }
 
-// After maxSteps in a row, one is made from scratch, and the count starts again.
+// After maxSteps in a row, one is made from scratch, and the count starts again, even when every record
+// file has the same modification time.
 func TestStepsAreCounted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "")
+	f.tieRecordTimes(t)
 	f.Forget()
 	for i := range maxSteps + 2 {
 		f.redefine(strings.Repeat("x", i+1))
 		f.build(t, "")
+		f.tieRecordTimes(t)
 		want := 0
 		if i >= maxSteps {
 			want = 2 // the installer, built and run once
@@ -360,17 +380,137 @@ func TestStepsAreCounted(t *testing.T) {
 	}
 }
 
-// So are a template's steps, after which it is made from its base.
+// So are a template's steps, after which it is made from its base, even when an older template stays and
+// every record file has the same modification time.
 func TestTemplateStepsAreCounted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "o/r")
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.tieRecordTimes(t)
 	for i := range maxSteps + 2 {
 		f.Edit(func(s *vmtest.State) { s.Lock = strings.Repeat("x", i+1) })
 		f.build(t, "o/r")
+		f.tieRecordTimes(t)
 		if from := f.saidOf(": made from ") != ""; from != (i != maxSteps) {
 			t.Errorf("after %d changes: said %q", i+1, f.said)
 		}
+	}
+}
+
+// With all record times forced equal, the newest image is still chosen as the start for the next.
+func TestBeforeWithEqualRecordTimes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.redefine("two")
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	f.build(t, "o/r")
+	wantBase, wantTemplate := f.current(t)
+	f.tieRecordTimes(t)
+
+	s, err := Look(t.Context(), f.vm.at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.vm.Before(s, ""); err != nil || got != wantBase.Name {
+		t.Errorf("Before base = %q, %v; want %q", got, err, wantBase.Name)
+	}
+	if got, err := f.vm.Before(s, "o/r"); err != nil || got != wantTemplate.Name {
+		t.Errorf("Before template = %q, %v; want %q", got, err, wantTemplate.Name)
+	}
+
+	f.redefine("three")
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 3" })
+	f.build(t, "o/r")
+	base, tmpl := f.current(t)
+	if l := f.saidOf(base.Name + ": made"); !strings.Contains(l, "from "+wantBase.Name) {
+		t.Errorf("base said %q, want from %s", l, wantBase.Name)
+	}
+	if l := f.saidOf(tmpl.Name + ": made"); !strings.Contains(l, "from "+wantTemplate.Name) {
+		t.Errorf("template said %q, want from %s", l, wantTemplate.Name)
+	}
+}
+
+// Records without a sequence number (written by an earlier worklog, or adopted) still read and can be a
+// start; they are ordered among themselves by modification time and rank below numbered records.
+func TestUnnumberedImageRecords(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "")
+	first, _ := f.current(t)
+	f.redefine("two")
+	f.build(t, "")
+	second, _ := f.current(t)
+
+	kin, err := f.vm.kin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf(`{"Kin":%q,"System":%q,"Steps":1}`, kin, f.System())
+	for _, name := range []string{first.Name, second.Name} {
+		if err := os.WriteFile(f.vm.record(name), []byte(legacy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	for _, tc := range []struct {
+		firstAt, secondAt time.Time
+		want              string
+	}{
+		{early, late, second.Name},
+		{late, early, first.Name},
+	} {
+		if err := os.Chtimes(f.vm.record(first.Name), tc.firstAt, tc.firstAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f.vm.record(second.Name), tc.secondAt, tc.secondAt); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Look(t.Context(), f.vm.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.vm.Before(s, ""); err != nil || got != tc.want {
+			t.Fatalf("Before = %q, %v; want %q", got, err, tc.want)
+		}
+	}
+
+	f.redefine("three")
+	f.build(t, "")
+	third, _ := f.current(t)
+	if l := f.saidOf(third.Name + ": made"); !strings.Contains(l, "from "+first.Name) {
+		t.Fatalf("said %q, want from %s", l, first.Name)
+	}
+	later := late.Add(time.Hour)
+	if err := os.Chtimes(f.vm.record(third.Name), early, early); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(f.vm.record(first.Name), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.vm.record(second.Name)); err != nil {
+		t.Fatal(err)
+	}
+	f.redefine("two")
+	f.build(t, "")
+	if err := os.Chtimes(f.vm.record(second.Name), later.Add(time.Hour), later.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Look(t.Context(), f.vm.at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.vm.Before(s, ""); err != nil || got != third.Name {
+		t.Errorf("Before = %q, %v; want numbered %q", got, err, third.Name)
 	}
 }
 
