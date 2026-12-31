@@ -67,6 +67,10 @@ const EnvironmentFull = "its environment has no room for another run"
 // first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
+// RefusalWarning starts the last line of a fresh dispatch's refusal when trunk could not be fetched before it,
+// so that the refusal may rest on an old one: what follows says why. bosun finds it as it finds EnvironmentFull.
+const RefusalWarning = "\nwarning: "
+
 // Unprepared is what the developer must prepare for project Repo before its work goes on: the environment
 // called Environment, or the playpens of the configured Machine, another than the main one.
 type Unprepared struct{ Environment, Machine, Repo string }

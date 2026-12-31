@@ -20,14 +20,14 @@ import (
 
 // FetchTrunk brings trunk of repo's main checkout up to date with origin when `[dispatch] fetch_trunk` asks
 // for it (checkout.FetchTrunk), under repo's GitHub identity, for whatever reads trunk next. why is a warning
-// that trunk is as last fetched, "" for none. wait is the longest it may take, zero for the usual.
+// that trunk is as last fetched, in one line, "" for none. wait is the longest it may take, zero for the usual.
 func FetchTrunk(ctx context.Context, cfg config.Config, host hosttools.Tools, repo string, wait time.Duration) (why string) {
 	path := cfg.Projects.Project(repo).Path
 	if !cfg.Dispatch.FetchTrunk || path == "" { // which whoever reads trunk refuses
 		return ""
 	}
 	if err := checkout.FetchTrunk(ctx, host.For(repo), path, cmp.Or(wait, checkout.FetchWait)); err != nil {
-		return fmt.Sprintf("%s: its trunk is as last fetched: %v", repo, err)
+		return fmt.Sprintf("%s: its trunk is as last fetched: %s", repo, strings.Join(strings.Fields(err.Error()), " "))
 	}
 	return ""
 }

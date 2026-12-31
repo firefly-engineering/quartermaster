@@ -465,7 +465,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			// A refusal may rest on that trunk.
 			defer func() {
 				if err != nil {
-					err = fmt.Errorf("%w\nwarning: %s", err, why)
+					err = fmt.Errorf("%w%s%s", err, vocab.RefusalWarning, why)
 				}
 			}()
 		}

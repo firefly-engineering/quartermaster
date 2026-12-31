@@ -63,3 +63,5 @@ already checks, through the lock, check, rename and commit of
   distinct issues, probing one pick per wait); a first retry keeps its rank, and a due retry that
   has failed repeatedly ranks below untried and first-retry work, while unsettled objectives keep
   their place above non-objectives ([bosun.md](../bosun.md#order), [bosun.md](../bosun.md#caps)).
+- [ADR 0035](0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md) keeps fetching trunk out of a
+  pass: the dispatches that it starts do so, when the developer asks for it.

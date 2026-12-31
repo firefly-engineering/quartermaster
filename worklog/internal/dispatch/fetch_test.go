@@ -207,6 +207,53 @@ func TestFetchTrunkRewritten(t *testing.T) {
 	}
 }
 
+// A branch that moves on origin between the question and the fetch is fetched where it went, with no warning.
+func TestFetchTrunkMovesMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	f.fetching(t, f.jjRepo, "o/r")
+	f.merge(t, f.bare, "first.txt", "1\n")
+	jj, head := f.d.Host.JJ, ""
+	f.d.Host.JJ = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "git fetch") {
+			head = f.merge(t, f.bare, "second.txt", "2\n")
+		}
+		return jj(ctx, dir, args...)
+	}
+	if why := FetchTrunk(t.Context(), f.d.Config, f.d.Host, "o/r", 0); why != "" {
+		t.Error(why)
+	}
+	if got, err := f.d.trunk(t.Context(), f.jjRepo, true); err != nil || head == "" || got != head {
+		t.Errorf("trunk is %s, %v, want %s", got, err, head)
+	}
+}
+
+// A git checkout with no origin/HEAD is told how to get one, in one line, and what it says works.
+func TestFetchTrunkNoOriginHead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	bare := f.withOrigin(t, f.gitRepo, "o/g")
+	f.fetching(t, f.gitRepo, "o/g")
+	f.run(t, f.gitBin, "-C", f.gitRepo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	head := f.merge(t, bare, "merged.txt", "m\n")
+	why := FetchTrunk(t.Context(), f.d.Config, f.d.Host, "o/g", 0)
+	if !strings.Contains(why, "`git remote set-head origin --auto` in "+f.gitRepo) || strings.Contains(why, "\n") {
+		t.Errorf("warning %q", why)
+	}
+	for _, args := range [][]string{{"fetch", "origin"}, {"remote", "set-head", "origin", "--auto"}} {
+		if _, err := f.d.Host.Git(t.Context(), f.gitRepo, append([]string{"-C", f.gitRepo}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if why := FetchTrunk(t.Context(), f.d.Config, f.d.Host, "o/g", 0); why != "" {
+		t.Error(why)
+	}
+	if got, err := f.d.trunk(t.Context(), f.gitRepo, false); err != nil || got != head {
+		t.Errorf("trunk is %s, %v, want %s", got, err, head)
+	}
+}
+
 // When the merge changed flake.lock, a dispatch into a vm does not use the old lock's template, and a
 // preparation after such a merge makes the new one's.
 func TestFreshFetchesTrunkForTemplate(t *testing.T) {

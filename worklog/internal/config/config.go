@@ -513,7 +513,8 @@ type Dispatch struct {
 	// after it (ADR 0033): DefaultNeedsLabelPrefix unless set; "" reads none.
 	NeedsLabelPrefix string `toml:"needs_label_prefix"`
 	// FetchTrunk has a fresh dispatch, and `worklog environment prepare`, first fetch the default branch of the
-	// project's main checkout from origin, and a new checkout start there; off, trunk is as last fetched.
+	// project's main checkout from origin, and a new checkout start at trunk, whether that failed or not (ADR
+	// 0035); off, trunk is as last fetched, and an unsandboxed checkout starts where the main one stands.
 	FetchTrunk bool `toml:"fetch_trunk"`
 }
 

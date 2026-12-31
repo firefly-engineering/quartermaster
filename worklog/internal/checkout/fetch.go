@@ -33,6 +33,9 @@ func fetchTrunk(ctx context.Context, host hosttools.Tools, project string) error
 	isJJ := IsJJ(project)
 	trunk, _, err := TrunkOf(ctx, host, project, isJJ)
 	if err != nil {
+		if !isJJ {
+			err = fmt.Errorf("%w: git finds it by refs/remotes/origin/HEAD, which `git fetch origin` and then `git remote set-head origin --auto` in %s set", err, project)
+		}
 		return err
 	}
 	store, err := GitDir(ctx, host, project, isJJ)
@@ -70,7 +73,10 @@ func fetchTrunk(ctx context.Context, host hosttools.Tools, project string) error
 	}
 	exactly := "exact:" + strconv.Quote(branch)
 	// jj's own view is asked, not git's refs, which it may not have imported.
-	have, err := jj("log", "--no-graph", "-r", "remote_bookmarks("+exactly+`, remote=exact:"origin")`, "-T", "commit_id")
+	fetched := func() (string, error) {
+		return jj("log", "--no-graph", "-r", "remote_bookmarks("+exactly+`, remote=exact:"origin")`, "-T", "commit_id")
+	}
+	have, err := fetched()
 	if err != nil {
 		return err
 	}
@@ -92,8 +98,12 @@ func fetchTrunk(ctx context.Context, host hosttools.Tools, project string) error
 		"--remote", "origin", "--branch", exactly); err != nil {
 		return err
 	}
+	// Not head: the branch may have moved since origin was asked.
+	if have, err = fetched(); err != nil {
+		return err
+	}
 	now, _, err := TrunkOf(ctx, host, project, true)
-	if err == nil && now != head {
+	if err == nil && now != have {
 		err = fmt.Errorf("%s of origin was fetched, and jj's trunk() did not follow it: does the bookmark track it?", branch)
 	}
 	return err
