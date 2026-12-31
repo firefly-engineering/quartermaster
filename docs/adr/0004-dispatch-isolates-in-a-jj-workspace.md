@@ -19,3 +19,5 @@ Putting the workspace inside the project tree would let the parent workspace sna
   objects hardlinked, with its origin over HTTPS, so the main repository's store stays out of its
   reach. A project's `sandbox_checkout = "workspace"` opts into a jj workspace instead (#422). `refresh` tells a clone from a workspace by the checkout itself (a `.jj/repo` directory, not
   a pointer file), fetches its commits into the project before deleting it, and forgets nothing.
+- Amended by [ADR 0035](0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md): with
+  `[dispatch] fetch_trunk`, a new workspace or worktree starts at trunk, not where the main checkout stands.

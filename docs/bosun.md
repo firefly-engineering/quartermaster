@@ -810,6 +810,16 @@ alike: no failed tick, no stale-skip clock, no backoff. A triage works in the pr
 it never waits for this. No tick ends this wait, though, only you: it raises one `template`
 [event](#events) per project.
 
+bosun fetches no project's trunk. With the worklog's `[dispatch] fetch_trunk` on, each `fresh` dispatch it starts
+does so first, and judges the environment by the trunk fetched ([spec §9.2](spec.md#92-task_dispatch)). What a dispatch that started warns of, a trunk that
+could not be fetched included, is one line each on the pass's output: `dispatch: ^web-12: ` and the warning. When the fetch failed and the environment is then not
+prepared, the `waits on its template` line ends with `; warning: ` and why, as the refusal may rest on an old trunk.
+
+The fetch comes before the worklog looks for a machine, a place or a template, so a dispatch that is then refused has paid for it
+too. Nothing remembers a fetch between dispatches, and a tick starts them one by one under [the pass lock](#the-pass-lock): while
+`origin` hangs, each one tried takes up to a minute longer. The caps bound those that start, and a refusal for
+a full environment, a template not made or busy machines holds back the later picks of the tick that would be refused alike.
+
 A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
 `refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
 dispatch pass. The event names the environment the run was claimed in, or the other machine it is on, which may not be the one the

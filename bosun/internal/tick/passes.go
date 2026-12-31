@@ -167,6 +167,7 @@ func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, hel
 		failAll(ev, "dispatch", r.unheld(passDispatch, held), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
+	wl = wl.WithWarnings(func(item, line string) { _, _ = fmt.Fprintf(r.out, "dispatch: ^%s: %s\n", item, line) })
 	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Jira: c.Jira, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Held: held, Profile: r.profile, Changed: r.changed}
 	if err := r.state.openDispatch(cfg); err != nil {
 		return fmt.Errorf("dispatch: %w", err)

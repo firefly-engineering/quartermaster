@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
@@ -16,10 +18,25 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
+// FetchTrunk brings trunk of repo's main checkout up to date with origin when `[dispatch] fetch_trunk` asks
+// for it (checkout.FetchTrunk), under repo's GitHub identity, for whatever reads trunk next. why is a warning
+// that trunk is as last fetched, in one line, "" for none. wait is the longest it may take, zero for the usual.
+func FetchTrunk(ctx context.Context, cfg config.Config, host hosttools.Tools, repo string, wait time.Duration) (why string) {
+	path := cfg.Projects.Project(repo).Path
+	if !cfg.Dispatch.FetchTrunk || path == "" { // which whoever reads trunk refuses
+		return ""
+	}
+	if err := checkout.FetchTrunk(ctx, host.For(repo), path, cmp.Or(wait, checkout.FetchWait)); err != nil {
+		return fmt.Sprintf("%s: its trunk is as last fetched: %s", repo, strings.Join(strings.Fields(err.Error()), " "))
+	}
+	return ""
+}
+
 // workspace makes ws, named name, the ref's workspace of project: with `jj workspace add`
 // when the project has .jj, else with `git worktree add` (ADR 0004). An existing workspace
 // of that name at ws is reused, never clobbered; one elsewhere, or anything else at ws, is
-// refused with its path. sandbox is the project's sandbox_checkout for a sandboxed run, "" for
+// refused with its path. A new one starts where the project's own checkout stands, or at trunk with
+// `[dispatch] fetch_trunk`, but for a worktree of a branch called name that is there already. sandbox is the project's sandbox_checkout for a sandboxed run, "" for
 // one that is not (ADR 0025): config.CheckoutClone gets a clone of the project, made unconfined
 // (cloneWorkspace); config.CheckoutWorkspace a jj workspace, with .quartermaster/ excluded in the
 // project's store, and is refused for a git project. key names the project in that refusal.
@@ -80,7 +97,17 @@ func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (
 	// Adding a workspace writes an empty working-copy commit; dropping signing keeps a fresh
 	// dispatch from asking a locked signing agent. Sandboxed work is signed by the publisher, and
 	// an unsandboxed worker's commits are signed when described and pushed.
-	if _, err = d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "workspace", "add", "--config", "signing.behavior=drop", "--name", name, ws); err != nil {
+	add := []string{"-R", project, "workspace", "add", "--config", "signing.behavior=drop", "--name", name}
+	if d.Config.Dispatch.FetchTrunk {
+		trunk, err := d.trunk(ctx, project, true)
+		if err != nil {
+			return false, err
+		}
+		if strings.Trim(trunk, "0") != "" { // the root commit, of a project with no trunk
+			add = append(add, "--revision", trunk)
+		}
+	}
+	if _, err = d.run(ctx, "jj", d.Host.JJ, project, append(add, ws)...); err != nil {
 		return false, errors.Join(err, d.jjCleanup(ctx, project, ws, name))
 	}
 	return false, nil
@@ -148,6 +175,12 @@ func (d Dispatcher) gitWorktree(ctx context.Context, project, ws, name string) (
 	add := []string{"worktree", "add", "-b", name, ws}
 	if _, err := git("rev-parse", "--verify", "--quiet", branch); err == nil {
 		add = []string{"worktree", "add", ws, name}
+	} else if d.Config.Dispatch.FetchTrunk {
+		trunk, err := d.trunk(ctx, project, false)
+		if err != nil {
+			return false, err
+		}
+		add = append(add, trunk)
 	}
 	if _, err := git(add...); err != nil {
 		return false, errors.Join(err, d.removeMade(ctx, project, ws))

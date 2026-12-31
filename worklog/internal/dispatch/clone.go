@@ -201,84 +201,9 @@ func (d Dispatcher) setOriginHead(ctx context.Context, m machine.Machine, ws str
 	return err
 }
 
-// defaultBranch identifies project's default branch on origin, verified to exist under
-// refs/remotes/origin/ by c.refs. For a jj project, its trunk() alias takes precedence over git's
-// origin/HEAD (which may be stale); candidates matching c.trunk are preferred, then any origin
-// branch at c.trunk (preferring main, master, trunk).
+// defaultBranch is checkout.DefaultBranch of c's project.
 func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
-	originCommit := func(b string) (string, bool) {
-		if b == "" || strings.HasPrefix(b, "qm/") {
-			return "", false
-		}
-		out, err := c.refs("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
-		if err != nil {
-			return "", false
-		}
-		return strings.TrimSpace(out), true
-	}
-	var candidates []string
-	if c.isJJ {
-		if out, err := d.run(ctx, "jj", d.Host.JJ, c.project, "-R", c.project, "--ignore-working-copy", "config", "get", `revset-aliases."trunk()"`); err == nil {
-			if b := trunkAliasBranch(out); b != "" {
-				candidates = append(candidates, b)
-			}
-		}
-	}
-	if out, err := d.run(ctx, "git", d.Host.Git, c.project, "--git-dir", c.store, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
-		if b, ok := strings.CutPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); ok && b != "" {
-			candidates = append(candidates, b)
-		}
-	}
-	var fallback string
-	for _, b := range candidates {
-		commit, ok := originCommit(b)
-		if !ok {
-			continue
-		}
-		if commit == c.trunk {
-			return b
-		}
-		if fallback == "" {
-			fallback = b
-		}
-	}
-	out, err := c.refs("for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
-	if err == nil {
-		var branches []string
-		for _, line := range strings.Split(out, "\n") {
-			if b := strings.TrimSpace(line); b != "" && b != "HEAD" && !strings.HasPrefix(b, "qm/") {
-				branches = append(branches, b)
-			}
-		}
-		for _, pref := range []string{"main", "master", "trunk"} {
-			if slices.Contains(branches, pref) {
-				return pref
-			}
-		}
-		if len(branches) > 0 {
-			return branches[0]
-		}
-	}
-	return fallback
-}
-
-// trunkAliasBranch extracts a branch name from a jj revset-aliases."trunk()" value such as
-// "main@origin", "\"release/1\"@origin", or "main". Complex revsets and other remotes return "".
-func trunkAliasBranch(s string) string {
-	s = strings.TrimSpace(s)
-	if before, remote, ok := strings.Cut(s, "@"); ok {
-		if remote != "origin" {
-			return ""
-		}
-		s = before
-	}
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		s = s[1 : len(s)-1]
-	}
-	if s == "" || strings.ContainsAny(s, " \t\n()|&~") {
-		return ""
-	}
-	return s
+	return checkout.DefaultBranch(ctx, d.Host, c.project, c.store, c.trunk, c.isJJ, c.refs)
 }
 
 // clearCloneRefs deletes every local branch (refs/heads/*), any origin qm/* ref, and the stale

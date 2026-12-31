@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -330,4 +331,51 @@ repo = `+strconv.Quote(vault)+"\n")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "guest", "o/r")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "--from-scratch", "o/r")
+}
+
+// With fetch_trunk, a preparation fetches the default branch of each project before it reads its trunk, and a
+// fetch that fails is a warning; without, it fetches nothing.
+func TestEnvironmentPrepareFetches(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct{ keys, git, args, lock, stderr string }{
+		"one":     {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "new", ""},
+		"all":     {"[dispatch]\nfetch_trunk = true\n", "", "", "new", ""},
+		"failing": {"[dispatch]\nfetch_trunk = true\n", "echo no route >&2; exit 1", "o/r", "old", "warning: o/r: its trunk is as last fetched: "},
+		"off":     {"", "", "o/r", "old", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, bin, cfg := guestHost(t, "[projects.\"o/r\"]\nenvironment = \"guest\"\n"+tt.keys)
+			dir := filepath.Join(h.cwd, "o", "r")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(dir, "flake.lock")
+			if err := os.WriteFile(lock, []byte("old"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// The fetch of main is what changes the lock.
+			git := `case "$*" in
+*symbolic-ref*) echo refs/remotes/origin/main; exit;;
+*" fetch "*" origin +refs/heads/main:refs/remotes/origin/main") ` + tt.git + `
+  printf new > '` + lock + `'; exit;;
+esac
+` + fakeGit
+			if err := exectest.WriteScript(filepath.Join(bin, "git"), git); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"environment", "prepare", "--config", cfg, "guest"}
+			if tt.args != "" {
+				args = append(args, tt.args)
+			}
+			_, stderr := runHost(t, h, 0, args...)
+			if (tt.stderr == "") != (stderr == "") || !strings.Contains(stderr, tt.stderr) {
+				t.Errorf("stderr %q, want %q", stderr, tt.stderr)
+			}
+			all, err := filepath.Glob(filepath.Join(bin, "vms", "qm-vm-template-*"))
+			if err != nil || len(all) != 1 || !strings.Contains(all[0], checkout.LockHash([]byte(tt.lock))[:10]) {
+				t.Errorf("templates %q, want one of the %s lock", all, tt.lock)
+			}
+		})
+	}
 }

@@ -9,6 +9,8 @@ package hosttools
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/identity"
@@ -106,7 +108,12 @@ func Program(path string, env []string) Exec {
 	}
 	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		_, group := ctx.Value(inGroup{}).(bool)
-		return command.Call{Path: path, Dir: dir, Env: env, Args: args, Group: group}.Run(ctx)
+		c := command.Call{Path: path, Dir: dir, Env: env, Args: args, Group: group}
+		if _, ok := ctx.Value(unasking{}).(bool); ok {
+			c.Env = append(slices.Clone(env), neverAsk...) // the last of a name wins
+			c.Group, c.Detached, c.WaitDelay = true, true, unaskingDelay
+		}
+		return c.Run(ctx)
 	}
 }
 
@@ -115,6 +122,23 @@ type inGroup struct{}
 // InGroup is ctx for the runs of a Program that are to end whole with it: each is a command.Call's
 // Group. The others share this process's group, as one that asks for a passphrase on the terminal must.
 func InGroup(ctx context.Context) context.Context { return context.WithValue(ctx, inGroup{}, true) }
+
+type unasking struct{}
+
+// Unasking is ctx for the runs of a Program that ask nobody anything, as no one may be there to answer: git,
+// and the ssh it starts, have no terminal and no program to ask for a password with, so what needs one
+// fails. Each ends whole with ctx, as InGroup's.
+func Unasking(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unasking{}, true)
+}
+
+// neverAsk has git ask for nothing on a terminal, nor by any askpass program, the empty one standing for
+// none, and ssh the same.
+var neverAsk = []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"}
+
+// unaskingDelay is how long such a run waits for what it left behind, as a shared ssh connection, to let
+// go of its output.
+const unaskingDelay = 2 * time.Second
 
 // Run runs bin, named what in errors, with args in dir, and returns its standard output. A nil bin
 // is a program not found on PATH.

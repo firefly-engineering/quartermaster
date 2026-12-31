@@ -493,7 +493,8 @@ func (r *run) reach(repo string, s freshState) {
 }
 
 // waitsOnTemplate keeps that the environment of project repo's runs is not prepared for it, as the
-// worklog's refusal err says, naming the command, and says so once: nothing more of the project goes
+// worklog's refusal err says, naming the command, and says so once, with the warning that its trunk could not
+// be fetched, if any: nothing more of the project goes
 // into it this pass, and the environment's other projects go on. The project's template event, raised
 // here, wins over any clear of it.
 func (r *run) waitsOnTemplate(repo string, err error) {
@@ -507,8 +508,12 @@ func (r *run) waitsOnTemplate(repo string, err error) {
 	}
 	u.Repo = repo
 	r.Events.Raise(events.TemplateMissing(u))
-	first, _, _ := strings.Cut(err.Error(), "\n")
-	if err := r.say(fmt.Sprintf("dispatch: %s waits on its template: %s", repo, first)); err != nil {
+	said, _, _ := strings.Cut(err.Error(), "\n")
+	if _, why, ok := strings.Cut(err.Error(), vocab.RefusalWarning); ok {
+		why, _, _ = strings.Cut(why, "\n")
+		said += "; warning: " + why
+	}
+	if err := r.say(fmt.Sprintf("dispatch: %s waits on its template: %s", repo, said)); err != nil {
 		r.report(err)
 	}
 }

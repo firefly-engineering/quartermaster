@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
@@ -48,9 +49,15 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		Config:      absolute(*cfgFile, h.cwd),
 		NoCheckouts: true,
 	})
+	// fetch brings a project's trunk up to date before it is read, when the config says so.
+	fetch := func(repo string) {
+		if why := dispatch.FetchTrunk(ctx, cfg, hostTools(cfg, h), repo, 0); why != "" {
+			_, _ = fmt.Fprintln(stderr, "worklog environment prepare: warning:", why)
+		}
+	}
 	if *on != "" {
 		if err == nil {
-			err = prepareMachine(ctx, cfg, h, *on, fs.Arg(0), func(line string) { _, _ = fmt.Fprintln(stdout, line) })
+			err = prepareMachine(ctx, cfg, h, *on, fs.Arg(0), fetch, func(line string) { _, _ = fmt.Fprintln(stdout, line) })
 		}
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "worklog environment prepare:", err)
@@ -74,11 +81,15 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err == nil {
 		say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
+		if repo != "" {
+			fetch(repo)
+		}
 		err = v.Build(ctx, repo, say)
 		if repo == "" && err == nil {
 			var errs []error // one project's failure stops no other's template
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
 				if in, _ := cfg.EnvironmentOf(r); in == name && ctx.Err() == nil {
+					fetch(r)
 					errs = append(errs, v.Template(ctx, r, say))
 				}
 			}
@@ -103,7 +114,8 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 // prepareMachine builds the devshell of project repo on the machine called name, for its runs in a playpen
 // there. Which playpen follows from the project, as at a dispatch. A project whose new runs never go to one there is
 // refused, unless an open run of it is in one.
-func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo string, say func(string)) error {
+// fetch is told repo before its trunk is read.
+func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo string, fetch, say func(string)) error {
 	if _, ok := cfg.Machine[name]; !ok {
 		return fmt.Errorf("the configuration has no [machine.%s]", name)
 	}
@@ -128,5 +140,6 @@ func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo s
 	if !ok {
 		return fmt.Errorf("the environment of %s on machine %q is not one to prepare", repo, name)
 	}
+	fetch(repo)
 	return p.PrepareFor(ctx, repo, say)
 }

@@ -51,6 +51,21 @@ func TestTemplateWaitIsPerProject(t *testing.T) {
 	}
 }
 
+// TestTemplateWaitUnfetched: the line says too that the refusal may rest on an old trunk.
+func TestTemplateWaitUnfetched(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	n := &notes{failDisp: map[string]error{"a-1": fmt.Errorf("%w%so/a: its trunk is as last fetched: x", notReady("a-1", "o/a"), vocab.RefusalWarning)}}
+	out := &strings.Builder{}
+	if err := (Pass{Notes: n, GitHub: f, Out: out, Events: newSink()}).Run(t.Context(), boxed(ghCfg(1, "o/a"), "o/a")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "prepare box o/a`; warning: o/a: its trunk is as last fetched: x\n") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
 // TestTemplateWaitOnAMachine: the event names what the refusal does, a machine, and not the environment of
 // the project.
 func TestTemplateWaitOnAMachine(t *testing.T) {

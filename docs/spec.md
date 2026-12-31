@@ -103,6 +103,7 @@ workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<ow
 # respond = "💬"
 # triage = "🏷️"
 # needs_label_prefix = "needs:"  # in [dispatch]: an issue's label needs:<capability> adds a need to its project's (the default); "" reads none
+# fetch_trunk = true             # in [dispatch]: fetch the default branch from origin before a fresh dispatch or a preparation reads trunk; a new unsandboxed checkout then starts at trunk, not where the main checkout stands, so without your unpushed work there, even when the fetch failed (§9.2, ADR 0035); off by default
 
 [review]                        # optional: `worklog review`; no default, a reviewer is the developer's choice (§9.1)
 # command = ["tuicr"]           # tuicr's argv, never a shell line; its first word is looked up on PATH
@@ -2162,7 +2163,27 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   nobody renamed, and starts one when none is idle (§9.1 step 3); one about a triage record goes
   only to an agent of that triage's own (§9.1 step 3). A ▶, `worklog send` and
   `prompt_send` are the developer's own choice and take any matching agent but another triage's.
-- **`fresh`**: an isolated checkout and a new agent:
+- **`fresh`**: an isolated checkout and a new agent. Trunk is what the project's main checkout last
+  fetched, by you or by a publish of the project, unless `[dispatch] fetch_trunk` is on ([§3], [ADR 0035]): the dispatch
+  then fetches `origin`'s default branch there first, before it takes a machine's lock or asks whether the environment is ready, so
+  the checkout, the devshell and a `vm`'s template are all of the trunk fetched. `worklog environment prepare` does the
+  same for each project it prepares, and nothing else fetches for this: no timer and no step of bosun's tick.
+  - The branch is that of jj's `trunk()`, or of git's `refs/remotes/origin/HEAD`. No other
+    is fetched. A jj project whose `trunk()` is not where that branch of `origin` was last fetched, as a local bookmark with
+    unpushed commits or another remote's, is a fetch that fails: jj would leave the first conflicted, with no trunk. The main checkout's files and working copy stay as they are; in a jj project a local bookmark that
+    tracks the branch moves with it. jj is asked only once `git ls-remote` says that `origin` has the
+    branch, at another commit, as jj would delete the trunk of one that is gone; and it abandons nothing that a
+    rewritten branch left (`git.abandon-unreachable-commits=false`), so no work on it is rebased, and signs nothing.
+  - A git checkout with no `refs/remotes/origin/HEAD`, as `git init` and `git remote add` leave it, has no trunk to fetch: the warning names
+    the commands that set it, `git fetch origin` and `git remote set-head origin --auto`. Until then an unsandboxed checkout or a clone starts at the main checkout's `HEAD`.
+  - It runs with the project's GitHub identity ([§3]), has no terminal and no askpass program, so what would ask for a password fails,
+    and is given up after a minute. An SSH agent that asks you to approve a use of its key still may.
+  - One that fails is a `warnings` line naming the project, which bosun prints, and the run starts from trunk as last fetched. A dispatch refused after it says it on a line below the refusal.
+  - With the key on, a new `jj workspace add` or `git worktree add` checkout (step 2) starts at trunk too, a failed fetch or not, and so without unpushed work in the main checkout; with it off, that one starts
+    where the main checkout stands. A checkout that is reused stays as it is, and so does a git branch of the run's name that is there already.
+  - A run sent back goes on from its own commits and fetches nothing, and a later stage follows a publisher's fetch.
+
+  The steps:
   1. No issue read: the agent fetches the issue itself from `/implement <url>`. A private task has
      no URL an agent can fetch, so it is read here, through the beadwork tracker, before anything
      is created (a task that cannot be read, or is closed, is refused): the prompt (step 5) carries
@@ -3057,7 +3078,8 @@ hash of the lock, as a launch reads it, and in `roots`, by that hash too, a GC r
 preparation of the project there removes the roots of other locks once its own is made. When trunk's `flake.lock` changed while it ran, it says
 so and removes none. An interrupt stops the build and removes the archive. Refused are a machine that is this one or
 is not configured, a project whose devshells are all flake references, and one that has no new run in a playpen there by its `pool` and `isolation`, unless an open run of it
-is in one. Each change of trunk's `flake.lock` needs one preparation on each machine.
+is in one. Each change of trunk's `flake.lock` needs one preparation on each machine. With `[dispatch] fetch_trunk` the preparation fetches trunk first
+(`fresh`, above), as does that of a `vm` environment below; a fetch that fails is a warning on standard error.
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
 starts from is made ahead, by `worklog environment prepare [--from-scratch] <name> [<owner/repo>]`, as it takes
@@ -3428,6 +3450,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0032]: adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md
 [ADR 0033]: adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md
 [ADR 0034]: adr/0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md
+[ADR 0035]: adr/0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md
 [ADR 0028]: adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal

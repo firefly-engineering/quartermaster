@@ -400,3 +400,23 @@ func TestDefaultEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Each warning of a dispatch that started is told with its item; an answer that does not read tells none.
+func TestDispatchWarns(t *testing.T) {
+	t.Parallel()
+	for reply, want := range map[string]string{
+		`{"mode":"fresh","warnings":["o/r: its trunk is as last fetched: x","y"]}`: "web-9: o/r: its trunk is as last fetched: x\nweb-9: y\n",
+		`{"mode":"fresh"}`: "",
+		"no JSON":          "",
+	} {
+		said := ""
+		c := New(func(context.Context, ...string) ([]byte, error) { return []byte(reply), nil }, "").
+			WithWarnings(func(item, line string) { said += item + ": " + line + "\n" })
+		if err := c.Dispatch(t.Context(), "web-9", Fresh); err != nil {
+			t.Fatal(err)
+		}
+		if said != want {
+			t.Errorf("%s: told %q, want %q", reply, said, want)
+		}
+	}
+}

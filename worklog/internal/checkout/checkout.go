@@ -4,7 +4,8 @@
 // whose store a run's commits are in asks its environment (environment.Collected.Store).
 //
 // trunk.go reads a main checkout's trunk and the files there, and computes [LockHash], the hash
-// of a `flake.lock` that playpen's devshell cache and a vm's template are kept by. identity.go makes the
+// of a `flake.lock` that playpen's devshell cache and a vm's template are kept by. fetch.go brings that
+// trunk up to date with origin ([FetchTrunk]). identity.go makes the
 // files that a worker's own home gets in both: its git and jj identity, signing off, and claude's settings.
 package checkout
 

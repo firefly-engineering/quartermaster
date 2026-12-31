@@ -195,7 +195,10 @@ and records the pane. Mode `fresh` creates the ref's checkout at
 `<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's or Jira ticket's lowercased key, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
 `git worktree add -b issue-<N>` when the project has no `.jj`
 ([ADR 0004](docs/adr/0004-dispatch-isolates-in-a-jj-workspace.md)), and reuses one that exists
-for the ref. It then starts the agent of the channel the record's tier resolves to (`default`'s minimum model when it
+for the ref. With `[dispatch] fetch_trunk = true`, it first fetches the project's default branch from `origin`, so the run
+starts from the current trunk. An unsandboxed checkout then starts at trunk too, no longer where the main checkout stands: unpushed
+work there is not in it, even when the fetch failed
+([ADR 0035](docs/adr/0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md)). It then starts the agent of the channel the record's tier resolves to (`default`'s minimum model when it
 has none) in a new tab of the project's workspace, prompts it, and records the `pane`, `ws`, `model` and `harness`
 on the record. If rex fails, the checkout stays and the record is put back; if the record
 cannot be written, the error names the agent's pane.
