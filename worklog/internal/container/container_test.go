@@ -212,7 +212,14 @@ func TestScripts(t *testing.T) {
 			t.Errorf("%s: %v: %s\n%s", name, err, out, script)
 		}
 	}
-	if s := string(Launch("claude", "/w", false)); strings.Contains(s, "--no-pure-eval") || !strings.Contains(string(Launch("claude", "/w", true)), "--no-pure-eval") {
-		t.Errorf("only an impure devshell is evaluated at a launch:\n%s", s)
+}
+
+// Every launch evaluates the checkout's own devshell, as the volume is not made again when flake.nix alone changes.
+func TestLaunchEvaluatesDevshell(t *testing.T) {
+	t.Parallel()
+	for impure, want := range map[bool]string{false: " --pure-eval . ", true: " --no-pure-eval . "} {
+		if s := string(Launch("claude", "/w", impure)); !strings.Contains(s, "nix print-dev-env --quiet"+want) {
+			t.Errorf("impure %v: no%sin\n%s", impure, want, s)
+		}
 	}
 }

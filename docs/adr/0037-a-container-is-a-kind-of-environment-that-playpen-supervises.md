@@ -31,11 +31,18 @@ opens every destination but the machine itself: nix fetches from more places tha
   collecting and removing it, the tokens and their renewal are the code of a playpen's run, and the publisher sees no difference: it
   builds and tests nothing of the run's.
 - **The container starts as root, and the agent never is.** A script starts the nix daemon, then becomes the user the checkout belongs to, with no
-  privilege and no way back to one, and runs the harness in the devshell. The agent reaches the store through the daemon, which does not trust it: it can
-  add to the volume that other runs of its project share, and can neither change nor forge what is there. It can have garbage collected there (below).
+  privilege and no way back to one, and runs the harness in the devshell. The agent reaches the store through the daemon, which does not trust it: it
+  adds to the volume that other runs of its project share only what the daemon accepts, and can have garbage collected there (below). The daemon's checks are all that protects
+  the store, and they do not cover how a path was built (next).
 - **The daemon's socket is the container's**, not the volume's, where nix has it: the daemons of two runs on one volume would
   take each other's clients.
-- **Nix builds inside with no sandbox of its own.** That takes privileges a container is not given.
+- **Nix builds inside with no sandbox of its own.** That takes privileges a container is not given. So a build sees the container's `/tmp` and network, which the
+  agent controls, and the agent can influence what it makes. The daemon registers that output as any other, in the volume that the project's other runs share.
+- **A bad path can outlive its volume.** The next lock's volume copies what its devshell needs from the last one, which it trusts with no signature. So runs of one project are not isolated
+  from one another through the store. Other projects are: no volume is shared between two. A project whose volume is suspect needs all of its volumes removed (`docker volume rm`) before the next is prepared.
+- **Each launch evaluates the checkout's own devshell again**, as a guest does. The volume is keyed by `flake.lock`, and the flake's files may change without it. What a changed devshell adds is
+  fetched or built then. When it does not evaluate, or takes over 15 seconds, the run has the devshell as prepared, and its pane says so. What was fetched stays in the
+  volume, so a later launch gets further. `docker volume rm` on the volume has it made again from trunk.
 - **It runs harnesses of kind `claude` alone.** `antigravity` starts through a wrapper that names programs of the machine.
 - **A reviewer works in a playpen here**, as every reviewer.
 
@@ -59,4 +66,9 @@ opens every destination but the machine itself: nix fetches from more places tha
   another. What the image holds and the prepared devshell are kept by roots of their own, so the other run builds or fetches the rest again.
 - **The machine's firewall must let its containers reach the machine**, on the port of playpen's proxy, which differs by run: NixOS's own drops that by default. Preflight
   cannot tell, as it starts no container; the launch tries the proxy first, and starts no agent when it does not answer.
-- An old base image stays until the developer removes it: `docker image rm`.
+- **Nothing prunes a base image or a volume that no run can use**, an exception to [ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md), on this machine as on another. An old base image stays for good.
+  A volume of the current lock and an older base stays until a preparation for another lock, and that of a project that no longer works in containers stays for good. Each
+  holds a whole nix store. The developer removes them: `docker image rm`, `docker volume rm`.
+- **A project cannot use a `vm` on one machine and a `container` on another.** It names one environment, and `vm` and `container` in its `isolation` each need that one to be of
+  its kind, so a config that lists both is refused. Moving a project to containers on a Linux machine gives up its guests on the Mac, though
+  [ADR 0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md) has it list what it accepts over a pool of unlike machines. That takes an environment for each kind, which is not decided here.

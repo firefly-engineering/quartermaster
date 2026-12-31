@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -183,6 +184,24 @@ func TestContainedWithoutHarness(t *testing.T) {
 	if err := env.ReadyFor(t.Context(), c, "h"); notReadyOn(err) != "shirka" || !strings.Contains(err.Error(), `no "claude"`) || !strings.Contains(err.Error(), "docker volume rm "+docker.Volumes()[0]) {
 		t.Errorf("err %v", err)
 	}
+}
+
+// A Docker daemon of this machine that hangs is given up on, and the caller's own end is told from that.
+func TestContainedLookBounded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		hang := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		began := time.Now()
+		err := boundary{}.step(t.Context(), hang)
+		if err == nil || !strings.Contains(err.Error(), "did not finish within 10s") || time.Since(began) != hereWait {
+			t.Errorf("after %s: %v", time.Since(began), err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := (boundary{}).step(ctx, hang); err != context.Canceled {
+			t.Errorf("cancelled: %v", err)
+		}
+	})
 }
 
 // Preflight says what the run's machine lacks, and makes nothing there.

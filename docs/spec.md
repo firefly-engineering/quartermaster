@@ -442,7 +442,7 @@ Its `kind` is one of four:
 
   The machine declares `container`, and `nix` for a project that needs it, as nix there builds the image. Its Docker must be a rootful daemon, as playpen's proxy can listen
   on the networks of no other, which its user may use, and playpen must be on it. Its firewall must let containers reach the machine itself, where that proxy listens on a port of each run's own: NixOS's drops this by default. The worklog installs none of these. Its preflight fails for `container` when one is missing,
-  when Docker does not answer or is rootless, and when the machine is no Linux one, and a run goes to another machine of its pool meanwhile.
+  when Docker does not answer (within ten seconds on this machine) or is rootless, and when the machine is no Linux one, and a run goes to another machine of its pool meanwhile.
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
@@ -567,7 +567,8 @@ machine, by its table when it has one, whose capabilities and cap then hold for 
 no `isolation` it is the kind of the `environment` the project names, and with neither each run's
 harness says, by its `sandbox`. The project's `environment` is what a run isolated as its kind works in; with none of
 that kind, `playpen` is the default playpen and `host` no environment, recorded as `+sandbox` and `+none`. A project
-whose `isolation` leaves out its `environment`'s kind never works in that one.
+whose `isolation` leaves out its `environment`'s kind never works in that one. As a project names one environment, its `isolation` cannot list both `vm` and `container`,
+so it cannot work in guests on one machine and in containers on another ([ADR 0037](adr/0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md)).
 
 A `fresh` dispatch chooses the machine and the isolation, before the channel and before anything is made:
 
@@ -932,9 +933,9 @@ the repository: markers only choose among its entries. quartermaster ships no en
 A run in a `vm` guest reads none of that: the guest enters the project's own flake, whatever
 `sandbox_devshell` says. `devenv = true` says that this flake makes its devshell with
 [devenv](https://devenv.sh), which fails under nix's pure evaluation: each evaluation the worklog makes of it in a
-guest, for the template and at a new guest's commit ([§9.2]), then passes `--no-pure-eval`. It sees the
-guest's environment, never the host's. The key is `false` by default, never guessed from the flake, and
-affects the `vm` kind only. Such a project must ignore `.devenv*`, or the files devenv writes in the
+guest, for the template and at a new guest's commit, or in a container, for the volume and at each launch ([§9.2]), then passes `--no-pure-eval`. It sees the
+guest's or the container's environment, never the host's. The key is `false` by default, never guessed from the flake, and
+affects the `vm` and `container` kinds only. Such a project must ignore `.devenv*`, or the files devenv writes in the
 checkout show up in the worker's changes.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
@@ -3214,12 +3215,13 @@ project's runs may start from there, a playpen's devshell too when it accepts on
 - A **volume**, `qm-container-…`, is one for each project, `flake.lock` at trunk and base. Docker fills it with the image's nix store, and trunk's devshell is entered in it once, in a
   container with no agent and no credential, on Docker's ordinary network. Trunk's files are sent as an archive, and removed. What the project's last volume has of the devshell is copied from it.
   It is ready once it is whole, which a file in `containers/`, in the directory the machine's runs are kept in (`.playpen` in `workspace_root` on another machine), says with what it can run. One that fails or is interrupted is removed, and one that a kill
-  left is made again. The next preparation then removes the project's volumes of other locks, but one that a container has mounted.
+  left is made again. The next preparation then removes the project's volumes of other locks, but one that a container has mounted. Nothing removes one of the same lock and an older base before that, nor those of a project that no
+  longer works in containers: `docker volume rm` does, and also has a current one made again.
 
 **A run in a container** is made, collected, renewed and removed as one in a playpen on its machine: its checkout is a directory there, mounted at its own path, and its policy and tokens are beside it, out of the container. The policy
 has a `container` table, with the image, `egress: open` and the volume at `/nix`, and grants, beside the checkout and the agent's own directories, one directory with the run's identity and
 its launch script. That starts a nix daemon of the container's own, whose socket is in no volume, becomes the user the checkout belongs to, with no privilege, and
-starts the harness in the prepared devshell. A devenv project's is evaluated once more, in the checkout, as it names the directory it is in, and used as prepared when that fails or takes over 15 seconds. When the script cannot, or playpen's proxy does not answer, it starts no agent and says why, which the dispatch gives as its error.
+starts the harness in the devshell. That is evaluated once more, in the checkout, as the flake's files may have changed with no change of `flake.lock`, and used as prepared, which the pane says, when that fails or takes over 15 seconds. When the script cannot, or playpen's proxy does not answer, it starts no agent and says why, which the dispatch gives as its error.
 playpen removes the container as the run's agent ends. Removing the run removes one that is left, then the checkout, and keeps the volume. A later stage starts a container of its own.
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
@@ -3310,7 +3312,7 @@ is not and why, and what it removed. With `[prepare] auto` off it answers `{"off
   long time (*What it removes*). A guest already cloned from it goes on.
 - **What it removes.** A base that no `vm` environment has, nor makes its next one from while that is not there, and a template whose project no longer works in one here, with no open run claimed there,
   or whose project has its current one made. While that is not made, the last template made for the project is kept, however old, as is the one the next is made from, and the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
-  table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other.
+  table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other. It removes nothing of a `container` environment's (above).
 
 What runs, what failed and since when an image is unused are files under `upkeep/` in the worklog's state directory, as are the logs of the preparations, `upkeep/logs/`.
 

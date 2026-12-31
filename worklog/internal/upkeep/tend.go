@@ -180,8 +180,8 @@ func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 	return wants, true
 }
 
-// contained is what is wanted of this machine's containers. A volume's base is made with it, and nothing here removes one:
-// a preparation removes the older ones of its project.
+// contained is what is wanted of this machine's containers. A volume's base is made with it. Nothing here removes either,
+// an exception to ADR 0036 that ADR 0037 records: a preparation removes its project's volumes of other locks, and no more.
 func (t *tending) contained(ctx context.Context) (wants []want) {
 	for _, u := range t.in.Demand {
 		if u.Machine != "" || t.Config.Environment[u.Environment].Kind != config.KindContainer {

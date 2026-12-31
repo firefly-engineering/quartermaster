@@ -62,9 +62,11 @@ const evaluationWait = "15"
 // The daemon's socket is in the container and not in the volume, which other runs of the project may have mounted. What
 // nix fetches goes through playpen's proxy too, whose variables curl and nix's builders read in lower case, with a copy of the
 // certificates playpen names that the build users can read. The daemon has a home and a temporary directory of root's: in the
-// agent's it would leave files that the agent cannot write. The devshell sets variables of its own, so these are set after it. A devshell that
-// evaluates impurely names the directory it was evaluated in, so it is evaluated again in dir, and used as it was
-// prepared when the worker's own flake no longer evaluates, or takes longer than evaluationWait.
+// agent's it would leave files that the agent cannot write. The devshell sets variables of its own, so these are set after it.
+//
+// The devshell is evaluated again in dir. The volume is made anew for another flake.lock alone, and the flake's own files
+// may have changed since; one that evaluates impurely also names the directory it was evaluated in. It is used as it was
+// prepared, and the pane says so, when the checkout's own flake does not evaluate, or takes longer than evaluationWait.
 //
 // playpen's proxy listens on the machine, where a firewall may drop what comes from a container: no agent is started
 // that could reach nothing.
@@ -99,13 +101,13 @@ done
 cd "$dir" || refuse 'its checkout is gone'
 exec setpriv --reuid "$uid" --regid "$gid" --clear-groups --inh-caps=-all -- bash -c '
 shell=` + devshell + `
-`)
-	if impure {
-		b.WriteString(`own=$TMPDIR/devshell.sh
-if timeout ` + evaluationWait + ` nix print-dev-env --quiet ` + evaluation(true) + ` . >"$own" 2>/dev/null; then shell=$own; fi
-`)
-	}
-	b.WriteString(`cert=$NIX_SSL_CERT_FILE
+own=$TMPDIR/devshell.sh
+if timeout ` + evaluationWait + ` nix print-dev-env --quiet ` + evaluation(impure) + ` . >"$own" 2>/dev/null; then
+	shell=$own
+else
+	echo "worklog: the devshell is the one its volume was made with: that of the checkout was not ready in ` + evaluationWait + ` seconds, or does not evaluate"
+fi
+cert=$NIX_SSL_CERT_FILE
 . "$shell"
 export NIX_SSL_CERT_FILE=$cert NIX_REMOTE=daemon
 program=$1; shift

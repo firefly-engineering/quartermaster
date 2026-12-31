@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -48,10 +49,20 @@ func (b boundary) store() container.Store {
 		Locks: filepath.Join(b.p.local(), "locks", "container", cmp.Or(b.on, "+here"))}
 }
 
-// step is do, bounded when b's machine is another than this one.
+// hereWait bounds a look at this machine's Docker, as the vm kind's at Tart is: a daemon that hangs would hold up bosun's
+// tick, which looks at it.
+const hereWait = 10 * time.Second
+
+// step is do, a look at b's machine, bounded.
 func (b boundary) step(ctx context.Context, do func(context.Context) error) error {
 	if b.p.Machine == nil {
-		return do(ctx)
+		bounded, cancel := context.WithTimeout(ctx, hereWait)
+		defer cancel()
+		err := do(bounded)
+		if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+			return fmt.Errorf("the look at this machine's Docker did not finish within %s, so its daemon may hang: %w", hereWait, err)
+		}
+		return err
 	}
 	a := b.there()
 	return a.said(a.within(ctx, machine.StepWait, do))

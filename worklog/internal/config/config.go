@@ -854,7 +854,7 @@ type Project struct {
 	// none.
 	SandboxDevshell []string `toml:"sandbox_devshell"`
 	// Devenv says the project's own flake makes its devshell with devenv, which must be evaluated
-	// impurely: a vm's guest then does. Nil inherits the owner's, else is false (IsDevenv).
+	// impurely: a vm's guest and a container then do. Nil inherits the owner's, else is false (IsDevenv).
 	Devenv *bool `toml:"devenv"`
 	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
 	// the owner's `<owner>/*` table's, else the default one (Projects.Environment), else leaves it to
