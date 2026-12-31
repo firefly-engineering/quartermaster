@@ -481,7 +481,7 @@ func (v VM) make(ctx context.Context, name string, say func(string), by func(as 
 	if there {
 		err = removeFile(v.record(name))
 	} else {
-		err = v.remember(name, m.image)
+		err = v.rememberMade(ctx, name, m.image)
 	}
 	if _, ok := parseTemplate(name); ok && err == nil {
 		if err = os.MkdirAll(filepath.Dir(v.programs(name)), 0o755); err == nil {
@@ -494,8 +494,10 @@ func (v VM) make(ctx context.Context, name string, say func(string), by func(as 
 	if err := v.clone(ctx, as, name, there); err != nil {
 		return err
 	}
-	if err := v.remember(name, m.image); err != nil {
-		return err
+	if there {
+		if err := v.rememberMade(ctx, name, m.image); err != nil {
+			return err
+		}
 	}
 	line := name + ": made"
 	if m.from != "" {
@@ -511,7 +513,9 @@ func (v VM) make(ctx context.Context, name string, say func(string), by func(as 
 	return nil
 }
 
-// lock holds what name says: the making of the machine called so, or a start in a guest (startLock).
+// lock holds what name says: the making of the machine called so, a start in a guest (startLock), or the
+// numbering of image records ("images"). "images" is taken while an image's own lock is held, never the
+// other way round.
 func (v VM) lock(ctx context.Context, name string) (release func(), err error) {
 	return filelock.Lock(ctx, filepath.Join(v.at.Dir, "locks", name+".lock"))
 }

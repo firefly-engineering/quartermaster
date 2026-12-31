@@ -3241,7 +3241,7 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   (`tart clone --overwrite`). A step that rests on the image before, and fails, is an error that names both that image and this flag; nothing falls back to it by itself.
   Sending trunk and entering its devshell are the project's, so their failures name neither.
 - A new base has another name, so a project needs a new template, made cheaply from its last: a template's name always says the system it holds.
-- What makes an image fit to start from is kept in `vm/images/` under the state directory. One that an earlier worklog made has no entry; it gets one when a preparation finds its base current, and is no start before that.
+- What makes an image fit to start from is kept in `vm/images/` under the state directory. One that an earlier worklog made has no entry; it gets one when a preparation finds its base current, and is no start before that. Each newly made image's record carries a sequence number, and the "last" image is the one with the highest sequence number; unnumbered records (adopted, or written by an earlier worklog) rank below every numbered one and are ordered among themselves by file modification time.
 
 A base or a template is made as `qm-vm-new-…` and cloned to its name once whole, so the image it is made from is never changed. No machine whose name
 does not start with `qm-vm-` is ever changed, stopped or deleted, and Tart is told not to free

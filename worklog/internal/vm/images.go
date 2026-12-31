@@ -22,6 +22,7 @@ type image struct {
 	Kin    string // VM.kin as it was made
 	System string // the NixOS system it runs, "" when it was made before this was kept
 	Steps  int    // how many times in a row one was made from the one before it, this one included
+	Seq    int    // order in which it was made, 0 when it was adopted or made before this was kept
 }
 
 // kin is what an image must share with one made from it, as nothing changes it later: the disk's size, the
@@ -31,8 +32,11 @@ func (v VM) kin() (string, error) {
 	return digest(key, strconv.Itoa(v.env.Disk()), v.env.SSHUser, recipe), err
 }
 
+// records is the directory that keeps each image's record.
+func (v VM) records() string { return filepath.Join(v.at.Dir, "images") }
+
 // record is the file that keeps the image of the machine called name.
-func (v VM) record(name string) string { return filepath.Join(v.at.Dir, "images", name) }
+func (v VM) record(name string) string { return filepath.Join(v.records(), name) }
 
 // recall is the image of the machine called name; an os.ErrNotExist when none was kept.
 func (v VM) recall(name string) (i image, err error) {
@@ -51,14 +55,58 @@ func (v VM) remember(name string, i image) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(v.record(name)), 0o755); err != nil {
+	if err := os.MkdirAll(v.records(), 0o755); err != nil {
 		return err
 	}
 	return os.WriteFile(v.record(name), b, 0o644)
 }
 
+// rememberMade writes i as the record of the image called name, with a sequence number greater than that of
+// every record already kept.
+func (v VM) rememberMade(ctx context.Context, name string, i image) error {
+	release, err := v.lock(ctx, "images")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if i.Seq, err = v.nextSeq(); err != nil {
+		return err
+	}
+	return v.remember(name, i)
+}
+
+// nextSeq is a sequence number greater than that of every image record kept.
+func (v VM) nextSeq() (int, error) {
+	entries, err := os.ReadDir(v.records())
+	if errors.Is(err, os.ErrNotExist) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	best := 0
+	for _, e := range entries {
+		if of, err := v.recall(e.Name()); err == nil && of.Seq > best {
+			best = of.Seq
+		}
+	}
+	return best + 1, nil
+}
+
+// newer reports whether a, whose record file was modified at aTime, ranks ahead of b at bTime. Numbered
+// records are ordered by their sequence number and rank above unnumbered ones, which are ordered by
+// modification time.
+func newer(a image, aTime time.Time, b image, bTime time.Time) bool {
+	if a.Seq != b.Seq {
+		return a.Seq > b.Seq
+	}
+	return aTime.After(bTime)
+}
+
 // adopt remembers the image of the machine called name, which is the current base or a template of it, when an
-// earlier worklog made it.
+// earlier worklog made it. Its record is deliberately left unnumbered (Seq 0), so it ranks below every numbered
+// image and among unnumbered ones by modification time: its order relative to numbered images is not known
+// (this also holds if a --from-scratch replacement was killed after clone and before rememberMade).
 func (v VM) adopt(name string) error {
 	if _, err := v.recall(name); !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -87,7 +135,7 @@ func (v VM) before(all []machine, fits func(name string, i image) bool) (name st
 			continue
 		}
 		// One that does not read is no start, and is no reason to make nothing.
-		if of, err := v.recall(m.Name); err == nil && of.Kin == kin && fits(m.Name, of) && (name == "" || file.ModTime().After(last)) {
+		if of, err := v.recall(m.Name); err == nil && of.Kin == kin && fits(m.Name, of) && (name == "" || newer(of, file.ModTime(), i, last)) {
 			name, i, last = m.Name, of, file.ModTime()
 		}
 	}

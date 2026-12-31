@@ -149,14 +149,21 @@ func (v VM) Before(s Stock, repo string) (string, error) {
 // Last is the template of repo in s that was made last, "" for none. Once trunk's flake.lock or the base has changed no
 // run starts from it (templateReady), but it stays until the one for them is made.
 func (s Stock) Last(repo string) (name string) {
+	var best image
 	var last time.Time
 	for _, m := range s.all {
 		if !s.Of(m.Name, repo) {
 			continue
 		}
 		// Its programs are listed as it is made.
-		if fi, err := os.Stat(s.v.programs(m.Name)); err == nil && fi.ModTime().After(last) {
-			name, last = m.Name, fi.ModTime()
+		fi, err := os.Stat(s.v.programs(m.Name))
+		if err != nil {
+			continue
+		}
+		// A missing or unreadable record leaves Seq 0, falling back to the programs file's time.
+		of, _ := s.v.recall(m.Name)
+		if name == "" || newer(of, fi.ModTime(), best, last) {
+			name, best, last = m.Name, of, fi.ModTime()
 		}
 	}
 	return name
