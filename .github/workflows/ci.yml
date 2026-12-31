@@ -22,6 +22,7 @@ jobs:
           extra-conf: |
             extra-substituters = https://firefly-toolbox.cachix.org
             extra-trusted-public-keys = firefly-toolbox.cachix.org-1:4RgCoc0+CS7QhRarG109VmWlnlYi+rQ5JYrCsRP5aK8=
+      - uses: firefly-engineering/nix-cache/substituter@main
       - run: nix flake check --quiet
 
   # The dev shell's own tools, so CI and `just check` cannot disagree on versions.
@@ -35,6 +36,23 @@ jobs:
           extra-conf: |
             extra-substituters = https://firefly-toolbox.cachix.org
             extra-trusted-public-keys = firefly-toolbox.cachix.org-1:4RgCoc0+CS7QhRarG109VmWlnlYi+rQ5JYrCsRP5aK8=
+      # The dev shell comes from the organisation's cache: toolbox's Cachix one does not hold all of
+      # it, and building the rest takes 15 minutes. Main pushes it before the checks, so a failed
+      # check still leaves it; a pull request has no secrets and only reads.
+      - uses: firefly-engineering/nix-cache/substituter@main
+      - id: shell
+        if: github.event_name == 'push'
+        run: |
+          paths=$(nix build --quiet --no-link --print-out-paths .#devShells.x86_64-linux.default.inputDerivation)
+          { echo 'paths<<EOF'; echo "$paths"; echo EOF; } >> "$GITHUB_OUTPUT"
+      - uses: firefly-engineering/nix-cache@main
+        if: github.event_name == 'push'
+        with:
+          paths: ${{ steps.shell.outputs.paths }}
+          require-paths: "true"
+          access-key-id: ${{ secrets.NIX_CACHE_PUSH_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.NIX_CACHE_PUSH_SECRET_ACCESS_KEY }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
       # Go's build and test caches, and golangci-lint's: a run only rebuilds and retests what changed.
       # Keyed per commit so every run saves; restore takes the newest from this branch, else main.
       - uses: actions/cache@v6
