@@ -487,7 +487,7 @@ environment prepare <name> <owner/repo>`, or for a playpen elsewhere `worklog en
 Another machine is asked whether the closure kept for that lock and its store path are there, and runs no nix; one that does
 not answer is refused as not reachable, never as not prepared. A pool with no machine free is refused for that first. It is a wait, not a failure: bosun holds that project alone
 ([bosun.md](bosun.md#caps)), and a run whose rework, response or rebase is refused so stays as it was, is named in the `waits` of
-`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in, and `machine`: the one to prepare, when it is another than this) and in a warning, and is tried again by
+`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in, `machine`: the one to prepare, when it is another than this, and `reason`: the refusal) and in a warning, and is tried again by
 each one; bosun raises the project's `template` event from it, as for a dispatch. One whose agent starts in the
 environment its record names is in the result's `started`, with the same fields (`machine` is the record's, left out for a bare host), and bosun may close the event from it. A reviewer, always in a playpen, never waits for it. Should
 the lock change after that check, the agent's preparation refuses with the same error. A `vm` is not ready

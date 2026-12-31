@@ -218,12 +218,9 @@ type NotReadyError struct {
 
 // Error names the command that makes what is not there.
 func (e *NotReadyError) Error() string {
-	first, u := "", vocab.Unprepared{Environment: e.Environment, Machine: e.Machine, Repo: e.Repo}
-	if e.First != "" {
-		first = e.First + ", then "
-	}
+	u := vocab.Unprepared{Environment: e.Environment, Machine: e.Machine, Repo: e.Repo}
 	kind, name := u.Subject()
-	return fmt.Sprintf("%s: %s %q has %s: %srun `%s`, which takes minutes", vocab.EnvironmentNotReady, kind, name, e.Lacks, first, u.Command())
+	return fmt.Sprintf("%s: %s %q has %s: %s, which takes minutes", vocab.EnvironmentNotReady, kind, name, e.Lacks, u.Run(e.First))
 }
 
 // Reading is what the caller of Rest knows of the run's report.

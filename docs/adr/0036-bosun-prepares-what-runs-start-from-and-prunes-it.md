@@ -46,13 +46,16 @@ that in bosun would have to agree on what is current with the code that deletes.
 - **Let the last template serve until the new one is there.** Rejected with it: work that starts from the old one waits for
   nothing, so nothing would have the new one made, and a project would stay on an old base for good.
 - **Prune by count, or when the disk is full.** Rejected: neither says whether an image can still be used.
-- **Fetch trunk first.** Rejected: a run starts from trunk as the project's checkout last fetched it, so a
-  template for a newer one would serve nothing yet. When that trunk moves is not decided here
-  ([#808](https://github.com/firefly-engineering/quartermaster/issues/808)).
+- **Fetch trunk in the preparation that a tick starts**, as `[dispatch] fetch_trunk` has a `fresh` dispatch and a preparation by hand
+  do ([ADR 0035](0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md)). Rejected: the dispatch that was refused
+  has just fetched, and a second fetch could make another image than the one the tick named and keeps the failures of. `prepare --auto` makes
+  the image for trunk as last fetched.
 
 ## Consequences
 
-- A change of `flake.lock` is seen once the project's main checkout has fetched it, which each publish of a run in it does.
+- A change of `flake.lock` is seen once the project's main checkout has fetched it: at each publish of a run in it and, with `fetch_trunk` on, at
+  the next `fresh` dispatch, which is then refused, and that wait has the template made. This amends ADR 0035, by which nothing makes one by itself.
+- Trunk may move again while a template is made. The next dispatch then waits once more, for the newer one.
 - The first work of a project after such a change, or after a change of the base, waits for a preparation.
 - With `auto` on, a base that is not there no longer fails the preflight, which would hold the work before it asks for its
   template: nothing would then say that it waits, or have the base made.

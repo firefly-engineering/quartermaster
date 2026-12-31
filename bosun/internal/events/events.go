@@ -19,6 +19,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -187,12 +188,16 @@ type Event struct {
 type Wait struct {
 	For   vocab.Unprepared
 	Items string // the issues and the records that wait, "" when the title names none
+	// First is the refusal that asks the developer for more than to prepare For, as a harness whose program its guests
+	// lack: For may be there already, and preparing it changes nothing. "" for any other.
+	First string
 }
 
 // Sink is what a pass reports its events to. *Recorder is one; [Discard] is the one that keeps
 // nothing.
 type Sink interface {
-	// Raise reports that the event holds. The first Raise of a kind and project in a tick is kept.
+	// Raise reports that the event holds. The first Raise of a kind and project in a tick is kept, with, of a
+	// [Template] event, what each other one waits for.
 	Raise(Event)
 	// Clear reports that the pass checked kind for repo and found it clear. A Raise of the same
 	// kind and project in the same tick wins, whichever came first.
@@ -225,6 +230,7 @@ type key struct {
 type Recorder struct {
 	out      io.Writer // where an event the note could not take goes; nil for nowhere
 	raised   map[key]Event
+	waits    []Wait // of the [Template] events raised, one for each thing waited for
 	cleared  map[key]bool
 	settled  []settling
 	swept    []sweeping
@@ -256,28 +262,37 @@ func New(out io.Writer) *Recorder {
 
 // Raise implements [Sink]. A [TemplateMissing] of what the one kept is of adds what waits to it.
 func (r *Recorder) Raise(e Event) {
-	k := key{e.Kind, e.Repo}
-	was, ok := r.raised[k]
-	switch {
-	case !ok:
-		r.raised[k] = e
-	case e.Kind == Template && e.Wait.For == was.Wait.For:
-		r.raised[k] = TemplateMissing(e.Wait.For, was.Wait.Items, e.Wait.Items)
+	if e.Kind == Template {
+		e = r.wait(e)
 	}
+	k := key{e.Kind, e.Repo}
+	if was, ok := r.raised[k]; !ok || e.Kind == Template && e.Wait.For == was.Wait.For {
+		r.raised[k] = e
+	}
+}
+
+// wait keeps what e waits for, and gives e with all that was raised to wait for the same.
+func (r *Recorder) wait(e Event) Event {
+	i := slices.IndexFunc(r.waits, func(w Wait) bool { return w.For == e.Wait.For })
+	if i < 0 {
+		r.waits = append(r.waits, e.Wait)
+		return e
+	}
+	was, first := r.waits[i], e.Wait.First
+	e = TemplateMissing(was.For, was.Items, e.Wait.Items)
+	e.Wait.First = cmp.Or(was.First, first)
+	r.waits[i] = e.Wait
+	return e
 }
 
 // Replace is a Raise that takes the place of an earlier one of its kind and project.
 func (r *Recorder) Replace(e Event) { r.raised[key{e.Kind, e.Repo}] = e }
 
-// Raised is the events of kind raised so far, by project.
-func (r *Recorder) Raised(kind Kind) []Event {
-	var out []Event
-	for k, e := range r.raised {
-		if k.kind == kind {
-			out = append(out, e)
-		}
-	}
-	slices.SortFunc(out, func(a, b Event) int { return strings.Compare(a.Repo, b.Repo) })
+// Waits is what the [Template] events raised so far wait for, by project, each project's in the order raised. A
+// project may wait for several things, of which its event names one.
+func (r *Recorder) Waits() []Wait {
+	out := slices.Clone(r.waits)
+	slices.SortStableFunc(out, func(a, b Wait) int { return strings.Compare(a.For.Repo, b.For.Repo) })
 	return out
 }
 
@@ -686,6 +701,20 @@ func PreparationFailed(i vocab.Image, w Wait) Event {
 	return waiting(w, why)
 }
 
+// FirstDo is what refusal, the worklog's of work whose environment is not prepared, says is missing and must be done,
+// when that is more than to prepare it (Wait.First), else "".
+func FirstDo(refusal string) string {
+	_, why, ok := strings.Cut(refusal, vocab.EnvironmentNotReady+": ")
+	why, _, _ = strings.Cut(why, "\n")
+	if !ok || !vocab.AsksFirst(why) {
+		return ""
+	}
+	return strings.TrimSuffix(why, ", which takes minutes")
+}
+
+// Unequipped is TemplateMissing of w, whose image is there and will not do: its title is w.First.
+func Unequipped(w Wait) Event { return waiting(w, strings.Join(strings.Fields(w.First), " ")) }
+
 // Standing is the [Template] events that are open in day and of which this tick learned nothing: neither raised nor
 // cleared. Their work was held back for another reason before its image was asked for, and waits still.
 func (r *Recorder) Standing(day worklog.Day) []Wait {
@@ -703,6 +732,9 @@ func (r *Recorder) Standing(day worklog.Day) []Wait {
 			w := Wait{For: u}
 			if rest, ok := strings.CutPrefix(i.Title, waits(i.Repo)+" ("); ok {
 				w.Items, _, _ = strings.Cut(rest, "): ")
+			}
+			if vocab.AsksFirst(i.Title) {
+				_, w.First, _ = strings.Cut(i.Title, ": ")
 			}
 			out = append(out, w)
 		}

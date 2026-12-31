@@ -211,6 +211,7 @@ type Wait struct {
 	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
 	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, to prepare with worklog environment prepare <environment> <repo>, unless machine is there"`
 	Machine     string `json:"machine,omitempty" jsonschema:"the machine the run is on, when that is another than the worklog's: it is what to prepare, with worklog environment prepare --machine <machine> <repo>"`
+	Reason      string `json:"reason" jsonschema:"what it lacks, and what to do about it"`
 }
 
 // Started is a sandboxed run whose agent for a rework, a response or a rebase this refresh started, in the

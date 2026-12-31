@@ -522,7 +522,9 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			if errors.Is(err, worklog.ErrNotReady) {
 				r.giveSlot(left, repo)
-				r.waitsOnTemplate(repo, err, "^"+it.ID)
+				if !r.waitsOnItsMachine(repo, it.ID, err) {
+					r.waitsOnTemplate(repo, err, "^"+it.ID)
+				}
 				continue
 			}
 			if errors.Is(err, worklog.ErrBusy) {

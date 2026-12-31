@@ -68,7 +68,13 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 	}
 	// Raised before the dispatch pass, whose clear of the same project's then loses.
 	for _, w := range done.Waits {
-		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}, "^"+w.Item))
+		u := vocab.Unprepared{Environment: w.Environment, Repo: w.Repo}
+		if w.Machine != "" { // which alone tells it, as in a dispatch's refusal: the two are one wait
+			u = vocab.Unprepared{Machine: w.Machine, Repo: w.Repo}
+		}
+		e := events.TemplateMissing(u, "^"+w.Item)
+		e.Wait.First = events.FirstDo(w.Reason)
+		ev.Raise(e)
 	}
 	r.settleTemplates(done.Started, skip)
 	return nil

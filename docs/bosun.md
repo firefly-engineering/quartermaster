@@ -823,9 +823,10 @@ a full environment, a template not made or busy machines holds back the later pi
 A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
 `refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
 dispatch pass. The event names the environment the run was claimed in, or the other machine it is on, which may not be the one the
-project names now, and it is the one shown when a dispatch waits too. Two runs of one project may wait
-for different environments: the event names only one of them, and the other shows once that one is
-prepared. `refresh`'s warnings name both meanwhile.
+project names now, and it is the one shown when a dispatch waits too, unless only what the dispatch waits for asks something of you. Work of one project may wait
+for different environments or machines: all are [prepared](#images), and the event names only one of them, the first that asks something of you, else
+the first that is not there. `refresh`'s warnings and the pass's line name the others meanwhile. An unblock that waits for the machine with its
+checkout does not hold back the project's picks, which may go elsewhere.
 
 The event of a project that the dispatch pass visits closes when `refresh` names no run of it as waiting,
 none of its runs is between two stages (`phase: awaiting`), and one of these holds:
@@ -875,6 +876,8 @@ its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [th
   their environment was asked for.
 - Each such event says how the preparation stands, on every tick while it runs: since when, or what goes before it. It names the issues (`o/web#5`) and the
   records (`^web-2`) that wait, the first five issues when there are many. It closes once the work gets past the wait, once nothing waits, or, for held work, once the image is there.
+- An image that is there and lacks the harness's program is not one to prepare. The event then has the refusal's own text, with what to do first, as to add
+  the program and to delete the template. It stays until a pass gets past the wait or finds nothing that waits, also on ticks that hold the work back before asking.
 - After a preparation that failed, the event has the reason and the time of the next try, until that runs. A base's raises
   `prepare-base-<environment>` too, which closes once it is made or no work waits for it; a tick that cannot look at the images leaves that one as it is.
 

@@ -168,3 +168,69 @@ func TestTickPreparesWithMergePassAlone(t *testing.T) {
 	f.mustRun()
 	f.calls.want(t, tend+`{"demand":[{`+theWork+`}],"projects":["o/web"]`, "work in o/web waits (^web-2): environment far is not prepared for it, it is being prepared since 2026-12-19 12:00 UTC")
 }
+
+// A run and a dispatch of one project may wait for different things: both are asked for, and the event names one, that which
+// asks something of the developer when one does.
+func TestTickPreparesEveryWaitOfAProject(t *testing.T) {
+	t.Parallel()
+	const there = `"machine":"shirka","repo":"o/web"`
+	const running, failed = `,"state":"running","since":"2026-12-19T11:50:00Z"}`, `,"state":"failed","failed":"no such package",` + retryLater + `}`
+	const run, issue = "work in o/web waits (^web-2): ", "work in o/web waits (o/web#5): "
+	for name, tt := range map[string]struct{ shirka, far, event string }{
+		"both run":   {running, running, run + "machine shirka is not prepared for it, it is being prepared"},
+		"one failed": {failed, running, run + "bosun could not prepare machine shirka for o/web"},
+		"the other":  {running, failed, issue + "bosun could not prepare environment far for o/web"},
+		"one ready":  {"", running, issue + "environment far is not prepared for it, it is being prepared"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			images, ready := `{`+theWork+tt.far, `{`+there+`}`
+			if tt.shirka != "" {
+				images, ready = `{`+there+tt.shirka+`,`+images, ""
+			}
+			f := waiting(t, `{"images":[`+images+`],"ready":[`+ready+`]}`)
+			f.wl.on("refresh ", `{"applied":[],"waits":[{"item":"web-2","repo":"o/web","environment":"+sandbox","machine":"shirka"}]}`)
+			f.mustRun()
+			f.calls.want(t, tend+`{"demand":[{`+there+`},{`+theWork+`}]`)
+			if got := f.calls.starting(raisedOf); len(got) != 1 || !strings.Contains(got[0], tt.event) {
+				t.Errorf("raised %q, want one of %q", got, tt.event)
+			}
+		})
+	}
+}
+
+// A template that is there and lacks the harness's program is not one to prepare: the event says what to do first, whoever
+// found it, and stays on a tick that holds the work back before asking. It gives way once the template is deleted.
+func TestTickTemplateThatWillNotDo(t *testing.T) {
+	t.Parallel()
+	const (
+		first = "environment \"far\" has guests with no \"agy\": add it, run `tart delete x`, then run `worklog environment prepare far o/web`"
+		text  = vocab.EnvironmentNotReady + ": " + first + ", which takes minutes"
+		ready = `{"ready":[{` + theWork + `}]}`
+		title = "work in o/web waits (o/web#5): " + first
+	)
+	quoted := strings.ReplaceAll(title, `"`, `\"`)
+	open := `{"records":[{"id":"bosun-template-o-web","kind":"event","repo":"o/web","state":"TODO","title":"` + quoted + `"}]}`
+	f := waiting(t, ready)
+	f.wl.fail("dispatch ", "exit 1: worklog: web-5: not dispatched: "+text)
+	f.mustRun()
+	f.calls.want(t, raisedOf, quoted+`"`)
+
+	run := waiting(t, ready)
+	run.issues("o/web", `[]`)
+	run.wl.on("refresh ", `{"applied":[],"waits":[{"item":"web-2","repo":"o/web","environment":"far","reason":"`+strings.ReplaceAll(text, `"`, `\"`)+`"}]}`)
+	run.mustRun()
+	run.calls.want(t, raisedOf, "work in o/web waits (^web-2): "+strings.ReplaceAll(first, `"`, `\"`)+`"`)
+
+	held := setup(t, webTOML(t))
+	held.wl.on("read ", open)
+	held.wl.on("profile ", `{"profile":"off","projects":[]}`)
+	held.wl.on("environment tend ", ready)
+	held.mustRun()
+	held.calls.want(t, tend+`{"demand":[{`+theWork+`}]`)
+	held.calls.lack(t, "worklog transition ")
+	held.calls.lack(t, "worklog item ")
+	held.wl.on("environment tend ", `{"images":[{`+theWork+`,"state":"started","since":"2026-12-19T12:30:00Z"}]}`)
+	held.mustRun()
+	held.calls.want(t, "work in o/web waits (o/web#5): environment far is not prepared for it, it is being prepared since 2026-12-19 12:30 UTC")
+}

@@ -136,6 +136,26 @@ func TestTemplateWaitOfAnUnblock(t *testing.T) {
 	}
 }
 
+// TestTemplateWaitOfAnUnblockOnItsMachine: an unblock that waits for the machine with its checkout holds no pick back, whose
+// own wait for the project's environment is raised beside it.
+func TestTemplateWaitOfAnUnblockOnItsMachine(t *testing.T) {
+	t.Parallel()
+	there := vocab.Unprepared{Machine: "shirka", Repo: "o/r"}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}},
+		failDisp: map[string]error{"r-5": fmt.Errorf("r-5: %w: %s", worklog.ErrNotReady, there.Run("")), "r-7": notReady("r-7", "o/r")}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 7))
+	rec := events.New(nil)
+	if err := (Pass{Notes: n, Reviews: rv, GitHub: f, Events: rec}).Run(t.Context(), boxed(ghCfg(1, "o/r"), "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	want := []events.Wait{{For: there, Items: "^r-5"}, {For: vocab.Unprepared{Environment: "box", Repo: "o/r"}, Items: "o/r#7"}}
+	if got := rec.Waits(); !slices.Equal(got, want) {
+		t.Errorf("waits %+v, want %+v", got, want)
+	}
+}
+
 // TestTemplateWaitIsNoStaleSkip: however long it lasts, no stale event is raised for the issue.
 func TestTemplateWaitIsNoStaleSkip(t *testing.T) {
 	t.Parallel()

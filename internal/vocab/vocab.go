@@ -108,6 +108,17 @@ func (u Unprepared) Command() string {
 	return strings.TrimSuffix(prepareCommand+u.Environment+" "+u.Repo, " ")
 }
 
+// Run tells the developer to prepare u by hand, once they did first, "" for nothing.
+func (u Unprepared) Run(first string) string {
+	if first != "" {
+		first += ", then "
+	}
+	return first + "run `" + u.Command() + "`"
+}
+
+// AsksFirst reports whether text holds a Run with something to do first: what is there is prepared, and will not do.
+func AsksFirst(text string) bool { return strings.Contains(text, ", then run `"+prepareCommand) }
+
 // UnpreparedIn is what text, a refusal that says EnvironmentNotReady or an event made of one, asks to have
 // prepared, by the first Command in backquotes there; ok is false when it holds none.
 func UnpreparedIn(text string) (u Unprepared, ok bool) {

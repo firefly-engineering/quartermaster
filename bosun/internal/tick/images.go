@@ -26,19 +26,14 @@ func (r *run) tendImages(ctx context.Context) error {
 	}
 	in := vocab.Tend{Projects: slices.Concat(projectsWith(r.cfg.Projects, worksOn), projectsWith(r.off, worksOn))}
 	in.RetryBase, in.RetryMax = r.cfg.Backoff.Durations()
-	waits := map[vocab.Unprepared]events.Wait{}
-	for _, e := range r.ev.Raised(events.Template) {
-		waits[e.Wait.For] = e.Wait
-		in.Demand = append(in.Demand, e.Wait.For)
-	}
-	var held []vocab.Unprepared              // of the events that no pass raised
+	raised := r.ev.Waits()
+	var held []events.Wait                   // of the events that no pass raised
 	if day, err := wl.Day(ctx); err == nil { // else the events' own read says it
-		for _, w := range r.ev.Standing(day) {
-			waits[w.For] = w
-			held = append(held, w.For)
-		}
+		held = r.ev.Standing(day)
 	}
-	in.Demand = append(in.Demand, held...)
+	for _, w := range slices.Concat(raised, held) {
+		in.Demand = append(in.Demand, w.For)
+	}
 	done, err := wl.Tend(ctx, in)
 	if err != nil {
 		return err
@@ -56,18 +51,15 @@ func (r *run) tendImages(ctx context.Context) error {
 		case vocab.ImageRunning:
 			say("%s is being prepared since %s", i.What(), clock(i.Since))
 		}
-		w, waited := waits[i.Unprepared]
-		runs := i.State == vocab.ImageStarted || i.State == vocab.ImageRunning
-		switch {
-		case i.Failed != "" && (i.Repo == "" || waited && !runs):
-			r.ev.Replace(events.PreparationFailed(i, w))
-		case waited:
-			r.ev.Replace(events.BeingPrepared(w, standing(i, done.Images)))
+		if i.Failed != "" && i.Repo == "" {
+			r.ev.Replace(events.PreparationFailed(i, events.Wait{}))
 		}
 	}
-	for _, u := range held {
-		if slices.Contains(done.Ready, u) {
-			r.ev.Clear(events.Template, u.Repo)
+	r.tellWaits(slices.Concat(raised, held), done)
+	for _, w := range held {
+		// One whose image is there and will not do (Wait.First) waits still: a pass that asks again closes it.
+		if w.First == "" && slices.Contains(done.Ready, w.For) {
+			r.ev.Clear(events.Template, w.For.Repo)
 		}
 	}
 	for _, line := range slices.Concat(done.Removed, done.Warnings) {
@@ -81,6 +73,34 @@ func (r *run) tendImages(ctx context.Context) error {
 	}
 	r.ev.SettleAll(events.PrepareBase, unknown...)
 	return nil
+}
+
+// tellWaits has the event of each project that waits say how what it waits for stands in done. Of several things, it is the
+// first that asks something of the developer, else the first that is not there.
+func (r *run) tellWaits(waits []events.Wait, done vocab.Tended) {
+	asks := map[string]bool{} // the projects whose event is settled on, and whether it asks something
+	for _, w := range waits {
+		var e events.Event
+		var ask bool
+		n := slices.IndexFunc(done.Images, func(i vocab.Image) bool { return i.Unprepared == w.For })
+		switch {
+		case n >= 0:
+			i := done.Images[n]
+			if ask = i.Failed != "" && i.State != vocab.ImageStarted && i.State != vocab.ImageRunning; ask {
+				e = events.PreparationFailed(i, w)
+			} else {
+				e = events.BeingPrepared(w, standing(i, done.Images))
+			}
+		case w.First != "" && slices.Contains(done.Ready, w.For):
+			e, ask = events.Unequipped(w), true
+		default:
+			continue
+		}
+		if was, told := asks[w.For.Repo]; !told || ask && !was {
+			asks[w.For.Repo] = ask
+			r.ev.Replace(e)
+		}
+	}
 }
 
 // standing is how the preparation of i, which work waits for, stands among all.

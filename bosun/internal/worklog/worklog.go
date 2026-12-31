@@ -552,6 +552,7 @@ type Wait struct {
 	Repo        string `json:"repo"`
 	Environment string `json:"environment"` // the one the run was claimed in
 	Machine     string `json:"machine"`     // what to prepare instead, a machine that is not the worklog's; "" for none
+	Reason      string `json:"reason"`      // the refusal, as a dispatch's
 }
 
 // Started is one sandboxed run whose agent for a rework, a response or a rebase `refresh` started, which

@@ -506,15 +506,39 @@ func (r *run) waitsOnTemplate(repo string, err error, items ...string) {
 		return
 	}
 	r.reach(repo, freshWaits)
+	if r.unready == nil {
+		r.unready = map[string]*unready{}
+	}
+	r.unready[repo] = r.refusedFor(repo, err)
+	r.sayTemplate(repo, err)
+}
+
+// refusedFor is what must be prepared for project repo, as the worklog's refusal err says.
+func (r *run) refusedFor(repo string, err error) *unready {
 	u, ok := vocab.UnpreparedIn(err.Error())
 	if !ok {
 		u.Environment = r.cfg.Projects[repo].Environment
 	}
 	u.Repo = repo
-	if r.unready == nil {
-		r.unready = map[string]*unready{}
+	return &unready{what: u, first: events.FirstDo(err.Error())}
+}
+
+// waitsOnItsMachine is waitsOnTemplate for the unblock of record id, whose checkout may tie it to the machine that err
+// names: that says nothing of where the project's other work may go, which is tried still. It reports false, and does
+// nothing, when err names no machine.
+func (r *run) waitsOnItsMachine(repo, id string, err error) bool {
+	u := r.refusedFor(repo, err)
+	if u.what.Machine == "" {
+		return false
 	}
-	r.unready[repo] = &unready{what: u}
+	u.items = []string{"^" + id}
+	r.Events.Raise(u.event())
+	r.sayTemplate(repo, err)
+	return true
+}
+
+// sayTemplate says the worklog's refusal err, with the warning that trunk could not be fetched, if any.
+func (r *run) sayTemplate(repo string, err error) {
 	said, _, _ := strings.Cut(err.Error(), "\n")
 	if _, why, ok := strings.Cut(err.Error(), vocab.RefusalWarning); ok {
 		why, _, _ = strings.Cut(why, "\n")
@@ -528,6 +552,7 @@ func (r *run) waitsOnTemplate(repo string, err error, items ...string) {
 // unready is what a project waits for, and the issues and records that do.
 type unready struct {
 	what  vocab.Unprepared
+	first string // events.Wait.First
 	items []string
 }
 
@@ -552,6 +577,12 @@ func (u unready) title() string {
 	return strings.Join(u.items, ", ")
 }
 
+func (u unready) event() events.Event {
+	e := events.TemplateMissing(u.what, u.title())
+	e.Wait.First = u.first
+	return e
+}
+
 // settleTemplates raises the template event of each project that waits for one (waitsOnTemplate), naming what does,
 // which wins over any clear of it. It clears the event of each project whose dispatch was not refused for want of
 // its template (waitsOnTemplate), or that has nothing waiting: all its
@@ -564,7 +595,7 @@ func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
-			r.Events.Raise(events.TemplateMissing(r.unready[repo].what, r.unready[repo].title()))
+			r.Events.Raise(r.unready[repo].event())
 		case events.AwaitsRefresh(r.day.Items, repo):
 		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil && r.pickFailed[repo] == "":
 			r.Events.Clear(events.Template, repo)
