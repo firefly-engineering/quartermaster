@@ -293,4 +293,4 @@ pull request:
 ## Amendment: preparing is bosun's (2026-12-31)
 
 The base and the templates are no longer the developer's to prepare and to delete, unless they turn that off:
-[ADR 0035](0035-bosun-prepares-what-runs-start-from-and-prunes-it.md).
+[ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md).

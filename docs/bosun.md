@@ -864,7 +864,7 @@ skip as well. A run that **no** machine of the pool could ever take is a failure
 ### Images
 
 After its passes, a tick of a config with a `dispatch` or an `auto_merge` table calls `worklog environment tend` once
-([spec §9.2](spec.md), [ADR 0035](adr/0035-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
+([spec §9.2](spec.md), [ADR 0036](adr/0036-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
 environments and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
 off or not, by which it tells whose a template is, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
 its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.

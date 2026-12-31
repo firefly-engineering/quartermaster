@@ -66,7 +66,7 @@ One binary, several subcommands:
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
 | `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
-| `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, and remove the images nothing uses, waiting for neither; bosun's every tick calls it ([§9.2], [ADR 0035]) |
+| `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, and remove the images nothing uses, waiting for neither; bosun's every tick calls it ([§9.2], [ADR 0036]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -134,7 +134,7 @@ kind = "playpen"                # "playpen", "vm" or "host", no boundary at all
 [environment.open]
 kind = "host"
 
-# Optional: what runs start from is prepared by bosun's ticks once work waits for it (ADR 0035).
+# Optional: what runs start from is prepared by bosun's ticks once work waits for it (ADR 0036).
 # [prepare]
 # auto = true                   # false leaves it to you: `worklog environment prepare`; do so when you run no bosun
 # keep_unused = "24h"           # how long an image stays once nothing can use it
@@ -471,7 +471,7 @@ A `vm`'s cap counts runs so too, and not the guests that are up. A guest is stop
 in it ([§9.2]), so open pull requests and such waits hold none of the host's memory. One whose run waits on you with its tab open, or is being reviewed or
 waits for its publisher, is up with no place, as is a first implementation's while it is reworked: nothing bounds how many of those there are.
 
-`[prepare]`, optional, is how what runs start from is kept up with nobody asking ([§9.2], [ADR 0035]). `auto` (true by default)
+`[prepare]`, optional, is how what runs start from is kept up with nobody asking ([§9.2], [ADR 0036]). `auto` (true by default)
 has bosun's ticks prepare it once work waits for it and remove what nothing uses; false leaves both to the developer, and the other key does nothing.
 Set it to false when you run no bosun: nothing else acts on true, so nothing would be prepared by itself, and the old templates that the end of a guest
 deletes with it off would stay until a preparation by hand.
@@ -3195,7 +3195,7 @@ space by deleting its cached images. ssh reads none of the developer's
 configuration, offers the environment's key alone and does not check the guest's host key. The locks
 and `tart run`'s logs are also under `vm/` in the worklog's state directory.
 
-**Upkeep** ([ADR 0035]). `worklog environment tend` does what `worklog environment prepare` does, with nobody asking. Each of bosun's ticks calls it
+**Upkeep** ([ADR 0036]). `worklog environment tend` does what `worklog environment prepare` does, with nobody asking. Each of bosun's ticks calls it
 ([bosun.md](bosun.md#images)), and it waits for no preparation. Given what work waits for and bosun's projects, as JSON, it answers what of it is ready, what
 is not and why, and what it removed. With `[prepare] auto` off it answers `{"off":true}` and does nothing.
 

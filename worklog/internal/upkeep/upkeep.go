@@ -1,4 +1,4 @@
-// Package upkeep prepares what runs start from and removes what none can use, with nobody asking (ADR 0035):
+// Package upkeep prepares what runs start from and removes what none can use, with nobody asking (ADR 0036):
 // the bases and templates of the vm environments, and the devshells of projects on other machines.
 //
 // [Keeper.Tend] is `worklog environment tend`, which each of bosun's ticks calls: of what work waits for, it starts

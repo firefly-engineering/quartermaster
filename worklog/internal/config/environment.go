@@ -56,7 +56,7 @@ const DefaultDiskGB = 80
 // Disk is the size of a guest's disk, in GB.
 func (e Environment) Disk() int { return cmp.Or(e.DiskGB, DefaultDiskGB) }
 
-// Prepare is the [prepare] table (ADR 0035): the images of the vm environments and the devshells on other
+// Prepare is the [prepare] table (ADR 0036): the images of the vm environments and the devshells on other
 // machines, prepared and removed by bosun's ticks. The preparations by hand do not depend on it.
 type Prepare struct {
 	// Auto false leaves all of it to the developer, as one who runs no bosun wants: nothing else acts on true.

@@ -201,7 +201,7 @@ in
           Unit.Description = "bosun: one pass of agent dispatch and merging";
           Service = {
             Type = "oneshot";
-            # What the tick leaves running, as the preparation of an image (ADR 0035), goes on after it.
+            # What the tick leaves running, as the preparation of an image (ADR 0036), goes on after it.
             KillMode = "process";
             # The whole assignment is quoted, so a directory with a space stays one value.
             Environment = [

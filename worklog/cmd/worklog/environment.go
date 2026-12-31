@@ -41,7 +41,7 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return usage(stderr)
 }
 
-// tendVerb is `worklog environment tend [--config <file>] [<json input>]`, which bosun's every tick calls (ADR 0035):
+// tendVerb is `worklog environment tend [--config <file>] [<json input>]`, which bosun's every tick calls (ADR 0036):
 // upkeep.Keeper.Tend, given a vocab.Tend and printing a vocab.Tended.
 func tendVerb(args []string, stdout, stderr io.Writer, h host) int {
 	cfg, rest, err := configFlags("environment tend", args, stderr, h)

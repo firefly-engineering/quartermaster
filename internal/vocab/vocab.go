@@ -64,7 +64,7 @@ const Refused = "it is claimed or finished already"
 const EnvironmentFull = "its environment has no room for another run"
 
 // EnvironmentNotReady is what a dispatch says whose environment must be prepared for the project
-// first, by bosun or by the developer (ADR 0032, ADR 0035). bosun finds it as it finds EnvironmentFull.
+// first, by bosun or by the developer (ADR 0032, ADR 0036). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
 // RefusalWarning starts the last line of a fresh dispatch's refusal when trunk could not be fetched before it,

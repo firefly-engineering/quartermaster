@@ -48,6 +48,6 @@ burying real decisions.
   record's `hold_overdue`, which `refresh` stores because a Bases view has no config to apply the
   threshold with ([ADR 0022](0022-the-dashboard-says-what-to-do-next.md)); the event closes once the
   record no longer says it.
-- Amended by [ADR 0035](0035-bosun-prepares-what-runs-start-from-and-prunes-it.md): a project's `template` event may ask
+- Amended by [ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md): a project's `template` event may ask
   nothing of the developer. While bosun has the image prepared, it is listed all the same, so that the dashboard says why
   work is late.

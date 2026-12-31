@@ -10,7 +10,7 @@ const (
 	DefaultRetryMax  = 2 * time.Hour
 )
 
-// Tend is what bosun gives `worklog environment tend` (ADR 0035).
+// Tend is what bosun gives `worklog environment tend` (ADR 0036).
 type Tend struct {
 	// Demand is what work waits for: only that is prepared.
 	Demand []Unprepared `json:"demand,omitempty"`

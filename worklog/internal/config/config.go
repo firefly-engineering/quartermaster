@@ -106,7 +106,7 @@ type Config struct {
 	// Environment is the places a project's runs may work in (ADR 0032), keyed by name. None by
 	// default.
 	Environment map[string]Environment `toml:"environment"`
-	// Prepare is how what those runs start from is prepared and removed with nobody asking (ADR 0035).
+	// Prepare is how what those runs start from is prepared and removed with nobody asking (ADR 0036).
 	Prepare Prepare `toml:"prepare"`
 	// Machine is the machines runs may go to (ADR 0033), keyed by name. None by default: every run
 	// then works on this one.
