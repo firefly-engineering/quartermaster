@@ -247,8 +247,10 @@ The cost: **a kind's cap counts runs with an agent at work, as the total does, a
 run is under review, waits for its publisher, or waits on the developer with its tab open is up and holds no `vm` place (its reviewer holds a
 `playpen` one). So with `vm = 1` a second `vm` run may start beside it, and both guests take the machine's memory.
 That idle guests hold no place was decided for an environment's cap in
-[#754](https://github.com/firefly-engineering/quartermaster/issues/754), and is kept here. Whether a `vm` place should last as long
-as its guest is up is left open, as a question of its own.
+[#754](https://github.com/firefly-engineering/quartermaster/issues/754), and is kept here. As the developer decided
+([#822](https://github.com/firefly-engineering/quartermaster/issues/822)), a `vm` place does not last as long as its guest is up, in any
+of those waits: a run waiting on the developer would block unattended `vm` dispatch until answered, and with `vm = 1` one question
+would stop all of it.
 
 One choice was settled with the implementation, whose pull request put it to the developer, and stands from its merge: **a run
 whose environment is configured no longer counts under every kind's cap**, as its record keeps the environment's name and not its kind. Were it counted
