@@ -18,11 +18,12 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
-// environmentVerb is `worklog environment prepare [--config <file>] <name> [<owner/repo>]` (spec
+// environmentVerb is `worklog environment prepare [--config <file>] [--from-scratch] <name> [<owner/repo>]` (spec
 // §9.2): it builds what the runs of the vm environment called name start from, its base and the
 // template of the project, or of every project the config lists that names it, and prints what it did.
 // A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
 // are not listed, and so is the default environment when it is that one. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
+// With `--from-scratch` neither is made from the one before it, and one that is there is made anew.
 //
 // With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen on that machine, another
 // than this one, start from (prepareMachine).
@@ -34,7 +35,8 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	fs.SetOutput(stderr)
 	cfgFile := fs.String("config", "", "the config file, instead of the default one")
 	on := fs.String("machine", "", "the machine whose playpens to prepare for the project")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() < 1 || fs.NArg() > 2 || *on != "" && fs.NArg() != 1 {
+	scratch := fs.Bool("from-scratch", false, "make the base and the templates from nothing, whatever is there")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() < 1 || fs.NArg() > 2 || *on != "" && (fs.NArg() != 1 || *scratch) {
 		return usage(stderr)
 	}
 	name, repo := fs.Arg(0), fs.Arg(1)
@@ -59,6 +61,9 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var v vm.VM
 	if err == nil {
 		v, err = vm.New(cfg, name, vmPaths(h, hostTools(cfg, h)))
+	}
+	if *scratch {
+		v = v.FromScratch()
 	}
 	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
 		// A run claimed there before its project moved still starts its later agents there.

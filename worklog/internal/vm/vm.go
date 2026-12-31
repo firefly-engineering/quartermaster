@@ -12,10 +12,10 @@
 // it uses of the pinned devbox's, from the file devbox.json, which lib.mkGuest and the flake check
 // `guest` read too. vmtest is a fake of the programs, in process.
 //
-// A base is installed once per base reference from an image nix builds, then switched to the whole
-// configuration, which nix builds too. From it comes a template per
-// project and flake.lock, whose store holds the project's devshell, entered once, and which is kept
-// stopped. A run's guest is a clone of its template, ready in seconds. A project's trunk goes in by a
+// The first base is installed from an image nix builds, then switched to the whole configuration, which nix
+// builds too; one for another base reference is a clone of the last, switched to its own. From a base comes a
+// template per project and flake.lock, whose store holds the project's devshell, entered once, and which is kept
+// stopped; the next is made from it. images.go holds what is kept of each for that, and the choice. A run's guest is a clone of its template, ready in seconds. A project's trunk goes in by a
 // git push over ssh, what a run's checkout has beyond that as a bundle, and the run's work comes out as a
 // bundle and capped bytes; no directory is shared with the host. Once an agent worked in a guest, all that
 // the guest says is hostile input (collected).
@@ -64,7 +64,7 @@ const (
 type Paths struct {
 	Tart, SSH, Nix, Git string
 	Host                hosttools.Tools // jj and git, which read the project, and the environment the programs run with
-	Dir                 string          // the kind's own state: locks, logs, what each template can run, which guests rest and which are disposable
+	Dir                 string          // the kind's own state: locks, logs, how each image was made, what each template can run, which guests rest and which are disposable
 	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills a guest is given.
 	Home string
 	// Run and Start run a program to its end and in the background, as command.Call's Run and
@@ -100,6 +100,7 @@ type VM struct {
 	// started is the end of each `tart run` this process started, by its machine's name, until the
 	// machine is discarded: Tart lists one as running only some time after its start (halt).
 	started *sync.Map
+	scratch bool // FromScratch
 }
 
 var _ environment.Environment = VM{}
@@ -130,6 +131,13 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 		}
 	}
 	return VM{name: name, cfg: cfg, env: env, at: at, started: &sync.Map{}}, nil
+}
+
+// FromScratch is v, whose Build and Template make the base and the templates from nothing, whatever there
+// is: one there already is replaced once the new one is whole.
+func (v VM) FromScratch() VM {
+	v.scratch = true
+	return v
 }
 
 // Environments are cfg's environments of kind vm, by name.
@@ -271,11 +279,20 @@ const recipe = "recipe 2"
 // base is the name of the environment's base: another for each reference, key or disk size, all of
 // which are fixed when it is installed, and for each recipe.
 func (v VM) base() (string, error) {
+	key, err := v.key()
+	if err != nil {
+		return "", err
+	}
+	return basePrefix + digest(v.env.Base, key, fmt.Sprint(v.env.Disk()), recipe), nil
+}
+
+// key is the public key that lets the worklog into a guest.
+func (v VM) key() (string, error) {
 	key, err := os.ReadFile(v.publicKey())
 	if err != nil {
 		return "", fmt.Errorf("the public half of ssh_key: %w", err)
 	}
-	return basePrefix + digest(v.env.Base, strings.TrimSpace(string(key)), fmt.Sprint(v.env.Disk()), recipe), nil
+	return strings.TrimSpace(string(key)), nil
 }
 
 func (v VM) publicKey() string { return v.env.SSHKey + ".pub" }
@@ -339,7 +356,7 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	if err := v.sweepUnfinished(ctx, say); err != nil {
 		return err
 	}
-	if err := v.make(ctx, base, say, func(as string) error { return v.install(ctx, as, say) }); err != nil {
+	if err := v.make(ctx, base, say, func(as string, all []machine) (made, error) { return v.install(ctx, as, all, say) }); err != nil {
 		return fmt.Errorf("the base: %w", err)
 	}
 	if repo == "" {
@@ -348,7 +365,7 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	return v.Template(ctx, repo, say)
 }
 
-// Template makes repo's template, if it is not there yet, from the base that Build made, and removes
+// Template makes repo's template, if it is not there yet, from its last one or the base that Build made, and removes
 // the templates of repo that a changed flake.lock left with no guest. It says what Build does.
 func (v VM) Template(ctx context.Context, repo string, say func(line string)) error {
 	if err := v.able(builds...); err != nil {
@@ -361,7 +378,7 @@ func (v VM) Template(ctx context.Context, repo string, say func(line string)) er
 	if err := v.unlisted(ctx, t, say); err != nil {
 		return err
 	}
-	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, t, as, repo, dir, rev, say) }); err != nil {
+	if err := v.make(ctx, t.name(), say, func(as string, all []machine) (made, error) { return v.warm(ctx, t, as, all, repo, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
 	// Trunk may have moved in the minutes that took, and another preparation made its template.
@@ -396,9 +413,18 @@ func (v VM) unlisted(ctx context.Context, t template, say func(string)) error {
 	return nil
 }
 
+// made is a base or a template just made: its image, the machine before it that it was made from, "" for a base
+// that was installed and a template of its base, and what a template can run (VM.programs).
+type made struct {
+	image
+	from     string
+	programs string
+}
+
 // make has the machine called name there: made by the function given, under another name it is to
-// leave stopped, unless it is there already. One preparation makes it at a time.
-func (v VM) make(ctx context.Context, name string, say func(string), by func(as string) error) (err error) {
+// leave stopped, unless it is there already. by is given the machines there are. One preparation makes
+// it at a time.
+func (v VM) make(ctx context.Context, name string, say func(string), by func(as string, all []machine) (made, error)) (err error) {
 	release, err := v.lock(ctx, name)
 	if err != nil {
 		return err
@@ -408,19 +434,50 @@ func (v VM) make(ctx context.Context, name string, say func(string), by func(as 
 	if err != nil {
 		return err
 	}
-	if has(all, name) {
+	there := has(all, name)
+	if there && !v.scratch {
 		say(name + ": already there")
-		return nil
+		return v.adopt(name)
 	}
+	start := time.Now()
 	as := unfinished(name)
-	defer func() { err = errors.Join(err, v.discard(ctx, as)) }()
-	if err := by(as); err != nil {
+	defer func() { err = errors.Join(err, v.discard(ctx, as), v.unlink(as)) }()
+	m, err := by(as, all)
+	if err != nil {
 		return err
 	}
-	if err := v.clone(ctx, as, name); err != nil {
+	// What is kept of it is there before it is, or a kill in between would lose it. Of one that is replaced
+	// nothing is kept meanwhile, rather than what the other is.
+	if there {
+		err = removeFile(v.record(name))
+	} else {
+		err = v.remember(name, m.image)
+	}
+	if _, ok := parseTemplate(name); ok && err == nil {
+		if err = os.MkdirAll(filepath.Dir(v.programs(name)), 0o755); err == nil {
+			err = os.WriteFile(v.programs(name), []byte(m.programs), 0o644)
+		}
+	}
+	if err != nil {
 		return err
 	}
-	say(name + ": made")
+	if err := v.clone(ctx, as, name, there); err != nil {
+		return err
+	}
+	if err := v.remember(name, m.image); err != nil {
+		return err
+	}
+	line := name + ": made"
+	if m.from != "" {
+		line += fmt.Sprintf(" from %s (step %d of %d in a row)", m.from, m.Steps, maxSteps)
+	}
+	line += " in " + since(start)
+	if all, err := v.list(ctx); err == nil {
+		if i := slices.IndexFunc(all, func(m machine) bool { return m.Name == name }); i >= 0 && all[i].Size > 0 {
+			line += fmt.Sprintf(", %d GB on disk", all[i].Size)
+		}
+	}
+	say(line)
 	return nil
 }
 
@@ -442,7 +499,7 @@ func (v VM) tryLock(ctx context.Context, name string) (release func(), err error
 	return release, err
 }
 
-// link is the link to what nix built, of the kind given, for the base made as the machine called name. It
+// link is the link to what nix built, of the kind given, for the image made as the machine called name. It
 // keeps that from nix's garbage collector.
 func (v VM) link(kind, name string) string { return filepath.Join(v.at.Dir, kind+name) }
 
@@ -486,11 +543,8 @@ func (v VM) sweepUnfinished(ctx context.Context, say func(string)) error {
 			continue
 		}
 		if err == nil {
-			err = v.discard(ctx, name)
-			for _, kind := range links {
-				if err == nil {
-					err = removeFile(v.link(kind, name))
-				}
+			if err = v.discard(ctx, name); err == nil {
+				err = v.unlink(name)
 			}
 			release()
 		}
@@ -503,94 +557,182 @@ func (v VM) sweepUnfinished(ctx context.Context, say func(string)) error {
 	return nil
 }
 
-// install makes the base called name: an empty machine, booted with the installer's image attached,
-// which installs a small system of devbox's own and powers off. It is then booted and switched to the
-// system of the whole configuration, and booted again: every template of a base that does not come up
-// as that system, or is not fit, would fail or be open to a password.
-func (v VM) install(ctx context.Context, name string, say func(string)) error {
-	if err := v.probe(ctx); err != nil {
-		return err
+// install makes the base called name, switched to the system of the whole configuration: a clone of the base
+// before it, or, with none, an empty machine, booted with the installer's image attached, which installs a
+// small system of devbox's own and powers off.
+func (v VM) install(ctx context.Context, name string, all []machine, say func(string)) (m made, err error) {
+	if m.Kin, err = v.kin(); err != nil {
+		return m, err
+	}
+	from, old, err := v.before(all, func(name string, _ image) bool { return strings.HasPrefix(name, basePrefix) })
+	if err != nil {
+		return m, err
+	}
+	if err := timed(say, "asking the builder", func() error { return v.probe(ctx) }); err != nil {
+		return m, err
 	}
 	flake, _, _ := strings.Cut(v.env.Base, "#")
 	fixed, err := v.pinned(ctx, flake)
 	if err != nil {
-		return err
+		return m, err
 	}
 	if !fixed {
 		say(fmt.Sprintf("environment.%s.base %q is not pinned: when what it names changes, no new base is made; name a revision in it, as ?rev=<commit>", v.name, v.env.Base))
 	}
-	say("building the installer of " + v.env.Base)
-	installerAt := v.link(installerLink, name)
-	defer func() { _ = os.Remove(installerAt) }()
-	if err := v.realise(ctx, devbox.Installer, installerAt); err != nil {
-		return err
-	}
-	images, err := filepath.Glob(filepath.Join(installerAt, "iso", "*.iso"))
-	if err != nil {
-		return err
-	}
-	if len(images) != 1 {
-		return fmt.Errorf("the installer of %s holds %d images in iso/, not one", v.env.Base, len(images))
+	var installer string
+	if from == "" {
+		if err := timed(say, "building the installer of "+v.env.Base, func() (err error) {
+			installer, err = v.installer(ctx, name)
+			return err
+		}); err != nil {
+			return m, err
+		}
 	}
 	// Before the install, as a configuration that does not build is best told of at once.
-	say("building the system of " + v.env.Base)
-	systemAt := v.link(systemLink, name)
-	defer func() { _ = os.Remove(systemAt) }()
-	if err := v.realise(ctx, toplevel, systemAt); err != nil {
+	if err := timed(say, "building the system of "+v.env.Base, func() (err error) {
+		m.System, err = v.system(ctx, name)
 		return err
+	}); err != nil {
+		return m, err
 	}
-	system, err := os.Readlink(systemAt)
+	if from != "" {
+		m.from, m.Steps = from, old.Steps+1
+		at, err := v.bootClone(ctx, from, name, say)
+		if err == nil {
+			err = v.finishBase(ctx, at, m.System, false, say)
+		}
+		return m, wayRound(ctx, from, err)
+	}
+	if err := timed(say, "installing "+v.env.Base, func() error { return v.runInstaller(ctx, name, installer) }); err != nil {
+		return m, err
+	}
+	at, err := v.bootTimed(ctx, name, say)
 	if err != nil {
-		return err
+		return m, fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
 	}
+	return m, v.finishBase(ctx, at, m.System, true, say)
+}
+
+// wayRound is err, met in a step that rests on the machine called from, which something is made from, saying
+// the way round it.
+func wayRound(ctx context.Context, from string, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err // given up on says nothing of that machine
+	}
+	return fmt.Errorf("made from %s: %w\nrun it again, or with --from-scratch, which makes the base and its templates from nothing", from, err)
+}
+
+// installer builds the installer's image for the base called name, and gives its path.
+func (v VM) installer(ctx context.Context, name string) (string, error) {
+	link := v.link(installerLink, name)
+	if err := v.realise(ctx, devbox.Installer, link); err != nil {
+		return "", err
+	}
+	images, err := filepath.Glob(filepath.Join(link, "iso", "*.iso"))
+	if err != nil {
+		return "", err
+	}
+	if len(images) != 1 {
+		return "", fmt.Errorf("the installer of %s holds %d images in iso/, not one", v.env.Base, len(images))
+	}
+	return images[0], nil
+}
+
+// runInstaller makes the machine called name and has the installer, an image's path, install it.
+func (v VM) runInstaller(ctx context.Context, name, installer string) error {
 	if err := v.create(ctx, name); err != nil {
 		return err
 	}
 	if err := v.setMemory(ctx, name); err != nil {
 		return err
 	}
-	say("installing " + v.env.Base)
-	exited, err := v.start(name, "--disk", images[0]+":ro")
+	exited, err := v.start(name, "--disk", installer+":ro")
 	if err != nil {
 		return err
 	}
 	if err := wait(ctx, exited, v.at.Bounds.Install); err != nil {
 		return fmt.Errorf("installing %s: %w", v.env.Base, err)
 	}
-	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
-	if err != nil {
-		return fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
-	}
-	say("switching it to its whole configuration")
-	if err := v.bootNext(ctx, address, system); err != nil {
-		return fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
-	}
-	if err := v.powerOff(ctx, name, exited); err != nil {
-		return err
-	}
-	if address, exited, err = v.boot(ctx, name, v.at.Bounds.Boot); err != nil {
-		if ctx.Err() != nil {
-			return err // given up on, which says nothing of the configuration
-		}
-		return fmt.Errorf("%s does not work once switched to its whole configuration: %w\n"+
-			"one of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older than this quartermaster's and not let ssh_key in", v.env.Base, err)
-	}
-	if err := v.ssh(ctx, address, `test "$(readlink -f /run/current-system)" = `+system+` || { echo 'it booted another system' >&2; exit 1; }`); err != nil {
-		return fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
-	}
-	if err := v.fit(ctx, address); err != nil {
-		return fmt.Errorf("the whole configuration of %s: %w", v.env.Base, err)
-	}
-	if err := v.forgetInstaller(ctx, address, system); err != nil {
-		return fmt.Errorf("removing the installer's system from %s: %w", v.env.Base, err)
-	}
-	return v.powerOff(ctx, name, exited)
+	return nil
 }
 
-// forgetInstaller leaves the guest at address, which runs system, no way back to the installer's, which
-// lets root in and takes passwords: neither its generation, with its entry in the boot menu, nor the
-// configuration that a nixos-rebuild with no flake would build. A link there is the caller's own file.
-func (v VM) forgetInstaller(ctx context.Context, address, system string) error {
+// booted is a machine that is up: its name, where it answers, and the end of its `tart run`.
+type booted struct {
+	name, address string
+	exited        <-chan error
+}
+
+// bootTimed is boot, for an image being made.
+func (v VM) bootTimed(ctx context.Context, name string, say func(string)) (at booted, err error) {
+	err = timed(say, "booting", func() (err error) {
+		at.name = name
+		at.address, at.exited, err = v.boot(ctx, name, v.at.Bounds.Boot)
+		return err
+	})
+	return at, err
+}
+
+// bootClone makes the machine called name, a clone of from, and boots it.
+func (v VM) bootClone(ctx context.Context, from, name string, say func(string)) (booted, error) {
+	if err := timed(say, "cloning "+from, func() error { return v.clone(ctx, from, name, false) }); err != nil {
+		return booted{}, err
+	}
+	return v.bootTimed(ctx, name, say)
+}
+
+// finishBase makes a base of the machine at, and stops it. installed is as switchTo has it.
+func (v VM) finishBase(ctx context.Context, at booted, system string, installed bool, say func(string)) error {
+	at, err := v.switchTo(ctx, at, system, installed, say)
+	if err != nil {
+		return err
+	}
+	if err := timed(say, "collecting what it no longer uses", func() error { return v.collect(ctx, at.address) }); err != nil {
+		return fmt.Errorf("collecting what %s no longer uses: %w", v.env.Base, err)
+	}
+	if err := v.reset(ctx, at.address, say); err != nil {
+		return err
+	}
+	return v.powerOff(ctx, at.name, at.exited)
+}
+
+// switchTo has the machine at run system, the whole configuration, and no other: sent it, booted again, and
+// checked, as every template of a base that does not come up as that system, or is not fit, would fail or be
+// open to a password. installed is a machine that runs the installer's system until then.
+func (v VM) switchTo(ctx context.Context, at booted, system string, installed bool, say func(string)) (booted, error) {
+	err := timed(say, "copying the system", func() error { return v.copy(ctx, at.address, system, installed) })
+	if err == nil {
+		err = v.bootNext(ctx, at.address, system)
+	}
+	if err != nil {
+		return at, fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
+	}
+	if err := v.powerOff(ctx, at.name, at.exited); err != nil {
+		return at, err
+	}
+	if at, err = v.bootTimed(ctx, at.name, say); err != nil {
+		if ctx.Err() != nil {
+			return at, err // given up on, which says nothing of the configuration
+		}
+		return at, fmt.Errorf("%s does not work once switched to its whole configuration: %w\n"+
+			"one of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older than this quartermaster's and not let ssh_key in", v.env.Base, err)
+	}
+	if err := v.ssh(ctx, at.address, `test "$(readlink -f /run/current-system)" = `+system+` || { echo 'it booted another system' >&2; exit 1; }`); err != nil {
+		return at, fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
+	}
+	if err := v.fit(ctx, at.address); err != nil {
+		return at, fmt.Errorf("the whole configuration of %s: %w", v.env.Base, err)
+	}
+	if err := v.forgetOlder(ctx, at.address, system); err != nil {
+		return at, fmt.Errorf("removing the systems before it from %s: %w", v.env.Base, err)
+	}
+	return at, nil
+}
+
+// forgetOlder leaves the guest at address, which runs system, no way back to an older one, and none to the
+// installer's above all, which lets root in and takes passwords: neither a generation, with its entry in the
+// boot menu, nor the configuration that a nixos-rebuild with no flake would build. A link there is the
+// caller's own file.
+func (v VM) forgetOlder(ctx context.Context, address, system string) error {
 	const file = "/etc/nixos/configuration.nix"
 	// The boot menu is written anew from the generations left. Synced, as Tart may stop it with no shutdown.
 	return v.ssh(ctx, address, "sudo -n nix-env --profile /nix/var/nix/profiles/system --delete-generations old"+
@@ -601,7 +743,7 @@ func (v VM) forgetInstaller(ctx context.Context, address, system string) error {
 // fit is what the guest at address, which runs its whole configuration, has wrong for a base. lib.mkGuest
 // sees to both, but a module of the caller's can undo them, and an older lib.mkGuest left passwords on.
 func (v VM) fit(ctx context.Context, address string) error {
-	// Every template needs it, for its machine id, minutes into its making.
+	// Every image needs it as it is finished, and to be sent the next system.
 	if err := v.ssh(ctx, address, "sudo -n true"); err != nil {
 		return fmt.Errorf("%s must have sudo with no password (security.sudo.wheelNeedsPassword = false): %w", v.env.SSHUser, err)
 	}
@@ -636,12 +778,9 @@ func (v VM) realise(ctx context.Context, attribute, link string) error {
 	return err
 }
 
-// bootNext has the guest at address boot system, a NixOS system in the host's store, from its next
-// start on. The running one is left as it is: it is devbox's, with another user and network setup.
+// bootNext has the guest at address boot system, a NixOS system in its store, from its next start on. The
+// running one is left as it is: it may be devbox's, with another user and network setup.
 func (v VM) bootNext(ctx context.Context, address, system string) error {
-	if err := v.copy(ctx, address, system); err != nil {
-		return err
-	}
 	// Synced, as Tart may stop it with no shutdown.
 	return v.ssh(ctx, address, "sudo -n nix-env --profile /nix/var/nix/profiles/system --set "+system+
 		" && sudo -n "+system+"/bin/switch-to-configuration boot && sync")
@@ -669,43 +808,97 @@ func (v VM) powerOff(ctx context.Context, name string, exited <-chan error) erro
 	return nil
 }
 
-// warm makes the template t as the machine called name: a clone of its base given repo, whose checkout is dir, at its
-// trunk rev, whose devshell is entered once, and what can run in there listed (equipped), then stopped. Last, it forgets its machine id, so that each guest
-// makes its own as it boots: a DHCP client named after a shared one may be given another guest's address.
-func (v VM) warm(ctx context.Context, t template, name, repo, dir, rev string, say func(string)) error {
-	if err := v.clone(ctx, basePrefix+t.base, name); err != nil {
-		return err
+// warm makes the template t as the machine called name, then stops it: a clone of the project's template
+// before it, switched to the base's system if it runs another, or of its base when there is none. It is given
+// repo, whose checkout is dir, at its trunk rev, its devshell is entered, and what can run in there is listed
+// (equipped).
+func (v VM) warm(ctx context.Context, t template, name string, all []machine, repo, dir, rev string, say func(string)) (m made, err error) {
+	if m.Kin, err = v.kin(); err != nil {
+		return m, err
 	}
-	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
+	base, err := v.recall(basePrefix + t.base)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return m, err
+	}
+	m.System = base.System
+	from, old, system, err := v.templateBefore(ctx, all, t, base, name, say)
 	if err != nil {
-		return err
+		return m, err
 	}
-	if err := v.ssh(ctx, address, "git init --quiet "+project); err != nil {
-		return err
+	if from == "" {
+		at, err := v.bootClone(ctx, basePrefix+t.base, name, say)
+		if err != nil {
+			return m, err
+		}
+		m.programs, err = v.enter(ctx, at, "", repo, dir, rev, say)
+		return m, err
 	}
-	if err := v.push(ctx, dir, rev, address); err != nil {
-		return fmt.Errorf("sending the project's trunk: %w", err)
+	m.from, m.Steps = from, old.Steps+1
+	at, err := v.bootClone(ctx, from, name, say)
+	if err == nil && system != "" {
+		at, err = v.switchTo(ctx, at, system, false, say)
 	}
-	say(fmt.Sprintf("entering the devshell at trunk %.12s, which takes minutes", rev))
-	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && "+v.evaluateLine(repo)+" && sync"); err != nil {
-		return fmt.Errorf("entering the devshell: %w", err)
+	if err == nil {
+		// The old clone goes whole, with what an ignored directory of it, .devenv say, keeps in the store.
+		if err = v.ssh(ctx, at.address, "sudo -n rm -rf "+project); err != nil {
+			err = fmt.Errorf("removing the older clone of the project: %w", err)
+		}
 	}
-	has, err := v.call(ctx, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(address), "cd "+project+" && "+inDevshell+listPrograms)...)
 	if err != nil {
-		return fmt.Errorf("listing what the devshell can run: %w", err)
+		return m, wayRound(ctx, from, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(v.programs(t.name())), 0o755); err != nil {
+	m.programs, err = v.enter(ctx, at, from, repo, dir, rev, say)
+	return m, err
+}
+
+// enter sends the machine at the project's trunk, enters its devshell, lists what can run there and stops it.
+// from is the template it is a clone of, "" for none: it holds an older devshell, of which what the new one
+// does not use is removed. Only a failure in that is told as one of from's (wayRound): trunk and its devshell are
+// the project's.
+func (v VM) enter(ctx context.Context, at booted, from, repo, dir, rev string, say func(string)) (programs string, err error) {
+	if err := timed(say, "sending trunk", func() error {
+		if err := v.ssh(ctx, at.address, "git init --quiet "+project); err != nil {
+			return err
+		}
+		return v.push(ctx, dir, rev, at.address)
+	}); err != nil {
+		return "", fmt.Errorf("sending the project's trunk: %w", err)
+	}
+	what := fmt.Sprintf("entering the devshell at trunk %.12s", rev)
+	say(what + ", which may take minutes")
+	if err := v.metered(ctx, at.address, say, what, func() error {
+		return v.ssh(ctx, at.address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && "+v.evaluateLine(repo)+" && sync")
+	}); err != nil {
+		return "", fmt.Errorf("entering the devshell: %w", err)
+	}
+	if from != "" {
+		if err := v.metered(ctx, at.address, say, "collecting what it no longer uses, and entering it again", func() error {
+			return v.dropOlderShells(ctx, at.address, repo)
+		}); err != nil {
+			return "", wayRound(ctx, from, fmt.Errorf("collecting what the older devshell alone used: %w", err))
+		}
+	}
+	programs, err = v.call(ctx, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(at.address), "cd "+project+" && "+inDevshell+listPrograms)...)
+	if err != nil {
+		return "", fmt.Errorf("listing what the devshell can run: %w", err)
+	}
+	if err := v.reset(ctx, at.address, say); err != nil {
+		return "", err
+	}
+	return programs, v.powerOff(ctx, at.name, at.exited)
+}
+
+// dropOlderShells leaves the guest at address the devshell of repo entered last, and what entering it needs.
+func (v VM) dropOlderShells(ctx context.Context, address, repo string) error {
+	if err := v.ssh(ctx, address, `nix-env --profile "$HOME/`+devshell+`" --delete-generations old`); err != nil {
 		return err
 	}
-	if err := os.WriteFile(v.programs(t.name()), []byte(has), 0o644); err != nil {
+	if err := v.collect(ctx, address); err != nil {
 		return err
 	}
-	// Emptied, not removed: systemd takes a missing one for a machine's first boot. The
-	// user has sudo with no password, or the base would not have been kept.
-	if err := v.ssh(ctx, address, "sudo -n truncate -s 0 /etc/machine-id && sync"); err != nil {
-		return fmt.Errorf("resetting the machine id: %w", err)
-	}
-	return v.powerOff(ctx, name, exited)
+	// Nothing holds the flake's inputs in the store, so they went too. Entered again they are back, for the
+	// guests: with no cache of the evaluation, as one that is cached asks for none of them.
+	return v.ssh(ctx, address, "cd "+project+" && "+v.evaluateLine(repo, "--option eval-cache false")+" && sync")
 }
 
 // push sends rev of the main checkout in dir to the clone in the guest at address, running none of
@@ -726,9 +919,15 @@ func (v VM) push(ctx context.Context, dir, rev, address string) error {
 }
 
 // prune deletes the templates of t's project made for another flake.lock than t's, but one a guest is
-// cloned from. One of another base may be another environment's, so it is only told of.
+// cloned from, and none while t is not there, as it is made from one of them. One of another base may be
+// another environment's: with t's flake.lock it is only told of, as is one of another kin, whose next
+// template cannot be made from t.
 func (v VM) prune(ctx context.Context, t template, say func(string)) error {
 	all, err := v.list(ctx)
+	if err != nil {
+		return err
+	}
+	kin, err := v.kin()
 	if err != nil {
 		return err
 	}
@@ -743,8 +942,12 @@ func (v VM) prune(ctx context.Context, t template, say func(string)) error {
 		case old.lock == t.lock && old.base == t.base:
 		case old.lock == t.lock:
 			say(fmt.Sprintf("%s: kept, of another base: `tart delete %s` if no environment uses that base", m.Name, m.Name))
+		case !has(all, t.name()):
+			say(fmt.Sprintf("%s: kept, of another flake.lock, to make the next template from", m.Name))
 		case guest >= 0:
 			say(fmt.Sprintf("%s: kept, of another flake.lock, for its guest %s", m.Name, all[guest].Name))
+		case old.base != t.base && v.ofOtherKin(m.Name, kin):
+			say(fmt.Sprintf("%s: kept, of another flake.lock, to make the next template of another base from: `tart delete %s` if no environment uses that base", m.Name, m.Name))
 		default:
 			if err := v.discard(ctx, m.Name); err != nil {
 				errs = append(errs, err)
@@ -754,6 +957,13 @@ func (v VM) prune(ctx context.Context, t template, say func(string)) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ofOtherKin is whether the machine called name is remembered as of another kin than the one given. One that
+// was not remembered, or does not read, is no start for any template (before).
+func (v VM) ofOtherKin(name, kin string) bool {
+	i, err := v.recall(name)
+	return err == nil && i.Kin != kin
 }
 
 // Guest is a run's guest, started.
@@ -793,7 +1003,7 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	if err := v.markDisposable(guestRun(repo, run)); err != nil {
 		return Guest{}, err
 	}
-	if err := v.clone(ctx, t.name(), name); err != nil {
+	if err := v.clone(ctx, t.name(), name, false); err != nil {
 		return Guest{}, errors.Join(err, removeFile(v.disposableMark(guestRun(repo, run)))) // Tart clones whole or not at all
 	}
 	address, _, err := v.boot(ctx, name, v.at.Bounds.Boot)
@@ -928,7 +1138,7 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.restedMark(name)))
+	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.record(name)), removeFile(v.restedMark(name)))
 }
 
 // discardRun discards the guest that all has of run, as guestRun names it, then its disposableMark, which

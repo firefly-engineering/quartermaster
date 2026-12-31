@@ -64,7 +64,7 @@ One binary, several subcommands:
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] [--hold] <record-id>` | the program of the tab a ▶ opens on an `IN_REVIEW` record, or on a run to review before it is published: tuicr on its PR, or on the run's change, then the comments to the worker, or a merge, or the publish, asked for. `--hold` keeps a failure or a warning on screen until enter ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
-| `worklog environment prepare <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, and print what it did ([§9.2], [ADR 0032]) |
+| `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
 | `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
@@ -3060,38 +3060,41 @@ is not configured, a project whose devshells are all flake references, and one t
 is in one. Each change of trunk's `flake.lock` needs one preparation on each machine.
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
-starts from is made ahead, by `worklog environment prepare <name> [<owner/repo>]`, as it takes
+starts from is made ahead, by `worklog environment prepare [--from-scratch] <name> [<owner/repo>]`, as it takes
 minutes. With no project it prepares every one the config lists that names the environment, one's failure stopping
 no other's, and names each owner's table (`<owner>/*`) that does too, and `[projects] environment` when it does, whose other projects it cannot list. A
 project that does not name the environment is refused, as no run would use its template, unless an open run of
 it was claimed there before the project moved ([§3]): that run's later agents still start from it. Such a
 project is prepared only when it is named, as the wait's line does. It prints
-a line for each thing made, found or deleted, makes nothing that is there already, and removes what it
+a line for each thing made, found or deleted, with the time that making it took, its size on the disk and the image before it when it was made from that, and one for how long each phase took: asking the builder,
+building the installer and the system, installing, copying the system, each boot, a clone, sending trunk, `nix develop`, with what the guest's network received meanwhile, and collecting
+what is no longer used, with what that received too. It makes nothing that is there already, and removes what it
 half made when it fails or is interrupted, and what one that was killed left, the links that keep an
 installer image and a system in the nix store included; of these, one that cannot be deleted is told of and left. A project with no checkout or no `flake.lock` is refused before
 the base is built. It has three kinds of machine, all in Tart's local list:
 
 - The **base**, `qm-vm-base-…`, one for each `base`, key and `disk_gb`, and for each way the worklog has
   had of installing one: nix builds devbox's installer image with the public key in it, and the system of the
-  whole configuration ([§3]). An empty machine booted with the image attached installs devbox's small system and
+  whole configuration ([§3]). This is a base from scratch; one is otherwise made from the base before it (below). An empty machine booted with the image attached installs devbox's small system and
   powers off. It is booted, sent the whole system (`nix copy`, as root, whom only the installer's system lets in), and set to
   boot it from then on (`switch-to-configuration boot`). It is then booted again, and one that does not answer over
   ssh, booted another system, has a sudo that asks its user for a password, or has an sshd that takes passwords, is not kept, and the error says which.
   That sshd is asked (`sshd -T -C`) what holds for `ssh_user`, for root and for an account of no name in particular (`nobody`), connecting as the worklog does, so
   its `Match` blocks count. One that takes passwords only for another account, or from or to another address, is not caught.
   From one that is fit, the installer's system is removed, as it lets root in and takes passwords: its generation, its entry in the boot menu, and
-  `/etc/nixos/configuration.nix`, which a `nixos-rebuild` with no flake would build.
+  `/etc/nixos/configuration.nix`, which a `nixos-rebuild` with no flake would build. What nothing uses any more is then collected from its store.
   When the flake does not provide the installer or the system, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
 - A **template**, `qm-vm-template-…`, one for each project, base and hash of the `flake.lock` at the trunk of
   its main checkout (the hash playpen's devshell cache uses): a clone of the base, sent that trunk by a `git
-  push` over ssh, in which `nix develop` ran once (with `--no-pure-eval` for a project with `devenv = true`, [§3]), then stopped, its machine id emptied last so that each guest makes its own as it boots. The devshell is entered as a nix profile, `~/devshell`, outside
+  push` over ssh, in which `nix develop` ran once (with `--no-pure-eval` for a project with `devenv = true`, [§3]), then stopped. The devshell is entered as a nix profile, `~/devshell`, outside
   the clone, so a garbage collection in the template or a guest keeps it. The programs on its `PATH` are listed there and then, and
   kept in `vm/programs/` ([§3]); a template made before they were is made again. It holds no agent and no credential, and
-  shares no directory with the host. Once trunk has another `flake.lock`, a preparation, or the end
-  of a guest, deletes the old template, unless a guest is cloned from it. Trunk is read again for that, as
-  it may have moved while the template was made: the one made for the older lock then goes, and the preparation says so. A guest that is gone is stopped
+  shares no directory with the host. Once trunk has another `flake.lock` and the project a template for it, a preparation, or the end
+  of a guest, deletes the old template, unless a guest is cloned from it; until then it is kept, as the new one is made from it. So is, and is named, one of another base
+  whose disk, key, `ssh_user` or way of installing differs, as another environment may use it and could not make its next from the new one. Trunk is read again for that, as
+  it may have moved while the template was made: the preparation says so, and the one made for the older lock goes once there is one for the newer. A guest that is gone is stopped
   even when its project's trunk can no longer be read: the old templates are then left to the next preparation. One of another base but the same `flake.lock` is kept
   and named, as another environment may use it; so is an old base, which is yours to `tart delete`.
 - A run's **guest**, `qm-vm-run-…`, a clone of its project's template, started with no window, which
@@ -3103,11 +3106,30 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   checkout made on the host (told by `.<name>.making` beside it), before the run gets another, or by a `refresh` (*Sweep*, below). With no template ready it is refused, naming the command to run: nothing is built inline.
   The run waits for it ([§3]).
 
-A base or a template is made as `qm-vm-new-…` and cloned to its name once whole. No machine whose name
+**An image is made from the one before it**, a base or a template, so that a preparation transfers what changed:
+
+- A new **base** is a clone of the last base made with the same `disk_gb`, key, `ssh_user` and way of installing, whatever its `base`. It is
+  sent the new system, of which only the paths it lacks go over (`nix copy` as `ssh_user`, received by a `nix-daemon` under `sudo`, as root is let in no more),
+  and from there is treated as one just installed: switched, booted, checked and collected. No installer is built or run.
+- A new **template** is a clone of the project's last one, of any base of that kind. When its system is not the new base's, it is switched to that as a base is, with the same checks; when the host can no longer
+  build the very system the base has, the template is made from the base instead, and the preparation says why. The project's clone is removed and trunk sent
+  anew, `nix develop` runs, the older generations of `~/devshell` are deleted and the store is collected. That takes the flake's inputs too, which no
+  profile holds, so the devshell is then entered once more, evaluated with no cache, which brings them back for the guests.
+- So each holds one generation of its system, one devshell, and no path that only an older one needed. **Reset** in every base and template, as the last thing: the journal, `/tmp`, `/var/tmp` and the
+  machine id, which is emptied so that each clone makes its own as it boots. Files that cannot be deleted, or a trim that is refused, do not fail the preparation, which says so. **Carried on** from one to the next: the ssh host keys, the rest of `/var` (users' ids, network leases) and, in a template, the user's
+  home outside the clone (nix's caches, what a shell hook wrote there). It holds no path built only on the way to a devshell, which one from scratch may.
+- After ten such steps in a row the next base is installed, or the next template made from its base. The guest trims its disk after the collection, but whether the Mac gets that space back was not measured: the size printed for each image tells.
+- `--from-scratch` makes the base with the installer and the templates from that base, whatever is there: an image of the same name is replaced, at once, when the new one is whole
+  (`tart clone --overwrite`). A step that rests on the image before, and fails, is an error that names both that image and this flag; nothing falls back to it by itself.
+  Sending trunk and entering its devshell are the project's, so their failures name neither.
+- A new base has another name, so a project needs a new template, made cheaply from its last: a template's name always says the system it holds.
+- What makes an image fit to start from is kept in `vm/images/` under the state directory. One that an earlier worklog made has no entry; it gets one when a preparation finds its base current, and is no start before that.
+
+A base or a template is made as `qm-vm-new-…` and cloned to its name once whole, so the image it is made from is never changed. No machine whose name
 does not start with `qm-vm-` is ever changed, stopped or deleted, and Tart is told not to free
 space by deleting its cached images. ssh reads none of the developer's
 configuration, offers the environment's key alone and does not check the guest's host key. The locks
-and `tart run`'s logs are under `vm/` in the worklog's state directory.
+and `tart run`'s logs are also under `vm/` in the worklog's state directory.
 
 **A run in a guest.** The run's checkout on the host is made as a sandboxed run's is (step 3), and stays
 there: its tab opens in it, its record names it, and its reviewer reads it. No agent works in it. The

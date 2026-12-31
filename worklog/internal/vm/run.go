@@ -233,13 +233,13 @@ export PAGER=cat GIT_PAGER=cat JJ_PAGER=cat GH_PAGER=cat GH_PROMPT_DISABLED=1
 
 // evaluateLine is the line that evaluates the flake of repo in the clone it runs in, and enters its devshell
 // once, saved as the profile that inDevshell enters. devenv can find its directory only
-// under impure evaluation, which here sees nothing but the guest.
-func (v VM) evaluateLine(repo string) string {
-	impure := ""
+// under impure evaluation, which here sees nothing but the guest. options are more of nix's.
+func (v VM) evaluateLine(repo string, options ...string) string {
 	if v.cfg.Projects.Project(repo).IsDevenv() {
-		impure = "--no-pure-eval "
+		options = append([]string{"--no-pure-eval"}, options...)
 	}
-	return "nix develop " + impure + `--profile "$HOME/` + devshell + `" -c true`
+	words := strings.Join(append(options, "--profile"), " ")
+	return "nix develop " + words + ` "$HOME/` + devshell + `" -c true`
 }
 
 // inDevshell starts a line that runs a command in the devshell the guest entered last.

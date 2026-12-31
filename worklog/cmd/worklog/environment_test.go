@@ -27,7 +27,7 @@ list) on=$(cat "$vms.on" 2>/dev/null); sep='['
   [ "$sep" = '[' ] && printf '['; echo ']';;
 create) : > "$vms/$3";;
 get) echo '{"MACAddress":"0a:00:00:00:00:01"}';;
-clone) cp "$vms/$2" "$vms/$3";;
+clone) [ "$2" = --overwrite ] && shift; cp "$vms/$2" "$vms/$3";;
 delete) rm "$vms/$2";;
 set) ;;
 run) for last; do :; done
@@ -261,11 +261,14 @@ func TestEnvironmentPrepare(t *testing.T) {
 	if n := built(); n != 1 {
 		t.Errorf("note preflight ran nix %d times", n-1)
 	}
-	if out, _ := try(0, "environment", "prepare", "--config", cfg, "guest"); !strings.HasPrefix(out, "building the installer of path:/guests#agent\n") || !strings.HasSuffix(out, ": made\n") {
+	if out, _ := try(0, "environment", "prepare", "--config", cfg, "guest"); !strings.Contains(out, "\nbuilding the installer of path:/guests#agent: took ") || !strings.Contains(out, ": made in ") {
 		t.Errorf("prepare: %q", out)
 	}
 	if out, _ := try(0, "environment", "prepare", "--config", cfg, "guest"); !strings.HasSuffix(out, ": already there\n") || strings.Count(out, "\n") != 1 {
 		t.Errorf("prepare again: %q", out)
+	}
+	if out, _ := try(0, "environment", "prepare", "--config", cfg, "--from-scratch", "guest"); !strings.Contains(out, "\ninstalling path:/guests#agent: took ") || !strings.Contains(out, ": made in ") {
+		t.Errorf("prepare from scratch: %q", out)
 	}
 	if out, _ := try(1, "preflight", "--config", cfg); strings.Contains(out, missing) || !strings.Contains(out, "environment guest: harness claude: model_minter mint not found on PATH") {
 		t.Errorf("preflight after: %q", out)
@@ -326,4 +329,5 @@ repo = `+strconv.Quote(vault)+"\n")
 	}
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "guest", "o/r")
+	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "--from-scratch", "o/r")
 }

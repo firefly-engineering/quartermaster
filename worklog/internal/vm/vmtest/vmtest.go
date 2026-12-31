@@ -85,6 +85,8 @@ type State struct {
 	Exits map[string]int
 	// Says is what a line run in a guest, by a part of it, prints in place of running.
 	Says map[string]string
+	// Definition is what the guest's configuration says now: each has another system.
+	Definition string
 	// StopStatus is what a `tart run` that was stopped ends with, nil for status 0.
 	StopStatus error
 }
@@ -94,17 +96,24 @@ type Machine struct {
 	Name, State string // State is "running" or "stopped"
 	MemoryMB    string
 	DiskGB      string
+	Size        int    // what it takes on the disk, in GB
 	Installed   bool   // an installer ran in it, or in what it was cloned from
 	Copied      string // the system that nix copied to it
 	Boots       string // the one it was switched to, for its next boot; "" is the installer's
 	System      string // the one it booted last
 	Bootstrap   bool   // the installer's system is in it, to go back to
 	Project     bool   // it was sent a project
-	Warm        bool   // a devshell was entered in it
-	MACAddress  string
-	MachineID   string     // a clone has its source's, and one without makes its own as it boots
-	Home        string     // its user's home, with Real
-	exited      chan error // not nil while its `tart run` goes on
+	Lock        string // the project's flake.lock as it was sent
+	// Systems and Shells are the generations of its system and of its devshell, and Store what its nix store
+	// holds: those, and what Inputs gives.
+	Systems, Shells, Store []string
+	Received               int  // by its network, in bytes
+	Logs                   bool // it has logs and temporary files of its own
+	Warm                   bool // a devshell was entered in it
+	MACAddress             string
+	MachineID              string     // a clone has its source's, and one without makes its own as it boots
+	Home                   string     // its user's home, with Real
+	exited                 chan error // not nil while its `tart run` goes on
 }
 
 // Fake is the programs, safe for parallel use.
@@ -264,7 +273,7 @@ func (f *Fake) push(args []string) error {
 	if m == nil {
 		return refuse("no route to %s", to)
 	}
-	m.Project = true
+	m.Project, m.Lock = true, f.s.Lock
 	if m.Home == "" {
 		return nil
 	}
@@ -433,9 +442,34 @@ func (f *Fake) ssh(c command.Call) ([]byte, error) {
 			return nil, refuse("no such system")
 		}
 		m.Boots = m.Copied
-		if strings.Contains(line, "--delete-generations old") && strings.Contains(line, "rm -f /etc/nixos/configuration.nix") {
-			m.Bootstrap = false
+		generation(&m.Systems, m.Copied)
+		if strings.Contains(line, "--profile /nix/var/nix/profiles/system --delete-generations old") {
+			m.Systems = m.Systems[len(m.Systems)-1:]
+			if strings.Contains(line, "rm -f /etc/nixos/configuration.nix") {
+				m.Bootstrap = false
+			}
 		}
+		return nil, nil
+	case strings.Contains(line, "rx_bytes"):
+		return fmt.Appendln(nil, m.Received), nil
+	case strings.HasPrefix(line, `nix-env --profile "$HOME/devshell" --delete-generations old`):
+		m.Shells = m.Shells[len(m.Shells)-1:]
+		return nil, nil
+	case strings.HasPrefix(line, "sudo -n nix-store --gc"):
+		m.Store = slices.DeleteFunc(m.Store, func(path string) bool {
+			return path != m.System && !slices.Contains(m.Systems, path) && !slices.Contains(m.Shells, path)
+		})
+		return nil, nil
+	case line == "sudo -n rm -rf project":
+		m.Project = false
+		if m.Home != "" {
+			return nil, os.RemoveAll(filepath.Join(m.Home, "project"))
+		}
+		return nil, nil
+	case strings.HasPrefix(line, "sudo -n find /var/log/journal /tmp /var/tmp "):
+		m.Logs = false
+		return nil, nil
+	case strings.HasSuffix(line, "sudo -n fstrim /"):
 		return nil, nil
 	case strings.Contains(line, "/run/current-system"):
 		if m.System == "" || !strings.Contains(line, " = "+m.System+" ") {
@@ -453,6 +487,18 @@ func (f *Fake) ssh(c command.Call) ([]byte, error) {
 		return nil, refuse("no project")
 	}
 	m.Warm = m.Warm || enters
+	if strings.Contains(line, "nix develop ") && strings.Contains(line, `--profile "$HOME/devshell"`) {
+		if shell := Shell(m.Lock); !slices.Contains(m.Store, shell) {
+			m.Store = append(m.Store, shell, Inputs(m.Lock))
+			m.Received += 1_500_000
+		}
+		generation(&m.Shells, Shell(m.Lock))
+		// With its evaluation cached, nix asks for no input that a collection took.
+		if strings.Contains(line, "--option eval-cache false") && !slices.Contains(m.Store, Inputs(m.Lock)) {
+			m.Store = append(m.Store, Inputs(m.Lock))
+			m.Received += 200_000
+		}
+	}
 	if strings.Contains(line, "for d in $PATH") {
 		return []byte(strings.Join(f.s.Programs, "\n") + "\n"), nil
 	}
@@ -489,20 +535,46 @@ func (f *Fake) home(m *Machine, from string) error {
 	return nil
 }
 
-// copy is `nix copy … --to ssh-ng://root@<address>?… <path>`, which the installer's system alone lets in.
+// Shell and Inputs are the paths in a guest's store of the devshell of a project with that flake.lock, and of
+// what the flake is evaluated from, which no profile holds.
+func Shell(lock string) string  { return "/nix/store/shell of " + lock }
+func Inputs(lock string) string { return "/nix/store/inputs of " + lock }
+
+// generation makes path the last of a profile's, unless it is.
+func generation(profile *[]string, path string) {
+	if n := len(*profile); n == 0 || (*profile)[n-1] != path {
+		*profile = append(*profile, path)
+	}
+}
+
+// copy is `nix copy … --to ssh-ng://<user>@<address>?… <path>`: root is let in by the installer's system
+// alone, and in any other the user's nix-daemon must be root's, by a sudo that asks nothing.
 func (f *Fake) copy(args []string) error {
-	_, to, _ := strings.Cut(args[len(args)-2], "ssh-ng://root@")
-	address, _, _ := strings.Cut(to, "?")
+	_, to, _ := strings.Cut(args[len(args)-2], "ssh-ng://")
+	login, options, _ := strings.Cut(to, "?")
+	user, address, _ := strings.Cut(login, "@")
 	m := f.at(address)
-	if m == nil || !m.Installed || m.System != "" {
+	if m == nil || !m.Installed || f.s.LockedOut && m.System != "" || (user == "root") != (m.System == "") {
 		return refuse("cannot open connection to %s", to)
 	}
+	if user != "root" && (f.s.SudoAsks || !strings.HasSuffix(options, "&remote-program=sudo%20-n%20nix-daemon")) {
+		return refuse("lacks a signature by a trusted key")
+	}
 	m.Copied = args[len(args)-1]
+	if !slices.Contains(m.Store, m.Copied) {
+		m.Store = append(m.Store, m.Copied)
+	}
 	return nil
 }
 
-// System is the system of the whole configuration, in nix's store.
-func (f *Fake) System() string { return filepath.Join(f.store, "system") }
+// System is the system of the whole configuration as Definition has it, in nix's store.
+func (f *Fake) System() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.system()
+}
+
+func (f *Fake) system() string { return filepath.Join(f.store, "system"+f.s.Definition) }
 
 // nix makes the installer's image, or the whole system, in its store, and a link to it where --out-link
 // says.
@@ -512,7 +584,7 @@ func (f *Fake) nix(c command.Call) error {
 		return nil
 	}
 	if strings.HasSuffix(c.Args[len(c.Args)-1], ".config.system.build.toplevel") {
-		return os.Symlink(f.System(), c.Args[i+1])
+		return os.Symlink(f.system(), c.Args[i+1])
 	}
 	image := filepath.Join(f.store, "iso", "nixos.iso")
 	if err := os.MkdirAll(filepath.Dir(image), 0o755); err != nil {
@@ -537,6 +609,10 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 	case "get": // --format json <name>
 		args = args[2:]
 	}
+	overwrite := verb == "clone" && args[0] == "--overwrite"
+	if overwrite {
+		args = args[1:]
+	}
 	m := f.find(args[0])
 	if m == nil {
 		return nil, refuse("the specified VM %q does not exist", args[0])
@@ -545,14 +621,20 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 	case "get":
 		return json.Marshal(m)
 	case "clone":
-		if f.find(args[1]) != nil {
+		old := f.find(args[1])
+		if old != nil && !overwrite {
 			return nil, refuse("VM %q already exists", args[1])
 		}
 		to := *m
+		to.Systems, to.Shells, to.Store = slices.Clone(m.Systems), slices.Clone(m.Shells), slices.Clone(m.Store)
 		to.Name, to.State, to.exited = args[1], "stopped", nil
 		to.MACAddress = f.mac()
 		if err := f.home(&to, m.Home); err != nil {
 			return nil, err
+		}
+		if old != nil {
+			*old = to
+			return nil, nil
 		}
 		f.s.Machines = append(f.s.Machines, to)
 	case "set": // <name> --memory <MB>
@@ -620,6 +702,7 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 	if !f.s.OldBoot {
 		m.System = m.Boots
 	}
+	m.Logs = true
 	if m.MachineID == "" {
 		f.ids++
 		m.MachineID = fmt.Sprint("id ", f.ids)

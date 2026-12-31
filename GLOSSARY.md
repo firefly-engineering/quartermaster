@@ -189,12 +189,12 @@ some, and a project lists those it accepts, in order.
 ## Base
 
 What the **templates** of a `vm` **environment** are cloned from: a virtual machine installed once, from
-the image nix builds of the configured reference, then switched to that reference's whole
-configuration. It holds no project.
+the image nix builds of the configured reference, or cloned from the base before it, then switched to that
+reference's whole configuration. It holds no project.
 
 ## Template
 
-A clone of the **base** that holds one project's trunk and its devshell, entered once: one per project
+A clone of the **base**, or of the project's template before it, that holds one project's trunk and its devshell, entered once: one per project
 and `flake.lock`, kept stopped, and made ahead of any **run** by `worklog environment prepare`.
 A playpen on another **machine** has none: the project's devshell is built there ahead by the same command, and bosun's `template`
 event covers that wait too.
