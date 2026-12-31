@@ -51,7 +51,7 @@ func (e *Engine) LockEnvironment(ctx context.Context, name string) (func(), erro
 }
 
 // LockMachine is LockEnvironment on `machine-<name>.lock`, the lock of the configured machine called
-// name. A fresh dispatch takes those of every machine with a cap that it may go to, in the order of
+// name. A fresh dispatch takes those of every machine with a cap on it that it may go to, in the order of
 // their names, and keeps the chosen one's. A caller never holds one with any other but vault.lock, which
 // they come before.
 func (e *Engine) LockMachine(ctx context.Context, name string) (func(), error) {

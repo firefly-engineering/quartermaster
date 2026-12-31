@@ -224,3 +224,33 @@ developer with a Mac and a Linux machine could not start a playpen on the second
   playpen_command` is the executable of every playpen there, whatever its environment. A machine that names none looks an absolute
   command of this one up by its name, and a bare name as it is.
 - **A bare host there is not covered.** It types `command`, as before.
+
+## Amendment: a machine may cap one kind of isolation (2026-12-31)
+
+"Each machine has a cap" left one number for all its runs, while what a machine runs short of may be one kind's: each
+`vm` guest takes gigabytes of its memory, and a playpen takes next to none. One cap could not say "one `vm` run at a time, and
+several playpens". So, as the developer decided
+([#818](https://github.com/firefly-engineering/quartermaster/issues/818)):
+
+- **A machine may cap a kind of isolation, beside its total**: `max_by = { vm = 1 }`, in its table. A run needs a place under
+  both. The cap stays on the machine, where this record put it, so `environment.<name>.max` stays deprecated. Bringing that one back
+  was refused, and so was modelling memory as a resource the kinds draw from, which is more than this needs.
+- **A cap never changes how a run is isolated.** When the kind a run would get is full, the machine is full for that run, which
+  goes to another machine of its pool or waits. It is not given the next isolation its project accepts, so none
+  goes to the bare host because `vm` is busy. The cost: a project that accepts `vm`, then `playpen`, waits although
+  `playpen` has room.
+- **A reviewer counts against the `playpen` cap as it does against the total**: it holds a place, and is never held back.
+  A kind's cap does not hold back a later stage's agent or a run sent back either, so a kind may go over its cap by those. The
+  total still holds back a run the developer sends back, as before.
+
+The cost: **a kind's cap counts runs with an agent at work, as the total does, and not the guests that are up.** A guest whose
+run is under review, waits for its publisher, or waits on the developer with its tab open is up and holds no `vm` place (its reviewer holds a
+`playpen` one). So with `vm = 1` a second `vm` run may start beside it, and both guests take the machine's memory.
+That idle guests hold no place was decided for an environment's cap in
+[#754](https://github.com/firefly-engineering/quartermaster/issues/754), and is kept here. Whether a `vm` place should last as long
+as its guest is up is left open, as a question of its own.
+
+One choice was settled with the implementation, whose pull request put it to the developer, and stands from its merge: **a run
+whose environment is configured no longer counts under every kind's cap**, as its record keeps the environment's name and not its kind. Were it counted
+under none, a `vm` environment renamed while a guest works would let one more start. The cost is a needless wait for a kind
+the run is not of, until its environment's table is back or its agent ends.

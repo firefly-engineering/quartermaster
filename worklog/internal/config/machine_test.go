@@ -44,7 +44,7 @@ isolation = ["playpen"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "set machine.ash.max instead (nothing reads it)") {
+	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "set machine.ash.max instead (nothing reads it), or machine.ash.max_by.playpen to cap") {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}
 	for _, c := range []struct {
@@ -317,6 +317,9 @@ func TestMachineErrors(t *testing.T) {
 		"one host twice":                     {"[machine.x]\nrex = \"shirka\"\n", `machine."shirka" is that host already`},
 		"a flag for a host":                  {"[machine.x]\nrex = \"-S\"\n", "want the label of a rex host"},
 		"negative max":                       {"[machine.x]\nrex = \"x\"\nmax = -1\n", "max is -1"},
+		"a cap of an unknown kind":           {"[machine.x]\nrex = \"x\"\nmax_by = { gpu = 1 }\n", `machine."x".max_by: "gpu" is not an isolation the worklog knows; want one of playpen, vm, host`},
+		"a negative cap of a kind":           {"[machine.x]\nrex = \"x\"\ncapabilities = [\"vm\"]\nmax_by = { vm = -1 }\n", `machine."x".max_by.vm is -1`},
+		"a cap of a kind not offered":        {"[machine.x]\nrex = \"x\"\ncapabilities = [\"host\"]\nmax_by = { vm = 1 }\n", `machine."x".max_by.vm: the machine does not offer vm`},
 		"a harness by its name":              {"[harness.linux]\nkind = \"omp\"\n", `"linux" is a capability of a machine already`},
 		"unknown machine":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"elm\"]\n", `projects."o/r".pool: "elm" names no [machine.elm] table`},
 		"a machine twice":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"ash\"]\n", `"ash" is listed twice`},
@@ -365,5 +368,17 @@ func TestMachineErrors(t *testing.T) {
 	}
 	if _, err := Load(Options{Home: home, Config: write(t, bare+"[projects.\"o/r\"]\nisolation = [\"playpen\"]\n")}); err == nil || !strings.Contains(err.Error(), "a playpen, which its isolation accepts, can run") {
 		t.Errorf("err %v, want no channel for its playpen", err)
+	}
+}
+
+// A machine's cap for a kind goes with it to its placement.
+func TestMachineMaxBy(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, pools+"[machine.ash.max_by]\nplaypen = 1\nhost = 0\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := cfg.Candidate("ash"); m.Max != 2 || !maps.Equal(m.MaxBy, map[string]int{"playpen": 1, "host": 0}) {
+		t.Errorf("max %d, by kind %v", m.Max, m.MaxBy)
 	}
 }

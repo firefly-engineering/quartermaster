@@ -26,6 +26,9 @@ type Machine struct {
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring it
 	// to, whatever their environments; 0 is no cap.
 	Max int `toml:"max"`
+	// MaxBy is, by the kind of environment, the same for the runs in one of that kind alone, beside Max: a
+	// run needs a place under both. A kind with no entry, or 0, has no cap of its own.
+	MaxBy map[string]int `toml:"max_by"`
 	// WorkspaceRoot is the directory there that holds its runs' checkouts, as Dispatch.WorkspaceRoot is on
 	// this machine, whose own table has none: an absolute path, as nothing here knows that machine's home.
 	// A dispatch there is refused without it.
@@ -277,7 +280,7 @@ func (c Config) Candidate(name string) placement.Machine {
 	if len(declared) == 0 {
 		declared = all
 	}
-	out := placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, Answers: true}
+	out := placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, MaxBy: m.MaxBy, Answers: true}
 	if m.Rex != "" {
 		out.Only = map[string][]string{}
 		for _, kind := range BuiltElsewhere() {
@@ -352,6 +355,18 @@ func validateMachines(cfg Config) error {
 		}
 		if err := validateMachineHarnesses(cfg, at, m); err != nil {
 			return err
+		}
+		kinds := slices.Sorted(maps.Keys(m.MaxBy))
+		if err := oneOf(at+".max_by", "an isolation", kinds, environment.Kinds()); err != nil {
+			return err
+		}
+		for _, kind := range kinds {
+			switch {
+			case m.MaxBy[kind] < 0:
+				return fmt.Errorf("%s.max_by.%s is %d: want 0 (no cap) or more", at, kind, m.MaxBy[kind])
+			case !slices.Contains(m.Capabilities, kind):
+				return fmt.Errorf("%s.max_by.%s: the machine does not offer %[2]s: add it to its capabilities, or leave the key out", at, kind)
+			}
 		}
 	}
 	if len(cfg.Machine) > 0 {
@@ -449,8 +464,8 @@ func deprecatedMax(cfg Config) []string {
 		if main != "" {
 			does = "nothing reads it"
 		}
-		out = append(out, fmt.Sprintf("environment.%s.max is deprecated: a machine's cap takes its place, whatever the environments there; set machine.%s.max instead (%s)",
-			name, cmp.Or(main, "<name>"), does))
+		out = append(out, fmt.Sprintf("environment.%[1]s.max is deprecated: a machine's cap takes its place, whatever the environments there; set machine.%[2]s.max instead (%[3]s), or machine.%[2]s.max_by.%[4]s to cap the runs in a %[4]s alone",
+			name, cmp.Or(main, "<name>"), does, cfg.Environment[name].Kind))
 	}
 	return out
 }

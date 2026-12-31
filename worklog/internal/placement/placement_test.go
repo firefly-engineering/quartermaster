@@ -2,6 +2,7 @@ package placement
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -10,12 +11,26 @@ import (
 func TestChoose(t *testing.T) {
 	t.Parallel()
 	allows := map[string]environment.Allows{"playpen": {}, "vm": {Nix: true}, "host": environment.Host}
+	runs := func(ids []string) (out []Run) { // "x" is a run of no known isolation, "x vm" one in a vm
+		for _, id := range ids {
+			id, kind, _ := strings.Cut(id, " ")
+			out = append(out, Run{ID: id, Isolation: kind})
+		}
+		return out
+	}
 	linux := func(name string, max int, running ...string) Machine {
-		return Machine{Name: name, Capabilities: []string{"linux", "x86_64", "nix", "host"}, Max: max, Running: running, Answers: true}
+		return Machine{Name: name, Capabilities: []string{"linux", "x86_64", "nix", "host"}, Max: max, Running: runs(running), Answers: true}
 	}
 	mac := func(name string, max int, running ...string) Machine {
-		return Machine{Name: name, Capabilities: []string{"macos", "aarch64", "nix", "playpen", "host", "claude"}, Harnesses: []string{"claude"}, Max: max, Running: running, Answers: true}
+		return Machine{Name: name, Capabilities: []string{"macos", "aarch64", "nix", "playpen", "host", "claude"}, Harnesses: []string{"claude"}, Max: max, Running: runs(running), Answers: true}
 	}
+	// tart offers a vm too, and caps each kind by itself.
+	tart := func(name string, max int, by map[string]int, running ...string) Machine {
+		m := mac(name, max, running...)
+		m.Capabilities, m.MaxBy = append(m.Capabilities, "vm"), by
+		return m
+	}
+	one := map[string]int{"vm": 1}
 	silent := func(m Machine) Machine { m.Answers = false; return m }
 	either := []string{"playpen", "host"}
 	lacks := func(m Machine, missing ...string) Machine {
@@ -25,6 +40,7 @@ func TestChoose(t *testing.T) {
 		}
 		return m
 	}
+	guests, boxes := []string{"vm", "playpen"}, []string{"playpen"}
 	broken := func(m Machine) Machine { m.Broken = "no directory"; return m }
 	for name, c := range map[string]struct {
 		pool       []Machine
@@ -74,6 +90,22 @@ func TestChoose(t *testing.T) {
 			isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"omp"}}, want: Choice{"b", "host"}},
 		"a harness for one isolation alone": {pool: []Machine{{Name: "b", Capabilities: []string{"host", "playpen"}, Harnesses: []string{"agy", "claude"}, Only: map[string][]string{"host": {"claude"}}, Answers: true}},
 			isolations: []string{"host", "playpen"}, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"agy"}}, want: Choice{"b", "playpen"}},
+		"a kind at its cap": {pool: []Machine{tart("m", 0, one, "x vm", "y playpen")}, isolations: []string{"vm"},
+			none: "m is at its cap for vm (1/1): ^x", waits: true},
+		"a kind at its cap is not left for the next": {pool: []Machine{tart("m", 0, one, "x vm")}, isolations: guests,
+			none: "m is at its cap for vm (1/1): ^x", waits: true},
+		"nor for the host":                             {pool: []Machine{tart("m", 0, one, "x vm")}, isolations: []string{"vm", "host"}, none: "m is at its cap for vm (1/1): ^x", waits: true},
+		"another kind has room":                        {pool: []Machine{tart("m", 0, one, "x vm", "y vm")}, isolations: boxes, want: Choice{"m", "playpen"}},
+		"other kinds take no place of one":             {pool: []Machine{tart("m", 3, one, "x playpen", "y host")}, isolations: guests, want: Choice{"m", "vm"}},
+		"a run of no known kind takes a place of each": {pool: []Machine{tart("m", 0, one, "x")}, isolations: guests, none: "m is at its cap for vm (1/1): ^x", waits: true},
+		"and none of a kind with no cap":               {pool: []Machine{tart("m", 0, one, "x")}, isolations: boxes, want: Choice{"m", "playpen"}},
+		"a kind at its cap, elsewhere":                 {pool: []Machine{tart("m", 0, one, "x vm"), tart("n", 9, one, "y playpen")}, isolations: guests, want: Choice{"n", "vm"}},
+		"the total is reached first":                   {pool: []Machine{tart("m", 2, one, "x playpen", "y playpen")}, isolations: guests, none: "m is at its cap (2/2): ^x, ^y", waits: true},
+		"the total and the kind's are reached":         {pool: []Machine{tart("m", 2, one, "x vm", "y playpen")}, isolations: guests, none: "m is at its cap (2/2): ^x, ^y, and at its cap for vm (1/1): ^x", waits: true},
+		"free slots are the lower of the two":          {pool: []Machine{tart("m", 9, one), tart("n", 3, nil)}, isolations: guests, want: Choice{"n", "vm"}},
+		"free slots of the run's kind alone":           {pool: []Machine{tart("n", 3, nil), tart("m", 9, one, "x vm")}, isolations: boxes, want: Choice{"m", "playpen"}},
+		"a kind's cap of 0 is none":                    {pool: []Machine{tart("m", 0, map[string]int{"vm": 0}, "x vm")}, isolations: guests, want: Choice{"m", "vm"}},
+		"the harness says how, whatever is full":       {pool: []Machine{tart("m", 0, one, "x vm")}, want: Choice{Machine: "m"}},
 		"no harness of the run's": {pool: []Machine{mac("m", 0)}, isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"claude"}},
 			none: "no machine of its pool can take it: m has no harness the run may start on in playpen, and leaves its boundary for host only when the project's own needs ask it"},
 		"no harness, which says how":          {pool: []Machine{mac("m", 0)}, harnesses: map[string][]string{"": {"omp"}}, none: "no machine of its pool can take it: m has no harness the run may start on"},

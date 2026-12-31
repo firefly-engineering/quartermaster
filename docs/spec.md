@@ -144,6 +144,7 @@ kind = "host"
 [machine.ash]                   # a name of your own; with no `rex` it is this machine, the one the worklog runs on
 capabilities = ["macos", "aarch64", "nix", "playpen", "host", "claude"]  # what it has, as declared; `worklog preflight` checks it
 max = 3                         # optional: the most runs with an agent running there at once; 0 or absent is no cap
+max_by = { playpen = 2 }        # optional: the same for the runs of one kind of isolation, beside `max`
 
 [machine.shirka]
 rex = "shirka"                  # the label of a rex host
@@ -466,7 +467,7 @@ the reviewer runs on the channels whose harness playpen can run, whatever a harn
 The project's `needs` are not asked of it. No key chooses its environment.
 
 `max`, for any kind, is deprecated: a machine's `max` (below) takes its place, and nothing reads it once a
-`[machine.<name>]` is this machine; `worklog config check` and `refresh` warn of each, naming the machine's.
+`[machine.<name>]` is this machine; `worklog config check` and `refresh` warn of each, naming the machine's `max` and `max_by`.
 Until then it caps the runs with an agent running in the environment, whatever their projects:
 the records bosun's caps count ([bosun.md](bosun.md#dispatch)). A `fresh` dispatch over it is refused
 before anything is made, naming the runs that hold the places. Such dispatches are made one at a
@@ -531,7 +532,13 @@ reaches it, absent for this machine, which one table at most is; for any other i
 absolute path of the directory there that holds its runs' checkouts; its `capabilities`, declared, and only ever checked, never
 added to; and `max`, the most runs with an agent running there, whatever their environments and projects,
 counted as an environment's are. A reviewer always works on this machine and holds a place there, none on its
-run's. A project's `pool` lists the machines its runs may go to, and its `isolation` the kinds of environment it accepts,
+run's. Its `max_by` caps the same runs by the kind of isolation, `playpen`, `vm` or `host`, as
+`max_by = { vm = 1 }`: a run needs a place under both, and a kind left out, or 0, has no cap of its own. A run counts under the
+kind it works in there, whatever named it, its project's `isolation`, its environment or its harness's `sandbox`, and a
+reviewer under `playpen`. One whose environment is configured no longer counts under every kind's cap, as its kind is not
+known, until its table is back or its agent ends. As `max`, these count runs with an agent at work, not guests that are up: with
+`vm = 1`, a guest whose run is being reviewed, waits for its publisher, or waits on you with its tab open is up and holds no `vm` place, so a second
+`vm` run may start beside it, and take its memory too. A kind's cap refuses new `fresh` dispatches alone: no reviewer, no agent of a later stage and no run sent back. A project's `pool` lists the machines its runs may go to, and its `isolation` the kinds of environment it accepts,
 preferred first; each is inherited from the owner's table and replaced whole, and a project that names an
 `environment` of its own and no `isolation` accepts that one's kind alone, whatever its owner's says. With no `pool`, or an empty one, that is this
 machine, by its table when it has one, whose capabilities and cap then hold for every such project. With
@@ -553,18 +560,22 @@ A `fresh` dispatch chooses the machine and the isolation, before the channel and
    to the host: where a boundary gives those, a label it does not satisfy, or a harness it cannot run, makes
    the machine unfit instead. A label may still choose another machine, and one that offers only `host` then
    runs it bare. A project with a GitHub identity is never given `host` ("Identities", below). When none can, the dispatch fails, and says of each what it lacks.
-3. **Which of them is free:** a machine at its cap is passed over, and so is one whose rex server does not
+3. **Which of them is free:** a machine at its cap is passed over, whether `max` or that of the isolation the run would
+   get there, and so is one whose rex server does not
    answer within ten seconds, or whose preflight fails: its `workspace_root` is not there, or it lacks something
    it declares that the run needs, a need, its isolation or every harness the run may start on. A lack the run does not
    need holds nothing back, and a boundary that is gone is waited for, never left for the host. This machine is
-   looked at in the same way when it has a name. The one with the most free slots takes the run, the first in the pool's order
-   when several have as many, and one with no `max` counts as the freest. When none is free the dispatch
+   looked at in the same way when it has a name. A cap never changes how a run is isolated: with its kind full, a
+   machine is full for the run, which does not take the next isolation its project accepts there, and the machine still takes
+   runs of its other kinds. When the harness alone says the isolation, that kind's cap is asked once the harness is chosen, and a
+   dispatch over it waits. The one with the most free slots, the lower of what the two caps leave the run, takes it, the first in the pool's order
+   when several have as many, and one with neither cap on the run counts as the freest. When none is free the dispatch
    is refused with `no machine of its pool is free`, or, for a record with a checkout left, `the machine with
-   its checkout is not free`, naming the runs in the way: that is a wait, and bosun
+   its checkout is not free`, naming each machine, the kind when it is that one's cap, the count against it and the runs in the way: that is a wait, and bosun
    tells it from a failure ([bosun.md](bosun.md#caps)).
 
 The machine's name goes on the record as `machine` ([§4.5]), and the run stays there: a run sent back goes to its own
-machine, whose cap alone is asked, and a new `fresh` dispatch of a record with a checkout left goes to the
+machine, whose `max` alone is asked, and a new `fresh` dispatch of a record with a checkout left goes to the
 machine that has it, in the pool still or not and whatever else its project's table says by now, and is
 refused when that one can no longer take it. A run whose
 machine is configured no longer cannot be sent back, and counts as one on this machine meanwhile.
@@ -721,7 +732,8 @@ After merging, each of these is a load error:
 - a project's or owner's `environment`, or `[projects] environment`, names no `[environment.<name>]`, or its `needs` has one that is
   no capability;
 - a `[machine.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `rex` with whitespace or that starts
-  with `-`, an unknown or repeated capability, or a negative `max`; two have the same `rex`, or none; it has a `playpen_command` and no `rex`, or one that has whitespace or is a path that is not absolute; it has a `harness` table and no `rex`, or one that
+  with `-`, an unknown or repeated capability, a negative `max`, or a `max_by` with an unknown kind, a negative value or a kind
+  that its `capabilities` leave out; two have the same `rex`, or none; it has a `playpen_command` and no `rex`, or one that has whitespace or is a path that is not absolute; it has a `harness` table and no `rex`, or one that
   names no `[harness.<name>]` or one of a kind other than `claude` or `antigravity`, whose `sandbox_command` has whitespace or is a path that is not absolute, or whose `sandbox_toolchain` has one that is not; or, with a machine
   configured, a harness has the name of another capability;
 - a `[profile.<name>]` has a name that does not match `[a-z][a-z0-9_-]*` or is `none` or `off`, no `projects`, or
@@ -1881,7 +1893,8 @@ before `vault.lock`, and is never held with `run.lock`: a run the publisher send
 ([§9.2]) is dispatched under `run.lock`, and is not refused at the cap, as a later stage's agent is not. Any other dispatch takes neither.
 
 A `fresh` dispatch to configured machines holds locks of theirs instead, `machine-<name>.lock`. It asks which
-machines answer with none held. Then it takes the lock of each that could take the run and has a `max`, in
+machines answer with none held. Then it takes the lock of each that could take the run and has a `max`, or a `max_by` for the
+isolation the run would get there (for any, when the choice does not know it), in
 the order of their names, with the same second look at its record, counts the runs there, and chooses. It
 keeps the chosen machine's lock alone, from before its channel and its preflight until its record is claimed,
 or it fails. So a machine that filled up meanwhile is passed over for another that is free. A dispatch waits

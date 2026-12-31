@@ -262,6 +262,128 @@ func TestFreshMachinesBusy(t *testing.T) {
 	}
 }
 
+// isolatedIn makes record id a run at work on ash, claimed in the environment called claimed.
+func (f *fixture) isolatedIn(t *testing.T, id, claimed string) {
+	t.Helper()
+	f.running(t, id)
+	f.set(t, id, func(r *record.Record) { r.Environment, r.Machine = claimed, "ash" })
+}
+
+// A machine whose cap for the kind a run would get is reached is full for it, and the run takes neither the next
+// isolation its project accepts nor anything made: it goes to another machine, or waits. The machine
+// takes runs of its other kinds meanwhile.
+func TestFreshKindCap(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	f.pooled(t)
+	f.d.Config.Account = minted // so that shirka can take it
+	f.members(t)
+	f.isolatedIn(t, "r-1", environment.None)
+	f.machine("ash", func(m *config.Machine) { m.MaxBy = map[string]int{config.KindHost: 1} })
+	f.isolated([]string{"ash"}, config.KindHost, config.KindPlaypen)
+	before := f.records(t)
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), vocab.MachinesBusy+": ash is at its cap for host (1/1): ^r-1") || f.started() || f.records(t) != before {
+		t.Errorf("err %v, started %v, want a wait", err, f.started())
+	}
+	f.isolated([]string{"ash", "shirka"}, config.KindHost, config.KindPlaypen)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); errors.Is(err, ErrBusy) || err == nil || !strings.Contains(err.Error(), "on machine shirka: ") {
+		t.Errorf("err %v, want it to go to shirka", err)
+	}
+	f.isolated([]string{"ash"}, config.KindPlaypen)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatalf("of another kind: %v", err)
+	}
+	if r := f.rec(t, "r-11"); r.Machine != "ash" || r.Environment != environment.BySandbox {
+		t.Errorf("on %q in %q", r.Machine, r.Environment)
+	}
+}
+
+// When the harness alone says how a run is isolated, that kind's cap holds all the same.
+func TestFreshKindCapByHarness(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t)
+	f.pooled(t)
+	f.members(t)
+	f.isolated([]string{"ash"})
+	f.isolatedIn(t, "r-1", environment.BySandbox)
+	f.machine("ash", func(m *config.Machine) { m.MaxBy = map[string]int{config.KindPlaypen: 1} })
+	before := f.records(t)
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "ash is at its cap for playpen (1/1): ^r-1") || f.started() || f.records(t) != before {
+		t.Errorf("err %v, started %v, want a wait", err, f.started())
+	}
+	f.isolatedIn(t, "r-1", environment.None)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Errorf("with the place free: %v", err)
+	}
+}
+
+// A run on another machine's host that is under review holds a place of this machine's playpens, over their
+// cap or not, and a stage or a run sent back is not refused at a kind's cap.
+func TestKindCapHoldsBackFreshRunsAlone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	f.pooled(t)
+	f.members(t)
+	f.isolated([]string{"ash"}, config.KindPlaypen)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "r-11", func(r *record.Record) {
+		r.State, r.Phase, r.Gate, r.Summary = note.Waiting, record.PhaseRefused, "size", record.RefusedPrefix+" size: too large"
+	})
+	f.machine("ash", func(m *config.Machine) { m.MaxBy = map[string]int{config.KindPlaypen: 1} })
+	f.isolatedIn(t, "r-1", environment.None)
+	f.set(t, "r-1", func(r *record.Record) { r.Machine, r.Phase, r.Stage = "shirka", record.PhaseReview, record.StageReview })
+	if _, err := f.d.DispatchItem(t.Context(), date, "r-2", Fresh, ""); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "ash is at its cap for playpen (1/1): ^r-1") {
+		t.Errorf("err %v, want the reviewer counted", err)
+	}
+	// Nor does it wait for a dispatch that holds the machine for its count.
+	unlock, err := f.d.Engine.LockMachine(t.Context(), "ash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = f.d.SendBack(ctx, date, "r-11")
+	unlock()
+	if err != nil {
+		t.Errorf("sent back: %v", err)
+	}
+	f.isolatedIn(t, "r-2", environment.BySandbox)
+	ws, n := f.rec(t, "r-2").WS, len(env.Prepared())
+	write(t, filepath.Join(ws, "a.txt"), "a\n")
+	if _, err := f.d.Review(t.Context(), ReviewRun{ID: "r-2", Repo: "o/r", WS: ws, Environment: environment.BySandbox, Prompt: "Judge it."}); err != nil || len(env.Prepared()) != n+1 {
+		t.Errorf("a reviewer at the cap: %v", err)
+	}
+}
+
+// How a run holds its place: as it was claimed, by its harness when its record does not say, in a playpen
+// for a reviewer, and in no known way once its environment is gone.
+func TestIsolatedAs(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Environment: map[string]config.Environment{"guest": {Kind: config.KindVM}},
+		Harness: map[string]config.Harness{"boxed": {Sandbox: config.SandboxPlaypen}}}
+	for _, c := range []struct {
+		claimed, harness string
+		phase            record.Phase
+		want             string
+	}{
+		{"guest", "boxed", record.PhaseWorking, config.KindVM}, {"guest", "", record.PhaseReview, config.KindPlaypen},
+		{environment.BySandbox, "", "", config.KindPlaypen}, {environment.None, "boxed", "", config.KindHost},
+		{"", "boxed", "", config.KindPlaypen}, {"", "", "", config.KindHost}, {"gone", "", "", ""},
+	} {
+		r := &record.Record{AgentRun: record.AgentRun{WS: "/ws/o/r/issue-1", Environment: c.claimed, Harness: c.harness, Phase: c.phase}}
+		if got := isolatedAs(cfg, r); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+}
+
 // Whose places the runs hold: a run its own machine's, a reviewer this one's.
 func TestWorksOn(t *testing.T) {
 	t.Parallel()
@@ -280,21 +402,34 @@ func TestWorksOn(t *testing.T) {
 	}
 }
 
-// Two dispatches at once never take the last place of a machine together.
+// Two dispatches at once never take the last place of a machine together, nor that of a kind on one with no
+// other cap, whether the project or the harness says the kind.
 func TestFreshMachineCapRace(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.pooled(t, "needs:macos")
-	f.set(t, "batch", func(r *record.Record) { r.Labels = []string{"needs:macos"} })
-	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i, id := range []string{"r-11", "batch"} {
-		wg.Go(func() { _, errs[i] = f.d.DispatchItem(t.Context(), date, id, Fresh, "") })
-	}
-	wg.Wait()
-	if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), ErrBusy) {
-		t.Errorf("errors %v, want one refused at the cap", errs)
+	host := map[string]int{config.KindHost: 1}
+	for name, c := range map[string]struct {
+		max        int
+		by         map[string]int
+		isolations []string
+	}{
+		"in all": {1, nil, []string{config.KindHost}}, "of a kind": {0, host, []string{config.KindHost}}, "of the harness's kind": {0, host, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.pooled(t)
+			f.isolated([]string{"ash"}, c.isolations...)
+			f.machine("ash", func(m *config.Machine) { m.Max, m.MaxBy = c.max, c.by })
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			for i, id := range []string{"r-11", "batch"} {
+				wg.Go(func() { _, errs[i] = f.d.DispatchItem(t.Context(), date, id, Fresh, "") })
+			}
+			wg.Wait()
+			if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), ErrBusy) {
+				t.Errorf("errors %v, want one refused at the cap", errs)
+			}
+		})
 	}
 }
 
