@@ -275,3 +275,17 @@ Following from these, in the implementation, and the developer's to confirm on i
 Not taken: a `"*/*"` project table, which needs merge rules for every other key to solve this one; and a
 warning on a `fresh` dispatch that names no environment, which still runs it on the host, or a refusal, which
 breaks every config that names none today.
+
+## Amendment: an image is made from the one before it (2026-12-31)
+
+A changed guest or `flake.lock` remade the base from an empty disk and each template from the bare base, so all of it was
+transferred again ([#807](https://github.com/firefly-engineering/quartermaster/issues/807)). Now a base is a clone of the last base, switched
+to its own system, and a template a clone of the project's last. Following from this, in the implementation, and the developer's to confirm on its
+pull request:
+
+- **It passes what a fresh one passes, and is collected before it is kept.** The checks and the clean-up are the same code.
+  One that fails is an error, not a silent start from scratch, which would hide it behind minutes; `--from-scratch` is the way out.
+- **Ten steps, then one from scratch.** What a home and `/var` gather, and whether the Mac gets trimmed space back, are not known. The
+  number is a guess until sizes are seen, which each preparation prints.
+- **A new base still forces new templates.** They are cheap now, and a template's name keeps saying which system it holds.
+- **An old template outlives its lock until the next is made**, even when its last guest ends, since it is what the next is made from.

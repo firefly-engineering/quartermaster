@@ -78,6 +78,7 @@ func tail(s string) string {
 type machine struct {
 	Name  string
 	State string // "running", "suspended" or "stopped"
+	Size  int    // what its disk takes on this one, in GB, counting what it shares with its clones
 }
 
 const (
@@ -144,9 +145,14 @@ func (v VM) create(ctx context.Context, name string) error {
 	return v.change(ctx, []string{"create", "--linux"}, name, "--disk-size", strconv.Itoa(v.env.Disk()))
 }
 
-// clone makes to, a copy of from that shares its disk until either writes.
-func (v VM) clone(ctx context.Context, from, to string) error {
-	return v.change(ctx, []string{"clone", from}, to)
+// clone makes to, a copy of from that shares its disk until either writes. With replace, one called to is
+// there, and Tart puts the copy in its place at once.
+func (v VM) clone(ctx context.Context, from, to string, replace bool) error {
+	before := []string{"clone", from}
+	if replace {
+		before = []string{"clone", "--overwrite", from}
+	}
+	return v.change(ctx, before, to)
 }
 
 func (v VM) setMemory(ctx context.Context, name string) error {
@@ -206,14 +212,18 @@ func (v VM) ssh(ctx context.Context, address, line string) error {
 	return err
 }
 
-// copy sends the closure of path, in the host's store, to the store of the guest at address. It goes in as
-// root, which the installer's system lets in with the environment's key: what was built here has no
-// signature, and nix takes that from a user it trusts only.
-func (v VM) copy(ctx context.Context, address, path string) error {
+// copy sends what the store of the guest at address lacks of the closure of path, in the host's. What was
+// built here has no signature, and nix takes that from a user it trusts only, so root receives it: logged in
+// as, with the environment's key, by the installer's system alone (installed), and by sudo in any other.
+func (v VM) copy(ctx context.Context, address, path string, installed bool) error {
+	to, receiver := "root@"+address, ""
+	if !installed {
+		to, receiver = v.login(address), "&remote-program=sudo%20-n%20nix-daemon"
+	}
 	// Nix splits the variable at spaces, so the key, whose path may hold one, goes in the address.
 	key := strings.ReplaceAll(url.QueryEscape(v.env.SSHKey), "+", "%20")
 	_, err := v.call(ctx, "nix copy", v.at.Nix, []string{"NIX_SSHOPTS=" + strings.Join(sshOptions(), " ")},
-		"copy", "--quiet", "--no-check-sigs", "--to", "ssh-ng://root@"+address+"?ssh-key="+key, path)
+		"copy", "--quiet", "--no-check-sigs", "--to", "ssh-ng://"+to+"?ssh-key="+key+receiver, path)
 	return err
 }
 

@@ -249,12 +249,12 @@ func TestBuildFails(t *testing.T) {
 		"the switch":                    {func(s *vmtest.State) { s.Fail["switch-to-configuration"] = "boom" }, "to its whole configuration: ssh: boom", 0},
 		"a switch that did not take":    {func(s *vmtest.State) { s.OldBoot = true }, "it booted another system", 0},
 		"a system without the key":      {func(s *vmtest.State) { s.LockedOut = true }, "ssh: permission denied\none of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older", 0},
-		"the installer's system":        {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the installer's system from path:/guests#agent: ssh: boom", 0},
+		"the installer's system":        {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the systems before it from path:/guests#agent: ssh: boom", 0},
 		"a sudo that asks":              {func(s *vmtest.State) { s.SudoAsks = true }, "devbox must have sudo with no password", 0},
 		"a password for the user":       {func(s *vmtest.State) { s.Passwords = "devbox" }, "sshd must refuse passwords for devbox", 0},
 		"a password for root":           {func(s *vmtest.State) { s.Passwords = "root" }, "sshd must refuse passwords for root", 0},
 		"a password for others":         {func(s *vmtest.State) { s.Passwords = "nobody" }, "sshd must refuse passwords for nobody", 0},
-		"the machine id":                {func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, "resetting the machine id: ssh: boom", 1},
+		"the machine id":                {func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, "resetting the machine id: ssh: boom", 0},
 		"the reference":                 {func(s *vmtest.State) { s.Fail["nix flake metadata"] = "boom" }, "nix flake metadata: boom", 0},
 		"the push":                      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
 		"the devshell":                  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
@@ -567,7 +567,7 @@ func TestForeignMachinesAreRefused(t *testing.T) {
 		_, started := f.vm.start(name)
 		for what, err := range map[string]error{
 			"stop": f.vm.stop(t.Context(), name), "delete": f.vm.delete(t.Context(), name), "discard": f.vm.discard(t.Context(), name),
-			"clone": f.vm.clone(t.Context(), "qm-vm-base-1", name), "set": f.vm.setMemory(t.Context(), name),
+			"clone": f.vm.clone(t.Context(), "qm-vm-base-1", name, false), "set": f.vm.setMemory(t.Context(), name),
 			"create": f.vm.create(t.Context(), name), "run": started,
 		} {
 			if err == nil || !strings.Contains(err.Error(), "is not a machine of the worklog's") {
@@ -709,7 +709,7 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("with no list: %v", err)
 	}
 	f.build(t, "o/r")
-	if len(f.said) != 4 || !strings.Contains(f.said[1], "made before its programs were listed") {
+	if len(f.ours(templatePrefix)) != 1 || len(f.said) < 2 || !strings.Contains(f.said[1], "made before its programs were listed") {
 		t.Errorf("said %q", f.said)
 	}
 	if _, err := New(config.Config{Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}}}, "box", Paths{}); err == nil {
