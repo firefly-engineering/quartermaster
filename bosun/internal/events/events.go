@@ -1,9 +1,12 @@
 // Package events writes bosun's events as records (ADR 0018, ADR 0021): what bosun met in a tick
 // that only the developer can settle, such as a project's pass failing, a `max_in_review` hold, a
 // failed triage dispatch, a project's triage stopped, a project's template missing, a publish held for the signing agent, a machine
-// that does not answer, lacks what it declares or whose tokens are not renewed, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
+// that does not answer, lacks what it declares or whose tokens are not renewed, an environment's base that could not be prepared, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
+//
+// A project's template missing is the exception: while bosun has it prepared, the event asks nothing of the developer, and
+// says why the project's work is late and how the preparation stands (ADR 0036).
 //
 // The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, and
 // [Sink.Clear] for one they checked and found gone. A pass reports nothing for a condition it
@@ -16,6 +19,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -99,6 +103,10 @@ const (
 	MachineRenewal = "machine-renewal-"
 )
 
+// PrepareBase starts the kind of the event of the base of an environment that could not be prepared, before the
+// environment's name sanitised as [Project] does, with no repo: `prepare-base-<name>`.
+const PrepareBase = "prepare-base-"
+
 // BudgetAs starts the kind of the [Budget] event of an identity that is not the default one, before its name
 // sanitised as [Project] does, with no repo: `budget-as-<name>`. With no `as`, an identity's event could take the
 // id of a later occurrence of the default one's, `bosun-budget-again-2`.
@@ -173,12 +181,23 @@ type Event struct {
 	// Title is one line that states the event and what the developer can do about it. It is the
 	// item's title, and an event whose title is the same as the open record's is not written again.
 	Title string
+	Wait  Wait // of a [Template] event: what waits for what
+}
+
+// Wait is what the title of a [Template] event says.
+type Wait struct {
+	For   vocab.Unprepared
+	Items string // the issues and the records that wait, "" when the title names none
+	// First is the refusal that asks the developer for more than to prepare For, as a harness whose program its guests
+	// lack: For may be there already, and preparing it changes nothing. "" for any other.
+	First string
 }
 
 // Sink is what a pass reports its events to. *Recorder is one; [Discard] is the one that keeps
 // nothing.
 type Sink interface {
-	// Raise reports that the event holds. The first Raise of a kind and project in a tick is kept.
+	// Raise reports that the event holds. The first Raise of a kind and project in a tick is kept, with, of a
+	// [Template] event, what each other one waits for.
 	Raise(Event)
 	// Clear reports that the pass checked kind for repo and found it clear. A Raise of the same
 	// kind and project in the same tick wins, whichever came first.
@@ -211,6 +230,7 @@ type key struct {
 type Recorder struct {
 	out      io.Writer // where an event the note could not take goes; nil for nowhere
 	raised   map[key]Event
+	waits    []Wait // of the [Template] events raised, one for each thing waited for
 	cleared  map[key]bool
 	settled  []settling
 	swept    []sweeping
@@ -240,12 +260,40 @@ func New(out io.Writer) *Recorder {
 	return &Recorder{out: out, raised: map[key]Event{}, cleared: map[key]bool{}}
 }
 
-// Raise implements [Sink].
+// Raise implements [Sink]. A [TemplateMissing] of what the one kept is of adds what waits to it.
 func (r *Recorder) Raise(e Event) {
+	if e.Kind == Template {
+		e = r.wait(e)
+	}
 	k := key{e.Kind, e.Repo}
-	if _, ok := r.raised[k]; !ok {
+	if was, ok := r.raised[k]; !ok || e.Kind == Template && e.Wait.For == was.Wait.For {
 		r.raised[k] = e
 	}
+}
+
+// wait keeps what e waits for, and gives e with all that was raised to wait for the same.
+func (r *Recorder) wait(e Event) Event {
+	i := slices.IndexFunc(r.waits, func(w Wait) bool { return w.For == e.Wait.For })
+	if i < 0 {
+		r.waits = append(r.waits, e.Wait)
+		return e
+	}
+	was, first := r.waits[i], e.Wait.First
+	e = TemplateMissing(was.For, was.Items, e.Wait.Items)
+	e.Wait.First = cmp.Or(was.First, first)
+	r.waits[i] = e.Wait
+	return e
+}
+
+// Replace is a Raise that takes the place of an earlier one of its kind and project.
+func (r *Recorder) Replace(e Event) { r.raised[key{e.Kind, e.Repo}] = e }
+
+// Waits is what the [Template] events raised so far wait for, by project, each project's in the order raised. A
+// project may wait for several things, of which its event names one.
+func (r *Recorder) Waits() []Wait {
+	out := slices.Clone(r.waits)
+	slices.SortStableFunc(out, func(a, b Wait) int { return strings.Compare(a.For.Repo, b.For.Repo) })
+	return out
 }
 
 // Empty reports whether nothing was raised, cleared or settled: Flush would do nothing.
@@ -381,13 +429,7 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 		return nil
 	}
 	day, dayErr := notes.Day(ctx)
-	for _, s := range r.settled { // none when the day could not be read: it has no records
-		for _, i := range day.Items {
-			if n, _ := open(day, s.kind, i.Repo); n > 0 && s.gone(day.Items, i.Repo) {
-				r.Clear(s.kind, i.Repo)
-			}
-		}
-	}
+	r.settle(day) // nothing when the day could not be read: it has no records
 	for _, s := range r.swept {
 		for _, i := range day.Items {
 			name, ok := strings.CutPrefix(i.ID, "bosun-"+s.prefix)
@@ -438,6 +480,17 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// settle clears what each Settle says is gone, by the open records of day.
+func (r *Recorder) settle(day worklog.Day) {
+	for _, s := range r.settled {
+		for _, i := range day.Items {
+			if n, _ := open(day, s.kind, i.Repo); n > 0 && s.gone(day.Items, i.Repo) {
+				r.Clear(s.kind, i.Repo)
+			}
+		}
+	}
 }
 
 func (r *Recorder) write(ctx context.Context, notes Notes, day worklog.Day, e Event) error {
@@ -538,6 +591,9 @@ func summary(kind Kind) string {
 	if strings.HasPrefix(string(kind), PublishPrefix) {
 		return "cleared: the publish is held for a signature no more, or not for longer than the worklog's [refresh] held_after"
 	}
+	if strings.HasPrefix(string(kind), PrepareBase) {
+		return "cleared: the base is prepared, or no project needs it"
+	}
 	if strings.HasPrefix(string(kind), stalePrefix) {
 		return "cleared: the issue is no longer skipped for that reason"
 	}
@@ -605,12 +661,92 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 }
 
 // TemplateMissing is the event of the work of project u.Repo, a dispatch or the rework, response or rebase of a
-// run, waiting for u to be prepared for it: no tick ends that wait, unlike that of a full environment. Its
-// title holds u's command, by which vocab.UnpreparedIn tells u again.
-func TemplateMissing(u vocab.Unprepared) Event {
+// run, waiting for u to be prepared for it, by the developer unless BeingPrepared takes its place. Its title names
+// the issues and records of items, and holds u's command, by which vocab.UnpreparedIn tells u again, as do those of the two below.
+func TemplateMissing(u vocab.Unprepared, items ...string) Event {
+	w := Wait{For: u, Items: strings.Join(slices.DeleteFunc(items, func(i string) bool { return i == "" }), ", ")}
 	kind, name := u.Subject()
-	return Event{Kind: Template, Repo: u.Repo, Title: fmt.Sprintf("work in %s waits: %s %s is not prepared for it; run `%s`, the next tick retries",
-		u.Repo, kind, name, u.Command())}
+	return waiting(w, fmt.Sprintf("%s %s is not prepared for it; run `%s`, the next tick retries", kind, name, u.Command()))
+}
+
+// waiting is the [Template] event of w, for the reason why.
+func waiting(w Wait, why string) Event {
+	return Event{Kind: Template, Repo: w.For.Repo, Title: waits(w.For.Repo) + named(w.Items) + ": " + why, Wait: w}
+}
+
+func waits(repo string) string { return "work in " + repo + " waits" }
+
+func named(items string) string {
+	if items == "" {
+		return ""
+	}
+	return " (" + items + ")"
+}
+
+// BeingPrepared is TemplateMissing once the tick's upkeep sees to it: how says how that stands.
+func BeingPrepared(w Wait, how string) Event {
+	kind, name := w.For.Subject()
+	return waiting(w, fmt.Sprintf("%s %s is not prepared for it, %s; nothing to do, or run `%s` yourself", kind, name, line(how, 200), w.For.Command()))
+}
+
+// PreparationFailed is the event of the upkeep failing to prepare i, which w waits for, or, for a base, of its
+// environment and no project. It holds until a preparation succeeds, or another image is wanted.
+func PreparationFailed(i vocab.Image, w Wait) Event {
+	if i.Repo == "" {
+		return Event{Kind: Kind(PrepareBase + Project(i.Environment)), Title: failed(i, i.Command())}
+	}
+	return waiting(w, failed(i, i.Command()))
+}
+
+func failed(i vocab.Image, command string) string {
+	first, _, _ := strings.Cut(i.Failed, "\n")
+	return fmt.Sprintf("bosun could not prepare %s: %s; tried again after %s, fix the cause, or run `%s` to try sooner",
+		i.What(), line(first, 160), i.Retry.UTC().Format("2006-01-02 15:04 UTC"), command)
+}
+
+// BaseFailed is PreparationFailed of base, which the template that w waits for is made from. Its command is the
+// template's, which makes the base too, and by which vocab.UnpreparedIn tells w.For again.
+func BaseFailed(base vocab.Image, w Wait) Event { return waiting(w, failed(base, w.For.Command())) }
+
+// FirstDo is what refusal, the worklog's of work whose environment is not prepared, says is missing and must be done,
+// when that is more than to prepare it (Wait.First), else "".
+func FirstDo(refusal string) string {
+	_, why, ok := strings.Cut(refusal, vocab.EnvironmentNotReady+": ")
+	why, _, _ = strings.Cut(why, "\n")
+	if !ok || !vocab.AsksFirst(why) {
+		return ""
+	}
+	return strings.TrimSuffix(why, ", which takes minutes")
+}
+
+// Unequipped is TemplateMissing of w, whose image is there and will not do: its title is w.First.
+func Unequipped(w Wait) Event { return waiting(w, strings.Join(strings.Fields(w.First), " ")) }
+
+// Standing is the [Template] events that are open in day and of which this tick learned nothing: neither raised nor
+// cleared. Their work was held back for another reason before its image was asked for, and waits still.
+func (r *Recorder) Standing(day worklog.Day) []Wait {
+	r.settle(day)
+	var out []Wait
+	for _, i := range day.Items {
+		k := key{Template, i.Repo}
+		if n, it := open(day, Template, i.Repo); n == 0 || it.ID != i.ID || r.cleared[k] {
+			continue
+		}
+		if _, ok := r.raised[k]; ok {
+			continue
+		}
+		if u, ok := vocab.UnpreparedIn(i.Title); ok {
+			w := Wait{For: u}
+			if rest, ok := strings.CutPrefix(i.Title, waits(i.Repo)+" ("); ok {
+				w.Items, _, _ = strings.Cut(rest, "): ")
+			}
+			if vocab.AsksFirst(i.Title) {
+				_, w.First, _ = strings.Cut(i.Title, ": ")
+			}
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // WaitsFor is what the open [Template] event of project repo among items, the open records, says must be

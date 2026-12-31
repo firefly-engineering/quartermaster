@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
@@ -239,7 +240,7 @@ func TestEnvironmentPrepareMovedProject(t *testing.T) {
 // once; the preflight asks for it before, and for nothing after.
 func TestEnvironmentPrepare(t *testing.T) {
 	t.Parallel()
-	h, bin, cfg := guestHost(t, "")
+	h, bin, cfg := guestHost(t, "[prepare]\nauto = false\n")
 	try := func(want int, args ...string) (stdout, stderr string) {
 		t.Helper()
 		return runHost(t, h, want, args...)
@@ -331,17 +332,19 @@ repo = `+strconv.Quote(vault)+"\n")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "guest", "o/r")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "--from-scratch", "o/r")
+	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--auto", "--from-scratch", "guest", "o/r")
 }
 
 // With fetch_trunk, a preparation fetches the default branch of each project before it reads its trunk, and a
-// fetch that fails is a warning; without, it fetches nothing.
+// fetch that fails is a warning; without, it fetches nothing, and nor does one that a tick started.
 func TestEnvironmentPrepareFetches(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct{ keys, git, args, lock, stderr string }{
-		"one":     {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "new", ""},
-		"all":     {"[dispatch]\nfetch_trunk = true\n", "", "", "new", ""},
-		"failing": {"[dispatch]\nfetch_trunk = true\n", "echo no route >&2; exit 1", "o/r", "old", "warning: o/r: its trunk is as last fetched: "},
-		"off":     {"", "", "o/r", "old", ""},
+		"one":      {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "new", ""},
+		"all":      {"[dispatch]\nfetch_trunk = true\n", "", "", "new", ""},
+		"failing":  {"[dispatch]\nfetch_trunk = true\n", "echo no route >&2; exit 1", "o/r", "old", "warning: o/r: its trunk is as last fetched: "},
+		"off":      {"", "", "o/r", "old", ""},
+		"a tick's": {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "old", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -365,6 +368,10 @@ esac
 				t.Fatal(err)
 			}
 			args := []string{"environment", "prepare", "--config", cfg, "guest"}
+			if name == "a tick's" {
+				args = slices.Insert(args, 2, "--auto")
+				runHost(t, h, 0, args...) // the base, which goes first
+			}
 			if tt.args != "" {
 				args = append(args, tt.args)
 			}
@@ -378,4 +385,61 @@ esac
 			}
 		})
 	}
+}
+
+// `worklog environment tend` starts this executable on what is missing, in a process of its own, which wakes bosun
+// once it ends; with [prepare] auto off it answers that alone.
+func TestEnvironmentTend(t *testing.T) {
+	t.Parallel()
+	h, bin, cfg := guestHost(t, "[bosun]\nwake = \"~/wake\"\n[projects.\"o/r\"]\nenvironment = \"guest\"\n")
+	h.wake = &waker{}
+	h.exe = filepath.Join(bin, "worklog")
+	started := filepath.Join(bin, "started")
+	if err := exectest.WriteScript(h.exe, `echo "$*" > "$0.new"; mv "$0.new" "${0%/*}/started"`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(h.cwd, "o", "r", "flake.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tend := func(want string) {
+		t.Helper()
+		if out, _ := runHost(t, h, 0, "environment", "tend", "--config", cfg, `{"demand":[{"environment":"guest","repo":"o/r"}]}`); !strings.Contains(out, want) {
+			t.Errorf("stdout %s, want %s", out, want)
+		}
+	}
+	tend(`"environment":"guest","state":"started"`)
+	// wait is for the process that a tend started, which outlives it: left alone, it may write as the test's files are removed.
+	wait := func(want string) {
+		t.Helper()
+		var got []byte
+		for end := time.Now().Add(10 * time.Second); string(got) != want && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			got, _ = os.ReadFile(started)
+		}
+		if string(got) != want {
+			t.Fatalf("started %q, want %q", got, want)
+		}
+	}
+	base := "environment prepare --auto --config " + cfg + " guest"
+	wait(base + "\n")
+	tend(`"environment":"guest","state":"running"`)
+	runHost(t, h, 0, strings.Fields(base)...)
+	if _, err := os.Stat(filepath.Join(h.home, "wake")); err != nil {
+		t.Errorf("bosun is not woken: %v", err)
+	}
+	if made, err := filepath.Glob(filepath.Join(bin, "vms", "qm-vm-*")); err != nil || len(made) != 1 {
+		t.Errorf("made %q, err %v: want the base alone", made, err)
+	}
+	tend(`"environment":"guest","repo":"o/r","state":"started"`)
+	wait(base + " o/r\n")
+	runHost(t, h, 0, "environment", "prepare", "--auto", "--config", cfg, "guest", "o/r")
+	tend(`"ready":[{"environment":"guest","repo":"o/r"}]`)
+
+	h, _, cfg = guestHost(t, "[prepare]\nauto = false\n")
+	tend("{\"off\":true}\n")
+	runHost(t, h, 2, "environment", "tend", "--config", cfg, "{}", "{}")
+	runHost(t, h, 1, "environment", "tend", "--config", cfg, "{")
 }

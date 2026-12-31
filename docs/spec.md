@@ -66,6 +66,7 @@ One binary, several subcommands:
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
 | `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
+| `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, and remove the images nothing uses, waiting for neither; bosun's every tick calls it ([§9.2], [ADR 0036]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -132,6 +133,11 @@ kind = "playpen"                # "playpen", "vm" or "host", no boundary at all
 
 [environment.open]
 kind = "host"
+
+# Optional: what runs start from is prepared by bosun's ticks once work waits for it (ADR 0036).
+# [prepare]
+# auto = true                   # false leaves it to you: `worklog environment prepare`; do so when you run no bosun
+# keep_unused = "24h"           # how long an image stays once nothing can use it
 
 # Optional: the machines runs may go to (ADR 0033); none by default, and every run works on this one.
 [machine.ash]                   # a name of your own; with no `rex` it is this machine, the one the worklog runs on
@@ -465,8 +471,15 @@ A `vm`'s cap counts runs so too, and not the guests that are up. A guest is stop
 in it ([§9.2]), so open pull requests and such waits hold none of the host's memory. One whose run waits on you with its tab open, or is being reviewed or
 waits for its publisher, is up with no place, as is a first implementation's while it is reworked: nothing bounds how many of those there are.
 
+`[prepare]`, optional, is how what runs start from is kept up with nobody asking ([§9.2], [ADR 0036]). `auto` (true by default)
+has bosun's ticks prepare it once work waits for it and remove what nothing uses; false leaves both to the developer, and the other key does nothing.
+Set it to false when you run no bosun: nothing else acts on true, so nothing would be prepared by itself, and the old templates that the end of a guest
+deletes with it off would stay until a preparation by hand.
+`keep_unused` (`"24h"`), a
+positive Go duration, is how long an image that nothing can use stays.
+
 An environment may have to be prepared for a project first: a `vm` whose template for the
-`flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, nor is a playpen on
+`flake.lock` of the project's trunk is not made ([§9.2]), whatever older one there is, is not ready for it, nor is a playpen on
 another machine where the devshell of the project's own flake is not built for that `flake.lock`. A playpen on this machine and the host
 always are, and so is a playpen elsewhere for a project whose devshells are all flake references, which the launch builds. A new agent there, of a `fresh` dispatch or of a later stage of a run, is refused before
 anything is closed, made or claimed, and before the environment's cap, or the place on the chosen machine, is counted, with an error that names `worklog
@@ -474,7 +487,7 @@ environment prepare <name> <owner/repo>`, or for a playpen elsewhere `worklog en
 Another machine is asked whether the closure kept for that lock and its store path are there, and runs no nix; one that does
 not answer is refused as not reachable, never as not prepared. A pool with no machine free is refused for that first. It is a wait, not a failure: bosun holds that project alone
 ([bosun.md](bosun.md#caps)), and a run whose rework, response or rebase is refused so stays as it was, is named in the `waits` of
-`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in, and `machine`: the one to prepare, when it is another than this) and in a warning, and is tried again by
+`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in, `machine`: the one to prepare, when it is another than this, and `reason`: the refusal) and in a warning, and is tried again by
 each one; bosun raises the project's `template` event from it, as for a dispatch. One whose agent starts in the
 environment its record names is in the result's `started`, with the same fields (`machine` is the record's, left out for a bare host), and bosun may close the event from it. A reviewer, always in a playpen, never waits for it. Should
 the lock change after that check, the agent's preparation refuses with the same error. A `vm` is not ready
@@ -690,6 +703,7 @@ After merging, each of these is a load error:
   stage (`stages = {}` turns off an owner's, but not its deprecated `publish.review`);
 - `dispatch.needs_label_prefix`, `dispatch.unattended_label_prefix` or any value in `dispatch.unattended_label_prefixes` holds a control character or a newline, or `dispatch.unattended_label_prefixes` has an unknown role key;
 - `playpen.command` is empty;
+- `prepare.keep_unused` is no positive duration;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
   has an empty item or names (lowercase letters, digits and `-`) no entry;
 - a project's `sandbox_checkout` is any value but `clone` or `workspace`, or is `workspace` on an
@@ -3116,8 +3130,8 @@ hash of the lock, as a launch reads it, and in `roots`, by that hash too, a GC r
 preparation of the project there removes the roots of other locks once its own is made. When trunk's `flake.lock` changed while it ran, it says
 so and removes none. An interrupt stops the build and removes the archive. Refused are a machine that is this one or
 is not configured, a project whose devshells are all flake references, and one that has no new run in a playpen there by its `pool` and `isolation`, unless an open run of it
-is in one. Each change of trunk's `flake.lock` needs one preparation on each machine. With `[dispatch] fetch_trunk` the preparation fetches trunk first
-(`fresh`, above), as does that of a `vm` environment below; a fetch that fails is a warning on standard error.
+is in one. Each change of trunk's `flake.lock` needs one preparation on each machine, which bosun's ticks start once work waits for it (*Upkeep*, below). With `[dispatch] fetch_trunk`
+a preparation by hand fetches trunk first (`fresh`, above), as does that of a `vm` environment below; a fetch that fails is a warning on standard error.
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
 starts from is made ahead, by `worklog environment prepare [--from-scratch] <name> [<owner/repo>]`, as it takes
@@ -3151,12 +3165,12 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   push` over ssh, in which `nix develop` ran once (with `--no-pure-eval` for a project with `devenv = true`, [§3]), then stopped. The devshell is entered as a nix profile, `~/devshell`, outside
   the clone, so a garbage collection in the template or a guest keeps it. The programs on its `PATH` are listed there and then, and
   kept in `vm/programs/` ([§3]); a template made before they were is made again. It holds no agent and no credential, and
-  shares no directory with the host. Once trunk has another `flake.lock` and the project a template for it, a preparation, or the end
+  shares no directory with the host. Once trunk has another `flake.lock` and the project a template for it, a preparation by hand, or with `[prepare] auto` off the end
   of a guest, deletes the old template, unless a guest is cloned from it; until then it is kept, as the new one is made from it. So is, and is named, one of another base
   whose disk, key, `ssh_user` or way of installing differs, as another environment may use it and could not make its next from the new one. Trunk is read again for that, as
   it may have moved while the template was made: the preparation says so, and the one made for the older lock goes once there is one for the newer. A guest that is gone is stopped
   even when its project's trunk can no longer be read: the old templates are then left to the next preparation. One of another base but the same `flake.lock` is kept
-  and named, as another environment may use it; so is an old base, which is yours to `tart delete`.
+  and named, as another environment may use it; so is an old base, which with `[prepare] auto` off is yours to `tart delete`.
 - A run's **guest**, `qm-vm-run-…`, a clone of its project's template, started with no window, which
   answers over ssh in seconds. One that does not within two minutes is deleted, and the error names it.
   Guests share their base's keys, so the one that answers must also have the MAC address Tart gave the
@@ -3190,6 +3204,26 @@ does not start with `qm-vm-` is ever changed, stopped or deleted, and Tart is to
 space by deleting its cached images. ssh reads none of the developer's
 configuration, offers the environment's key alone and does not check the guest's host key. The locks
 and `tart run`'s logs are also under `vm/` in the worklog's state directory.
+
+**Upkeep** ([ADR 0036]). `worklog environment tend` does what `worklog environment prepare` does, with nobody asking. Each of bosun's ticks calls it
+([bosun.md](bosun.md#images)), and it waits for no preparation. Given what work waits for and bosun's projects, as JSON, it answers what of it is ready, what
+is not and why, and what it removed. With `[prepare] auto` off it answers `{"off":true}` and does nothing.
+
+- **What it prepares.** What work waits for, and nothing before some does: the template of a project whose environment is a `vm` on this
+  machine, after its base when that is missing too, or its devshell on another machine. It is for the `flake.lock` at trunk as the project's main
+  checkout last fetched it, which is what a run starts from.
+- **How.** It starts `worklog environment prepare --auto`, a process of its own that makes one image and wakes bosun as it ends (`[bosun] wake`). At most one
+  preparation runs on each machine at once, those by hand counted: one by hand waits for the one that runs, and says so (with `auto` off, only one of the same image waits, as nothing else prepares). One that a tick started is given up on after six hours.
+- **A failure**, or a preparation that was killed, is tried again after twice bosun's `[backoff]` base, then twice as long after each, up to its
+  most. Another base or `flake.lock` makes another image, which is tried at once.
+- **An outdated template starts no run**: one of another `flake.lock` than trunk's, or of another base than the environment's. The work is refused as with none ([§3]), which is
+  what has the new one made, and starts on the first tick after that. The project's outdated template stays meanwhile, though no work may come for a
+  long time (*What it removes*). A guest already cloned from it goes on.
+- **What it removes.** A base that no `vm` environment has, nor makes its next one from while that is not there, and a template whose project no longer works in one here, with no open run claimed there,
+  or whose project has its current one made. While that is not made, the last template made for the project is kept, however old, as is the one the next is made from, and the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
+  table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other.
+
+What runs, what failed and since when an image is unused are files under `upkeep/` in the worklog's state directory, as are the logs of the preparations, `upkeep/logs/`.
 
 **A run in a guest.** The run's checkout on the host is made as a sandboxed run's is (step 3), and stays
 there: its tab opens in it, its record names it, and its reviewer reads it. No agent works in it. The
@@ -3489,6 +3523,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0033]: adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md
 [ADR 0034]: adr/0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md
 [ADR 0035]: adr/0035-trunk-is-fetched-where-it-is-used-when-the-developer-asks.md
+[ADR 0036]: adr/0036-bosun-prepares-what-runs-start-from-and-prunes-it.md
 [ADR 0028]: adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal

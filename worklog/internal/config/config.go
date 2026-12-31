@@ -106,6 +106,8 @@ type Config struct {
 	// Environment is the places a project's runs may work in (ADR 0032), keyed by name. None by
 	// default.
 	Environment map[string]Environment `toml:"environment"`
+	// Prepare is how what those runs start from is prepared and removed with nobody asking (ADR 0036).
+	Prepare Prepare `toml:"prepare"`
 	// Machine is the machines runs may go to (ADR 0033), keyed by name. None by default: every run
 	// then works on this one.
 	Machine map[string]Machine `toml:"machine"`
@@ -1165,6 +1167,7 @@ func Defaults() Config {
 		Publish:     Publish{Mentions: []string{tracker.Me}, ConflictRounds: new(DefaultConflictRounds)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter), HeldAfter: Duration(DefaultHeldAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
+		Prepare:     Prepare{Auto: true, KeepUnused: Duration(DefaultKeepUnused)},
 	}
 }
 
@@ -1299,11 +1302,12 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Decisions *Decisions                `toml:"decisions"`
 
 		Environment map[string]Environment `toml:"environment"`
+		Prepare     *Prepare               `toml:"prepare"`
 		Machine     map[string]Machine     `toml:"machine"`
 		Profile     map[string]Profile     `toml:"profile"`
 
 		Identity map[string]identity.Identity `toml:"identity"`
-	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
+	}{Prepare: &cfg.Prepare, Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)

@@ -1,25 +1,118 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/upkeep"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
-// environmentVerb is `worklog environment prepare [--config <file>] [--from-scratch] <name> [<owner/repo>]` (spec
+// environmentVerb is `worklog environment prepare` (prepareVerb) and `worklog environment tend` (tendVerb).
+func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "prepare":
+			return prepareVerb(args[1:], stdout, stderr, h)
+		case "tend":
+			return tendVerb(args[1:], stdout, stderr, h)
+		}
+	}
+	return usage(stderr)
+}
+
+// tendVerb is `worklog environment tend [--config <file>] [<json input>]`, which bosun's every tick calls (ADR 0036):
+// upkeep.Keeper.Tend, given a vocab.Tend and printing a vocab.Tended.
+func tendVerb(args []string, stdout, stderr io.Writer, h host) int {
+	cfg, rest, err := configFlags("environment tend", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) > 1 {
+		return usage(stderr)
+	}
+	var in vocab.Tend
+	if err == nil && len(rest) == 1 {
+		err = json.Unmarshal([]byte(rest[0]), &in)
+	}
+	if err == nil {
+		var out vocab.Tended
+		if out, err = keeper(cfg, h, deps(cfg, h)).Tend(context.Background(), in); err == nil {
+			err = json.NewEncoder(stdout).Encode(out)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog environment tend:", err)
+		return 1
+	}
+	return 0
+}
+
+// keeper is the upkeep of cfg's images. What it starts is `worklog environment prepare --auto`, which writes to a
+// log of its own.
+func keeper(cfg config.Config, h host, d tools.Deps) upkeep.Keeper {
+	dir := stateDir(h, "quartermaster", "worklog", "upkeep")
+	now := h.now
+	if now == nil {
+		now = time.Now
+	}
+	return upkeep.Keeper{Config: cfg, VM: vmPaths(h, d.Host), Dir: dir, Now: now, OpenRunIn: d.OpenRunIn,
+		Elsewhere: func(repo, machine string) (environment.Preparer, error) { return preparer(cfg, d, repo, machine) },
+		Free: func() (uint64, error) {
+			free, err := freeBytes(cmp.Or(h.getenv("TART_HOME"), filepath.Join(h.home, ".tart")))
+			if errors.Is(err, fs.ErrNotExist) {
+				free, err = freeBytes(h.home)
+			}
+			return free, err
+		},
+		Start: func(u vocab.Unprepared, log string) error {
+			if h.exe == "" {
+				return errors.New("cannot find this worklog executable to run")
+			}
+			args := []string{"environment", "prepare", "--auto"}
+			if cfg.Flags.Config != "" {
+				args = append(args, "--config", cfg.Flags.Config)
+			}
+			if u.Machine != "" {
+				args = append(args, "--machine", u.Machine)
+			} else {
+				args = append(args, u.Environment)
+			}
+			if u.Repo != "" {
+				args = append(args, u.Repo)
+			}
+			_, err := command.Call{Path: h.exe, Dir: dir, Env: h.environ, Args: args}.Detach(log)
+			return err
+		}}
+}
+
+// freeBytes is what this user may still write on the disk of the file at path.
+func freeBytes(path string) (uint64, error) {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(path, &s); err != nil {
+		return 0, err
+	}
+	return s.Bavail * uint64(s.Bsize), nil
+}
+
+// prepareVerb is `worklog environment prepare [--config <file>] [--from-scratch] <name> [<owner/repo>]` (spec
 // §9.2): it builds what the runs of the vm environment called name start from, its base and the
 // template of the project, or of every project the config lists that names it, and prints what it did.
 // A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
@@ -28,19 +121,21 @@ import (
 //
 // With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen on that machine, another
 // than this one, start from (prepareMachine).
-func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
-	if len(args) == 0 || args[0] != "prepare" {
+//
+// Either waits for a preparation that runs already on the machine. `--auto` is for the one that Tend starts
+// (upkeep.Keeper.Make): it makes the one thing named, the base with no project, and wakes bosun once it ends.
+// It fetches no trunk, as the others do when the config says so: what it makes is what the tick named.
+func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
+	flags := flag.NewFlagSet("environment prepare", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	cfgFile := flags.String("config", "", "the config file, instead of the default one")
+	on := flags.String("machine", "", "the machine whose playpens to prepare for the project")
+	auto := flags.Bool("auto", false, "a tick of bosun's started this: do nothing when another preparation runs")
+	scratch := flags.Bool("from-scratch", false, "make the base and the templates from nothing, whatever is there")
+	if err := flags.Parse(args); err != nil || flags.NArg() < 1 || flags.NArg() > 2 || *on != "" && (flags.NArg() != 1 || *scratch) || *auto && *scratch {
 		return usage(stderr)
 	}
-	fs := flag.NewFlagSet("environment prepare", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cfgFile := fs.String("config", "", "the config file, instead of the default one")
-	on := fs.String("machine", "", "the machine whose playpens to prepare for the project")
-	scratch := fs.Bool("from-scratch", false, "make the base and the templates from nothing, whatever is there")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() < 1 || fs.NArg() > 2 || *on != "" && (fs.NArg() != 1 || *scratch) {
-		return usage(stderr)
-	}
-	name, repo := fs.Arg(0), fs.Arg(1)
+	name, repo := flags.Arg(0), flags.Arg(1)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	cfg, err := config.Load(config.Options{
@@ -49,6 +144,24 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		Config:      absolute(*cfgFile, h.cwd),
 		NoCheckouts: true,
 	})
+	say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
+	if *auto {
+		if err == nil {
+			u := vocab.Unprepared{Environment: name, Repo: repo}
+			if *on != "" {
+				u = vocab.Unprepared{Machine: *on, Repo: flags.Arg(0)}
+			}
+			if h.wake != nil {
+				h.wake.path, h.wake.dirty = cfg.Bosun.Wake, true
+			}
+			err = keeper(cfg, h, deps(cfg, h)).Make(ctx, u, say)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "worklog environment prepare:", err)
+			return 1
+		}
+		return 0
+	}
 	// fetch brings a project's trunk up to date before it is read, when the config says so.
 	fetch := func(repo string) {
 		if why := dispatch.FetchTrunk(ctx, cfg, hostTools(cfg, h), repo, 0); why != "" {
@@ -57,7 +170,7 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if *on != "" {
 		if err == nil {
-			err = prepareMachine(ctx, cfg, h, *on, fs.Arg(0), fetch, func(line string) { _, _ = fmt.Fprintln(stdout, line) })
+			err = prepareMachine(ctx, cfg, h, *on, flags.Arg(0), fetch, say)
 		}
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "worklog environment prepare:", err)
@@ -80,12 +193,14 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		}
 	}
 	if err == nil {
-		say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
-		if repo != "" {
-			fetch(repo)
-		}
-		err = v.Build(ctx, repo, say)
-		if repo == "" && err == nil {
+		err = keeper(cfg, h, deps(cfg, h)).ByHand(ctx, vocab.Unprepared{Environment: name, Repo: repo}, say, func() error {
+			if repo != "" {
+				fetch(repo)
+			}
+			err := v.Build(ctx, repo, say)
+			if repo != "" || err != nil {
+				return err
+			}
 			var errs []error // one project's failure stops no other's template
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
 				if in, _ := cfg.EnvironmentOf(r); in == name && ctx.Err() == nil {
@@ -93,8 +208,8 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 					errs = append(errs, v.Template(ctx, r, say))
 				}
 			}
-			err = errors.Join(append(errs, ctx.Err())...)
-		}
+			return errors.Join(append(errs, ctx.Err())...)
+		})
 		if in, _ := cfg.EnvironmentOf(config.AnyRepo); repo == "" && in == name {
 			say(fmt.Sprintf("projects.environment is %s: a project that takes it with no table of its own is not prepared: run `worklog environment prepare %s <owner>/<repo>` for each", name, name))
 		}
@@ -132,14 +247,25 @@ func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo s
 			return errors.Join(fmt.Errorf("no run of %s would use it: its runs go to no playpen on machine %q, and no open run of it is in one there", repo, name), err)
 		}
 	}
-	env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: cfg.ClaimOf(repo, config.KindPlaypen), Machine: name})
+	p, err := preparer(cfg, d, repo, name)
 	if err != nil {
 		return err
 	}
+	return keeper(cfg, h, d).ByHand(ctx, vocab.Unprepared{Machine: name, Repo: repo}, say, func() error {
+		fetch(repo)
+		return p.PrepareFor(ctx, repo, say)
+	})
+}
+
+// preparer is what prepares the playpens of the machine called name, another than this one, for project repo.
+func preparer(cfg config.Config, d tools.Deps, repo, name string) (environment.Preparer, error) {
+	env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: cfg.ClaimOf(repo, config.KindPlaypen), Machine: name})
+	if err != nil {
+		return nil, err
+	}
 	p, ok := env.(environment.Preparer)
 	if !ok {
-		return fmt.Errorf("the environment of %s on machine %q is not one to prepare", repo, name)
+		return nil, fmt.Errorf("the environment of %s on machine %q is not one to prepare", repo, name)
 	}
-	fetch(repo)
-	return p.PrepareFor(ctx, repo, say)
+	return p, nil
 }

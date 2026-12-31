@@ -44,9 +44,10 @@ func TestBeadworkWiring(t *testing.T) {
 }
 
 // withoutActive is the calls less the tick's `worklog active`, which names every declared
-// project, opted in or not, so Projects.md lists them all.
+// project, opted in or not, so Projects.md lists them all, and its `worklog environment tend`, which names
+// those switched off.
 func withoutActive(c *calls) string {
-	return strings.Join(slices.DeleteFunc(c.all(), func(l string) bool { return strings.HasPrefix(l, "worklog active ") }), "\n")
+	return strings.Join(slices.DeleteFunc(c.all(), func(l string) bool { return strings.HasPrefix(l, "worklog active ") || strings.HasPrefix(l, tend) }), "\n")
 }
 
 // TestTickRunsMergePass runs the merge pass for a project with a policy, and writes its failure.

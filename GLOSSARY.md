@@ -195,9 +195,21 @@ reference's whole configuration. It holds no project.
 ## Template
 
 A clone of the **base**, or of the project's template before it, that holds one project's trunk and its devshell, entered once: one per project
-and `flake.lock`, kept stopped, and made ahead of any **run** by `worklog environment prepare`.
-A playpen on another **machine** has none: the project's devshell is built there ahead by the same command, and bosun's `template`
+and `flake.lock`, kept stopped, and made before the **run** that needs it: by bosun's ticks once work waits for it, or by `worklog environment prepare`.
+A playpen on another **machine** has none: the project's devshell is built there by the same command, and bosun's `template`
 event covers that wait too.
+
+## Image
+
+What **runs** start from and bosun's ticks keep up: a **base**, a **template**, or a project's devshell on another **machine**. The
+**upkeep** has those made that are missing and that work waits for, and removes the bases and templates that nothing can use.
+
+## Upkeep
+
+What `worklog environment tend` does on each of bosun's ticks: it looks at the **images**, starts a preparation of one that work
+waits for, says how those that run or failed stand, and removes the bases and templates that nothing can use. It waits for no
+preparation. _Avoid_: preparation, which is the separate process, `worklog environment prepare`, that makes one image, whether the
+upkeep or the developer started it.
 
 ## Guest
 

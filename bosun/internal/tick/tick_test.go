@@ -56,7 +56,7 @@ func TestTickWithoutPolicyCallsNothing(t *testing.T) {
 
 // TestTickStepOrder runs a tick that has every step to do and checks their order: the lock, the
 // pace, the projects, the budget hold, the preflight, the refresh, the merge pass, the dispatch
-// pass, the save of the state (the backoff has a test of its own), the events, the pulse, and the pace state last.
+// pass, the images, the save of the state (the backoff has a test of its own), the events, the pulse, and the pace state last.
 func TestTickStepOrder(t *testing.T) {
 	t.Parallel()
 	f := setup(t, "[pace]\nactive = \"60s\"\nidle = \"5m\"\nhold = \"15m\"\n"+webTOML(t)+mergeTOML("o/m"))
@@ -93,7 +93,7 @@ func TestTickStepOrder(t *testing.T) {
 			t.Errorf("%s: called after the pace state was written", line)
 		}
 		switch {
-		case strings.HasPrefix(line, dispatch) && exists(readystate.File):
+		case (strings.HasPrefix(line, dispatch) || strings.HasPrefix(line, "worklog environment tend ")) && exists(readystate.File):
 			t.Error("the state was saved before the dispatch pass was done")
 		case strings.HasPrefix(line, event) && !exists(readystate.File):
 			t.Error("the events were written before the state was saved")
@@ -110,6 +110,7 @@ func TestTickStepOrder(t *testing.T) {
 		"worklog refresh ",
 		"gh api repos/o/m",
 		"gh issue list -R o/web ", dispatch,
+		"worklog environment tend ",
 		event,
 		pulse,
 	} {

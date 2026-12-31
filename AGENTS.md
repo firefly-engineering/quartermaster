@@ -51,6 +51,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `worklog/internal/filelock/` | cross-process exclusive file locking for environments |
 | `worklog/internal/vm/` | Tart virtual machine environment: provisioning, and running agents in guests and collecting their work |
 | `worklog/internal/vm/vmtest/` | in-memory fake Tart, SSH and nix programs for virtual machine tests |
+| `worklog/internal/upkeep/` | preparing the images and devshells runs start from, one at a time on each machine, and pruning unused images |
 | `worklog/internal/placement/` | pure selection of a run's machine and isolation from its project's pool |
 | `worklog/internal/environment/` | environment abstraction for preparing, preflighting, collecting and removing runs |
 | `worklog/internal/environment/environmenttest/` | in-memory fake environment for tests |

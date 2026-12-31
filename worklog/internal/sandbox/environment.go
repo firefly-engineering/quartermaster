@@ -279,22 +279,38 @@ func (b boundary) ReadyFor(ctx context.Context, c environment.Checkout, harness 
 	if b.p.Machine == nil {
 		return nil
 	}
-	_, lock, own, err := b.p.ownFlake(ctx, b.run(environment.Run{Checkout: c, Harness: harness}))
+	_, ready, err := b.prepared(ctx, environment.Run{Checkout: c, Harness: harness})
+	if err == nil && !ready {
+		err = b.notReady(c.Repo)
+	}
+	return err
+}
+
+// Prepared implements environment.Preparer, on another machine than this one.
+func (b boundary) Prepared(ctx context.Context, repo string) (name string, ready bool, err error) {
+	if b.p.Machine == nil {
+		return "", true, nil // a launch makes what it lacks
+	}
+	return b.prepared(ctx, environment.Run{Checkout: environment.Checkout{Repo: repo}})
+}
+
+func (b boundary) prepared(ctx context.Context, r environment.Run) (name string, ready bool, err error) {
+	_, lock, own, err := b.p.ownFlake(ctx, b.run(r))
 	if err != nil {
-		return fmt.Errorf("%s: %w", c.Repo, err)
+		return "", false, fmt.Errorf("%s: %w", r.Repo, err)
 	}
 	if !own {
-		return nil
+		return "", true, nil
 	}
-	a := b.there()
+	a, name := b.there(), b.p.ownShell(r.Repo, lock)
 	err = a.within(ctx, machine.StepWait, func(ctx context.Context) error {
-		_, err := b.p.built(ctx, b.p.ownShell(c.Repo, lock))
+		_, err := b.p.built(ctx, name)
 		return err
 	})
 	if errors.Is(err, errNotBuilt) {
-		return b.notReady(c.Repo)
+		return name, false, nil
 	}
-	return a.said(err)
+	return name, err == nil, a.said(err)
 }
 
 // notReady is the devshell of repo's own flake not being built on b's machine, another than this one.

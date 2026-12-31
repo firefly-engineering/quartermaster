@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -54,6 +55,18 @@ const DefaultDiskGB = 80
 
 // Disk is the size of a guest's disk, in GB.
 func (e Environment) Disk() int { return cmp.Or(e.DiskGB, DefaultDiskGB) }
+
+// Prepare is the [prepare] table (ADR 0036): the images of the vm environments and the devshells on other
+// machines, prepared and removed by bosun's ticks. The preparations by hand do not depend on it.
+type Prepare struct {
+	// Auto false leaves all of it to the developer, as one who runs no bosun wants: nothing else acts on true.
+	Auto bool `toml:"auto"`
+	// KeepUnused is how long an image stays once nothing can use it.
+	KeepUnused Duration `toml:"keep_unused"`
+}
+
+// DefaultKeepUnused is Prepare's.
+const DefaultKeepUnused = 24 * time.Hour
 
 // vmKey is a key that only KindVM has.
 type vmKey struct {

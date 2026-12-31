@@ -289,3 +289,8 @@ pull request:
   number is a guess until sizes are seen, which each preparation prints.
 - **A new base still forces new templates.** They are cheap now, and a template's name keeps saying which system it holds.
 - **An old template outlives its lock until the next is made**, even when its last guest ends, since it is what the next is made from.
+
+## Amendment: preparing is bosun's (2026-12-31)
+
+The base and the templates are no longer the developer's to prepare and to delete, unless they turn that off:
+[ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md).

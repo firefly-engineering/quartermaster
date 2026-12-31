@@ -490,6 +490,9 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			continue // a cap is full: the evidence waits for a slot, and the item is due next pass
 		}
 		if r.environmentHolds(repo) {
+			if r.fresh[repo] == freshWaits {
+				r.awaitTemplate(repo, "^"+it.ID)
+			}
 			continue // so is its environment, or it is not prepared for the project
 		}
 		r.takeSlot(left, repo, it.ID)
@@ -519,7 +522,9 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			if errors.Is(err, worklog.ErrNotReady) {
 				r.giveSlot(left, repo)
-				r.waitsOnTemplate(repo, err)
+				if !r.waitsOnItsMachine(repo, it.ID, err) {
+					r.waitsOnTemplate(repo, err, "^"+it.ID)
+				}
 				continue
 			}
 			if errors.Is(err, worklog.ErrBusy) {

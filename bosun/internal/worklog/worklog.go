@@ -1,6 +1,6 @@
 // Package worklog is bosun's client of the worklog's CLI: `worklog note [--config <file>]
 // <verb> [<json>]` (`read`, `record`, `part`, `item`, `batch`, `dispatch`, `workspace`,
-// `transition`), JSON in and out (spec §6), and `worklog reports` and `worklog renew`. bosun never reads a note file itself.
+// `transition`), JSON in and out (spec §6), and `worklog reports`, `worklog renew` and `worklog environment tend`. bosun never reads a note file itself.
 //
 // It reads a project's watched PRs and dispatch branches (from the records) and next Part number
 // (when the journal has its section), today's objectives and the open records, and one record by
@@ -397,8 +397,8 @@ var ErrClaimed = errors.New(vocab.Refused)
 var ErrFull = errors.New(vocab.EnvironmentFull)
 
 // ErrNotReady is the error of a dispatch the worklog refused because the environment its project's
-// runs work in must be prepared for the project first (ADR 0032): the work waits for the developer to
-// run the command the error names, which is no failure.
+// runs work in must be prepared for the project first (ADR 0032): the work waits for the tick's upkeep, or
+// for the developer to run the command the error names, which is no failure.
 var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
 
 // ErrBusy is the error of a fresh dispatch the worklog refused because each machine of its project's
@@ -552,6 +552,7 @@ type Wait struct {
 	Repo        string `json:"repo"`
 	Environment string `json:"environment"` // the one the run was claimed in
 	Machine     string `json:"machine"`     // what to prepare instead, a machine that is not the worklog's; "" for none
+	Reason      string `json:"reason"`      // the refusal, as a dispatch's
 }
 
 // Started is one sandboxed run whose agent for a rework, a response or a rebase `refresh` started, which
@@ -682,6 +683,28 @@ func (c *Client) Renew(ctx context.Context) (Renewal, error) {
 	}
 	if err != nil {
 		return Renewal{}, fmt.Errorf("worklog renew: %w", err)
+	}
+	return v, nil
+}
+
+// Tend has the worklog prepare what the runs start from and remove what none can use (`worklog environment tend`).
+// It waits for no preparation.
+func (c *Client) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return vocab.Tended{}, err
+	}
+	args := []string{"environment", "tend"}
+	if c.config != "" {
+		args = append(args, "--config", c.config)
+	}
+	var v vocab.Tended
+	out, err := c.run(ctx, append(args, string(b))...)
+	if err == nil {
+		err = json.Unmarshal(out, &v)
+	}
+	if err != nil {
+		return vocab.Tended{}, fmt.Errorf("worklog environment tend: %w", err)
 	}
 	return v, nil
 }

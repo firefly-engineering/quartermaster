@@ -10,7 +10,8 @@
 // `in` is the other); names.go defines the
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
 // it uses of the pinned devbox's, from the file devbox.json, which lib.mkGuest and the flake check
-// `guest` read too. vmtest is a fake of the programs, in process.
+// `guest` read too. stock.go is what bosun's ticks keep up with no developer (package upkeep): what images there are,
+// which one of a project stays meanwhile, making one, and removing one. vmtest is a fake of the programs, in process.
 //
 // The first base is installed from an image nix builds, then switched to the whole configuration, which nix
 // builds too; one for another base reference is a clone of the last, switched to its own. From a base comes a
@@ -105,6 +106,27 @@ type VM struct {
 
 var _ environment.Environment = VM{}
 
+// filled is p with its defaults.
+func (p Paths) filled() Paths {
+	if p.Run == nil {
+		p.Run = func(ctx context.Context, c command.Call) ([]byte, error) { return c.Run(ctx) }
+	}
+	if p.Start == nil {
+		p.Start = command.Call.Detach
+	}
+	for _, b := range []struct {
+		d        *time.Duration
+		standard time.Duration
+	}{{&p.Bounds.List, 10 * time.Second}, {&p.Bounds.Builder, time.Minute}, {&p.Bounds.Install, 15 * time.Minute}, {&p.Bounds.Boot, 2 * time.Minute}, {&p.Bounds.Look, 20 * time.Second},
+		{&p.Bounds.Stop, time.Minute}, {&p.Bounds.Mint, 30 * time.Second}, {&p.Bounds.Ask, time.Minute},
+		{&p.Bounds.Send, 15 * time.Minute}, {&p.Bounds.Poll, time.Second}} {
+		if *b.d == 0 {
+			*b.d = b.standard
+		}
+	}
+	return p
+}
+
 // New is cfg's environment called name, which must be of kind vm.
 func New(cfg config.Config, name string, at Paths) (VM, error) {
 	env, ok := cfg.Environment[name]
@@ -114,23 +136,7 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 	if env.Kind != config.KindVM {
 		return VM{}, fmt.Errorf("environment %q is of kind %q: only one of kind %q is prepared ahead", name, env.Kind, config.KindVM)
 	}
-	if at.Run == nil {
-		at.Run = func(ctx context.Context, c command.Call) ([]byte, error) { return c.Run(ctx) }
-	}
-	if at.Start == nil {
-		at.Start = command.Call.Detach
-	}
-	for _, b := range []struct {
-		d        *time.Duration
-		standard time.Duration
-	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute}, {&at.Bounds.Look, 20 * time.Second},
-		{&at.Bounds.Stop, time.Minute}, {&at.Bounds.Mint, 30 * time.Second}, {&at.Bounds.Ask, time.Minute},
-		{&at.Bounds.Send, 15 * time.Minute}, {&at.Bounds.Poll, time.Second}} {
-		if *b.d == 0 {
-			*b.d = b.standard
-		}
-	}
-	return VM{name: name, cfg: cfg, env: env, at: at, started: &sync.Map{}}, nil
+	return VM{name: name, cfg: cfg, env: env, at: at.filled(), started: &sync.Map{}}, nil
 }
 
 // FromScratch is v, whose Build and Template make the base and the templates from nothing, whatever there
@@ -164,13 +170,14 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 	if len(harnesses) == 0 {
 		return nil
 	}
-	lacks, out := v.lacks(ctx), make([]environment.Readiness, len(harnesses))
+	lacks, warnings := v.lacks(ctx)
+	out := make([]environment.Readiness, len(harnesses))
 	for i, name := range harnesses {
 		if !v.cfg.BoxableIn(config.KindVM, name) {
 			continue // it can run no such harness
 		}
 		a := v.cfg.Account[v.cfg.Harness[name].AccountName()]
-		out[i].Failures = slices.Clone(lacks)
+		out[i].Failures, out[i].Warnings = slices.Clone(lacks), warnings
 		for _, m := range []struct {
 			what string
 			argv []string
@@ -185,34 +192,40 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 	return out
 }
 
-// lacks is Preflight's failures that no harness changes. The builder is asked only for Paths.AskBuilder,
-// and while there is no base, as nothing else needs it. That a project has no template is not seen here,
-// as no project is given: ReadyFor says it.
-func (v VM) lacks(ctx context.Context) (failures []string) {
+// lacks is Preflight's failures and warnings that no harness changes. A base that bosun makes (config.Prepare) is
+// only a warning: ReadyFor refuses the work that waits for it, by which bosun knows to make it. The builder
+// is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it. That a project has no
+// template is not seen here, as no project is given: ReadyFor says it.
+func (v VM) lacks(ctx context.Context) (failures, warnings []string) {
 	if err := v.ready(); err != nil {
-		return []string{err.Error()}
+		return []string{err.Error()}, nil
 	}
 	failures = v.absent("tart", "ssh")
 	base, err := v.base()
 	if err != nil {
-		return append(failures, err.Error())
+		return append(failures, err.Error()), nil
 	}
 	if v.at.Tart == "" {
-		return failures
+		return failures, nil
 	}
 	all, err := v.list(ctx)
 	if err != nil {
-		return append(failures, err.Error())
+		return append(failures, err.Error()), nil
 	}
-	if !has(all, base) {
+	if has(all, base) {
+		return failures, nil
+	}
+	if v.cfg.Prepare.Auto {
+		warnings = []string{fmt.Sprintf("its base %s is not installed: bosun's ticks prepare it once work waits for it, or run `worklog environment prepare %s`; with no bosun, set `[prepare] auto = false`", base, v.name)}
+	} else {
 		failures = append(failures, fmt.Sprintf("its base %s is not installed: run `worklog environment prepare %s`", base, v.name))
-		if v.at.AskBuilder {
-			if err := v.probe(ctx); err != nil {
-				failures = append(failures, err.Error())
-			}
+	}
+	if v.at.AskBuilder {
+		if err := v.probe(ctx); err != nil {
+			failures = append(failures, err.Error())
 		}
 	}
-	return failures
+	return failures, warnings
 }
 
 // ReadyFor implements environment.Environment: the template of c's project must be there, and have
@@ -320,7 +333,8 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 }
 
 // templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
-// environment.NotReadyError saying how to make it when it is not there.
+// environment.NotReadyError saying how to make it when it is not there, whatever older one is: the run that waits
+// is what has it made.
 func (v VM) templateReady(ctx context.Context, repo string) (template, []machine, error) {
 	_, _, t, err := v.trunk(ctx, repo)
 	if err != nil {
@@ -356,8 +370,8 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	if err := v.sweepUnfinished(ctx, say); err != nil {
 		return err
 	}
-	if err := v.make(ctx, base, say, func(as string, all []machine) (made, error) { return v.install(ctx, as, all, say) }); err != nil {
-		return fmt.Errorf("the base: %w", err)
+	if err := v.makeBase(ctx, base, say); err != nil {
+		return err
 	}
 	if repo == "" {
 		return nil
@@ -365,21 +379,19 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	return v.Template(ctx, repo, say)
 }
 
+func (v VM) makeBase(ctx context.Context, base string, say func(string)) error {
+	if err := v.make(ctx, base, say, func(as string, all []machine) (made, error) { return v.install(ctx, as, all, say) }); err != nil {
+		return fmt.Errorf("the base: %w", err)
+	}
+	return nil
+}
+
 // Template makes repo's template, if it is not there yet, from its last one or the base that Build made, and removes
 // the templates of repo that a changed flake.lock left with no guest. It says what Build does.
 func (v VM) Template(ctx context.Context, repo string, say func(line string)) error {
-	if err := v.able(builds...); err != nil {
-		return err
-	}
-	dir, rev, t, err := v.trunk(ctx, repo)
+	t, err := v.makeTemplate(ctx, repo, say)
 	if err != nil {
 		return err
-	}
-	if err := v.unlisted(ctx, t, say); err != nil {
-		return err
-	}
-	if err := v.make(ctx, t.name(), say, func(as string, all []machine) (made, error) { return v.warm(ctx, t, as, all, repo, dir, rev, say) }); err != nil {
-		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
 	// Trunk may have moved in the minutes that took, and another preparation made its template.
 	_, _, now, err := v.trunk(ctx, repo)
@@ -390,6 +402,24 @@ func (v VM) Template(ctx context.Context, repo string, say func(line string)) er
 		say(fmt.Sprintf("the flake.lock of %s's trunk changed meanwhile: prepare it again, unless another preparation has", repo))
 	}
 	return v.prune(ctx, now, say)
+}
+
+// makeTemplate is Template, but it removes nothing. It gives the template it made or found.
+func (v VM) makeTemplate(ctx context.Context, repo string, say func(string)) (template, error) {
+	if err := v.able(builds...); err != nil {
+		return template{}, err
+	}
+	dir, rev, t, err := v.trunk(ctx, repo)
+	if err != nil {
+		return t, err
+	}
+	if err := v.unlisted(ctx, t, say); err != nil {
+		return t, err
+	}
+	if err := v.make(ctx, t.name(), say, func(as string, all []machine) (made, error) { return v.warm(ctx, t, as, all, repo, dir, rev, say) }); err != nil {
+		return t, fmt.Errorf("the template of %s: %w", repo, err)
+	}
+	return t, nil
 }
 
 // unlisted deletes the template t when what it can run was never listed, as an earlier worklog made it.
@@ -486,17 +516,9 @@ func (v VM) lock(ctx context.Context, name string) (release func(), err error) {
 	return filelock.Lock(ctx, filepath.Join(v.at.Dir, "locks", name+".lock"))
 }
 
-// errHeld is a lock that another holds.
-var errHeld = errors.New("another holds the lock")
-
-// tryLock is lock, but an errHeld when another holds it.
-func (v VM) tryLock(ctx context.Context, name string) (release func(), err error) {
-	once, cancel := context.WithCancel(ctx)
-	cancel() // Lock tries before it waits, so this takes a free lock and waits for no other
-	if release, err = v.lock(once, name); errors.Is(err, context.Canceled) {
-		err = errHeld
-	}
-	return release, err
+// tryLock is lock, but a filelock.ErrHeld when another holds it.
+func (v VM) tryLock(name string) (release func(), err error) {
+	return filelock.Try(filepath.Join(v.at.Dir, "locks", name+".lock"))
 }
 
 // link is the link to what nix built, of the kind given, for the image made as the machine called name. It
@@ -538,8 +560,8 @@ func (v VM) sweepUnfinished(ctx context.Context, say func(string)) error {
 		if !ok {
 			continue
 		}
-		release, err := v.tryLock(ctx, prefix+rest)
-		if errors.Is(err, errHeld) {
+		release, err := v.tryLock(prefix + rest)
+		if errors.Is(err, filelock.ErrHeld) {
 			continue
 		}
 		if err == nil {
@@ -1021,7 +1043,8 @@ func (v VM) guest(name, address string) Guest {
 
 // StopGuest stops and deletes the guest of the run called run of repo, if there is one, then the
 // templates of repo that were kept for it alone. An err is a guest that may still be there; once it is
-// gone, what went wrong with the templates is a warning, as the next Build deletes them.
+// gone, what went wrong with the templates is a warning, as the next Build deletes them. When bosun prepares
+// (config.Prepare), the templates are left to it.
 func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string, err error) {
 	if err := v.ready(); err != nil {
 		return nil, err
@@ -1037,6 +1060,9 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 	}
 	if _, err := v.discardRun(ctx, all, guestRun(repo, run)); err != nil {
 		return nil, err
+	}
+	if v.cfg.Prepare.Auto {
+		return nil, nil // Stock.Remove's, after a time
 	}
 	_, _, t, err := v.trunk(ctx, repo)
 	if err == nil {

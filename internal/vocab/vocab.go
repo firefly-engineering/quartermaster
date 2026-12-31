@@ -5,8 +5,8 @@
 // `acked` keys, a ref's record id and branch, a checkout's branch (a rework's suffix aside), the
 // PR number of a `pr`, the texts of an environment at its cap, of one not prepared for the
 // project, and of a pool with no machine free, the needs an issue's labels add, the `WAITING`
-// summary prefixes, the `answer:` to a triage, a refused dispatch's text, and the choices beside
-// a profile and which projects one has. Names, plain types
+// summary prefixes, the `answer:` to a triage, a refused dispatch's text, the choices beside
+// a profile and which projects one has, and what `worklog environment tend` is given and answers (images.go). Names, plain types
 // and pure functions only: it imports nothing of worklog/ or bosun/, which cannot import each
 // other's internals (ADR 0015).
 package vocab
@@ -64,16 +64,21 @@ const Refused = "it is claimed or finished already"
 const EnvironmentFull = "its environment has no room for another run"
 
 // EnvironmentNotReady is what a dispatch says whose environment must be prepared for the project
-// first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
+// first, by bosun or by the developer (ADR 0032, ADR 0036). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
 // RefusalWarning starts the last line of a fresh dispatch's refusal when trunk could not be fetched before it,
 // so that the refusal may rest on an old one: what follows says why. bosun finds it as it finds EnvironmentFull.
 const RefusalWarning = "\nwarning: "
 
-// Unprepared is what the developer must prepare for project Repo before its work goes on: the environment
-// called Environment, or the playpens of the configured Machine, another than the main one.
-type Unprepared struct{ Environment, Machine, Repo string }
+// Unprepared is what must be prepared for project Repo before its work goes on: the environment
+// called Environment, or the playpens of the configured Machine, another than the main one. With no Repo it
+// is the environment's base.
+type Unprepared struct {
+	Environment string `json:"environment,omitempty"`
+	Machine     string `json:"machine,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+}
 
 // prepareCommand starts every Unprepared's Command.
 const prepareCommand = "worklog environment prepare "
@@ -86,13 +91,33 @@ func (u Unprepared) Subject() (kind, name string) {
 	return "environment", u.Environment
 }
 
-// Command is what the developer runs.
+// What is u for a reader.
+func (u Unprepared) What() string {
+	kind, name := u.Subject()
+	if u.Repo == "" {
+		return "the base of " + kind + " " + name
+	}
+	return kind + " " + name + " for " + u.Repo
+}
+
+// Command is what the developer runs to prepare u by hand.
 func (u Unprepared) Command() string {
 	if u.Machine != "" {
 		return prepareCommand + "--machine " + u.Machine + " " + u.Repo
 	}
-	return prepareCommand + u.Environment + " " + u.Repo
+	return strings.TrimSuffix(prepareCommand+u.Environment+" "+u.Repo, " ")
 }
+
+// Run tells the developer to prepare u by hand, once they did first, "" for nothing.
+func (u Unprepared) Run(first string) string {
+	if first != "" {
+		first += ", then "
+	}
+	return first + "run `" + u.Command() + "`"
+}
+
+// AsksFirst reports whether text holds a Run with something to do first: what is there is prepared, and will not do.
+func AsksFirst(text string) bool { return strings.Contains(text, ", then run `"+prepareCommand) }
 
 // UnpreparedIn is what text, a refusal that says EnvironmentNotReady or an event made of one, asks to have
 // prepared, by the first Command in backquotes there; ok is false when it holds none.

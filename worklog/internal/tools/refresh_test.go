@@ -853,8 +853,9 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 // RefreshOutput.Waits with both, beside its warning, on every refresh that finds it so.
 func TestRefreshReportsWaits(t *testing.T) {
 	t.Parallel()
-	d := reportedRun(t, &environment.NotReadyError{Environment: "far", Repo: "o/r", Lacks: "no template ready"})
-	want := []refresh.Wait{{Item: "r-7", Ref: "o/r#7", Repo: "o/r", Environment: "far"}}
+	lacks := &environment.NotReadyError{Environment: "far", Repo: "o/r", Lacks: "guests with no agy", First: "add it"}
+	d := reportedRun(t, lacks)
+	want := []refresh.Wait{{Item: "r-7", Ref: "o/r#7", Repo: "o/r", Environment: "far", Reason: lacks.Error()}}
 	for range 2 {
 		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 		if err != nil {
