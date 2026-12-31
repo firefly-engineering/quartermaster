@@ -111,20 +111,28 @@ func TestStoreProgramNotKnown(t *testing.T) {
 	for name, c := range map[string]struct {
 		set   func(s *shells, env boundary)
 		why   string
+		mend  string
 		asked int
 	}{
-		"no nix declared": {func(_ *shells, env boundary) { declare(env) }, "the machine declares no nix", 0},
-		"no answer":       {func(s *shells, _ boundary) { s.needs[wrapperPath] = "" }, "cannot connect to the daemon", 3},
+		"no nix declared": {func(_ *shells, env boundary) { declare(env) }, "the machine declares no nix", "add nix to the capabilities of machine shirka", 0},
+		"no answer":       {func(s *shells, _ boundary) { s.needs[wrapperPath] = "" }, "cannot connect to the daemon", "have the nix store of machine shirka answer", 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, env, at := wrapped(t)
 			c.set(s, env)
-			preflight := func(failures ...string) {
+			preflight := func(runs ...string) {
 				t.Helper()
 				r := env.Preflight(t.Context(), "h")[0]
-				if !slices.Equal(r.Failures, failures) {
-					t.Errorf("failures %q, want %q", r.Failures, failures)
+				if len(r.Failures) != len(runs) {
+					t.Fatalf("failures %q, want one for each of %q", r.Failures, runs)
+				}
+				for i, path := range runs {
+					for _, want := range []string{"program /profile/bin/agent is a script that runs " + path + ", which", c.why, c.mend} {
+						if !strings.Contains(r.Failures[i], want) {
+							t.Errorf("failure %q, want %q in it", r.Failures[i], want)
+						}
+					}
 				}
 				if !slices.ContainsFunc(r.Warnings, func(w string) bool {
 					return strings.Contains(w, "what /profile/bin/agent needs of the nix store is not known") && strings.Contains(w, c.why)
@@ -132,8 +140,7 @@ func TestStoreProgramNotKnown(t *testing.T) {
 					t.Errorf("warnings %q, want one of %q", r.Warnings, c.why)
 				}
 			}
-			const says = "harness h: program /profile/bin/agent is a script that runs %, which the launch does not grant: name it in the harness's sandbox_toolchain for machine shirka"
-			preflight(strings.Replace(says, "%", bashPath+"/bin/bash", 1), strings.Replace(says, "%", targetPath+"/bin/claude", 1))
+			preflight(bashPath+"/bin/bash", targetPath+"/bin/claude")
 			s.m.Mkdir(bashPath)
 			s.m.Mkdir(targetPath)
 			named(env, "", bashPath, targetPath)
@@ -194,7 +201,8 @@ func TestScriptRunsThroughALink(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	named(env, "/opt/agent")
-	if r := env.Preflight(t.Context(), "h")[0]; len(r.Failures) != 1 {
+	const says = "harness h: program /opt/agent is a script that runs /opt/cellar/bash/bin/bash, which the launch does not grant: name it in the harness's sandbox_toolchain for machine shirka"
+	if r := env.Preflight(t.Context(), "h")[0]; !slices.Equal(r.Failures, []string{says}) {
 		t.Errorf("with no toolchain: %+v", r)
 	}
 }
@@ -214,7 +222,13 @@ func TestScriptRuns(t *testing.T) {
 		"#!/bin/sh\nexec '/a b'\\ c/\"d\\\"e\" x # y\n\n# last\n": {"/bin/sh", "/a b c/d\"e"},
 		"#!/bin/sh\nexec -a x -- /b":                              {"/bin/sh", "/b"},
 		"#!/bin/sh\nexec -cl /b":                                  {"/bin/sh", "/b"},
-		"#!/bin/sh\nexec /b;":                                     {"/bin/sh"},
+		"#!/bin/sh\nA=1; exec /b;":                                {"/bin/sh", "/b"},
+		"#!/bin/sh\nexec /b &":                                    {"/bin/sh"},
+		"#!/bin/sh\nexec /b 2>/log":                               {"/bin/sh", "/b"},
+		"#!/bin/sh\nA=$(x)\nexec /b":                              {"/bin/sh"},
+		"#!/bin/sh\nset -- `x`\nexec /b":                          {"/bin/sh"},
+		"#!/bin/sh\nPATH=${PATH/':/x:'/':'}\nexec /b":             {"/bin/sh", "/b"},
+		"#!/bin/sh\nexec ~/b":                                     {"/bin/sh"},
 		"#!/bin/sh\n[ -x /a ] && exec /a\nexec /b":                {"/bin/sh"},
 		"#!/bin/sh\ntest -x /a &&\nexec /a":                       {"/bin/sh"},
 		"#!/bin/sh\n/a\nexec /b":                                  {"/bin/sh"},

@@ -232,12 +232,15 @@ path was not enough to start it ([#833](https://github.com/firefly-engineering/q
 
 - **The machine's own nix says what a store path needs**, once for each, and the answer is kept there. It is no list of the
   developer's, which each update of the harness would break. It holds on this machine too.
-- **A machine that cannot say is not held back for that**: one that declares no `nix`, or whose store does not answer, gets the policy it
-  had, and a warning.
+- **A machine that cannot say grants what it did before**: one that declares no `nix`, or whose store does not answer. The preflight warns that
+  the program's needs are not known. That alone fails nothing, so a program whose needs cannot be read, such as a binary, is only warned of.
 - **A script there that runs what is not granted fails the machine**, so its runs go elsewhere. Only its interpreter and a
-  shell's last `exec` of a literal path are read. The cost: with the closure unknown, an interpreter that a project's devshell or playpen's own
-  floor would have granted fails the machine too, until `sandbox_toolchain` names it. On this machine it stays a warning,
+  shell's last `exec` of a literal path are read. So a store wrapper whose closure is not known does fail the machine, as its interpreter is
+  another store path, and the failure says why the closure is not known. The cost: an interpreter that a project's devshell or playpen's own
+  floor would have granted fails it too, until nix there answers or `sandbox_toolchain` names the path. On this machine it stays a warning,
   as failing would hold work that runs today.
+- **A shell parser reads the script** (`mvdan.cc/sh`), a dependency of the `worklog` binary only: the quoting and expansion rules decide whether a machine is
+  failed, and are not ours to keep.
 
 ## Amendment: a machine may cap one kind of isolation (2026-12-31)
 

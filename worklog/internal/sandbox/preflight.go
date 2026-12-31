@@ -147,6 +147,15 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 		case !strings.HasPrefix(string(head), shebang):
 		case len(ungranted) > 0 && on != "":
 			for _, path := range ungranted {
+				if its.unknown != nil && strings.HasPrefix(path, storeDir) { // its closure is likely to hold it
+					mend := "have the nix store of machine " + on + " answer"
+					if errors.Is(its.unknown, errNoNix) {
+						mend = "add nix to the capabilities of machine " + on
+					}
+					fail("program %s is a script that runs %s, which is not granted, as what the program needs of the nix store is not known (%v): %s, or name the path in %s",
+						exe, path, its.unknown, mend, key)
+					continue
+				}
 				fail("program %s is a script that runs %s, which the launch does not grant: name it in %s", exe, path, key)
 			}
 		case !its.inStore() || its.unknown != nil || len(ungranted) > 0:

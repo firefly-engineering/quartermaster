@@ -633,7 +633,7 @@ playpen executable that a launch there would run, and
 a run goes to another machine of its pool meanwhile. On this machine the toolchain's paths are checked so only when
 its table declares the harness and `playpen` and another machine is configured. Another machine's preflight fails too for a program that is a script which runs something
 the launch does not grant, naming that path: its interpreter, by its `#!` line, or, in a shell's script that only sets variables before a last, plain `exec` of an absolute path,
-that path. What lies in the system's directories (`/bin`, `/usr` and the like) is never said to be missing, nor is what the script runs in
+that path. When what the program needs of the nix store is not known (below), the failure says why, and what to mend first. What lies in the system's directories (`/bin`, `/usr` and the like) is never said to be missing, nor is what the script runs in
 any other way. On this machine such a script is a warning, as every other is.
 
 **What a program needs of the nix store.** On NixOS, or with a harness from nixpkgs, the harness on the `PATH` is a
@@ -642,7 +642,7 @@ its `sandbox_toolchain`, leads into `/nix/store`, links followed, the policy gra
 alike. The closure is asked of nix on the machine where the run works, this one or another, with `nix path-info -r` (the paths `nix-store --query
 --requisites` gives), by whichever of the preflight and the launch comes first, and is kept with the devshells' closures: each store path is asked for once, as its closure
 never changes. A machine whose table declares no `nix`, or whose store does not answer within 30 seconds, is granted the program and its toolchain alone, and
-the preflight warns that what the program needs is not known. A program that is in no store is granted as it is, with its `sandbox_toolchain`.
+the preflight warns that what the program needs is not known; on another machine, a wrapper whose interpreter or target is a store path then fails it, as above. A program that is in no store is granted as it is, with its `sandbox_toolchain`.
 
 `worklog config check` names each project whose needs no machine of its pool could give, each with a tier no
 machine of its pool has a harness for, and each whose runs another machine would isolate by none of `playpen`, `container` and `host`: a

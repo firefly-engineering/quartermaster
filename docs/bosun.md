@@ -499,7 +499,8 @@ A script in the nix store is granted what it needs ([spec §3](spec.md#3-configu
 
 Each configured machine ([spec §3](spec.md#3-configuration)) is checked in the same call, for what its table declares. One that
 lacks something, or whose harness there is a script that runs what its launch does not grant, raises a `machine-preflight-<machine>` event, closed by the first tick that finds nothing missing or
-the machine gone from the config; while it does not answer, that event stays as it is, and the
+the machine gone from the config. The tick does not show a machine's warnings, unlike this machine's harnesses': only `worklog preflight` and the
+`preflight` tool do. While it does not answer, its event stays as it is, and the
 [refresh](#commands) raises the one of its silence. bosun holds no work for a machine: the worklog's
 dispatch looks at each machine of the project's pool again and passes over one that lacks what the run needs, and with
 none left it answers with a [wait](#caps). For the same reason, a harness that fails its preflight here holds no run of a project whose pool has another machine.

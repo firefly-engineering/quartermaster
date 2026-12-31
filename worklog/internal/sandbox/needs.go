@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
+
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
@@ -136,122 +139,85 @@ func scriptRuns(head []byte) []string {
 }
 
 // execed is the program that a shell's script becomes by a plain exec, its last command, after ones that only set
-// variables; "" for any other.
+// variables; "" for any other, and for a script that is not read as bash, whose grammar holds that of sh.
 func execed(script string) string {
-	commands := simpleCommands(script)
-	if len(commands) == 0 {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(script), "")
+	if err != nil || len(file.Stmts) == 0 || startsOthers(file) {
 		return ""
 	}
-	words := commands[len(commands)-1]
-	if words[0] != (word{text: "exec"}) || slices.ContainsFunc(commands[:len(commands)-1], func(c []word) bool { return !sets(c) }) {
+	before, last := file.Stmts[:len(file.Stmts)-1], file.Stmts[len(file.Stmts)-1]
+	call, ok := last.Cmd.(*syntax.CallExpr)
+	if !ok || !plain(last) || len(call.Args) == 0 || call.Args[0].Lit() != "exec" ||
+		slices.ContainsFunc(before, func(s *syntax.Stmt) bool { return !sets(s) }) {
 		return ""
 	}
-	for i := 1; i < len(words); i++ {
-		w := words[i]
+	options := true
+	for i := 1; i < len(call.Args); i++ {
+		text, ok := literal(call.Args[i])
 		switch {
-		case w.text == "--" && i+1 < len(words):
-			w = words[i+1]
-		case strings.HasPrefix(w.text, "-") && !w.expands:
-			if strings.HasSuffix(w.text, "a") {
+		case !ok:
+			return ""
+		case options && text == "--":
+			options = false
+		case options && strings.HasPrefix(text, "-"):
+			if strings.HasSuffix(text, "a") {
 				i++ // the name the program is given
 			}
-			continue
+		default:
+			return text
 		}
-		if w.expands {
-			return ""
-		}
-		return w.text
 	}
 	return ""
 }
 
-// word is a word of a shell's command, its quotes removed. expands is set when the shell makes something else of it, by
-// a variable, a pattern or a redirection.
-type word struct {
-	text    string
-	expands bool
+// startsOthers reports whether the script runs a command inside a word, which may fail and end it.
+func startsOthers(file *syntax.File) (found bool) {
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
-// sets reports whether a command only sets variables or options of the shell.
-func sets(command []word) bool {
-	if slices.Contains([]string{"export", "unset", "set"}, command[0].text) {
+// plain reports whether the shell runs s itself and waits for it, its result as it is.
+func plain(s *syntax.Stmt) bool {
+	return !s.Negated && !s.Background && !s.Coprocess && !s.Disown
+}
+
+// sets reports whether s only sets variables or options of the shell.
+func sets(s *syntax.Stmt) bool {
+	if !plain(s) || len(s.Redirs) > 0 {
+		return false
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.DeclClause: // export and its like
 		return true
+	case *syntax.CallExpr:
+		return len(c.Args) == 0 || slices.Contains([]string{"set", "unset"}, c.Args[0].Lit())
 	}
-	return !slices.ContainsFunc(command, func(w word) bool { return strings.Index(w.text, "=") <= 0 })
+	return false
 }
 
-// simpleCommands is the words of each command of a script that has one a line, lines that a backslash or a quote continues
-// being one; none for a script with a list, a pipeline, a subshell or an open quote.
-func simpleCommands(script string) [][]word {
-	var all [][]word
-	var line []word
-	var w *word
-	in := func() *word {
-		if w == nil {
-			w = &word{}
-		}
-		return w
-	}
-	endWord := func() {
-		if w != nil {
-			line = append(line, *w)
-		}
-		w = nil
-	}
-	endLine := func() {
-		endWord()
-		if len(line) > 0 {
-			all = append(all, line)
-		}
-		line = nil
-	}
-	quote := byte(0)
-	for i := 0; i < len(script); i++ {
-		c := script[i]
-		switch {
-		case quote == '\'':
-			if c == '\'' {
-				quote = 0
-			} else {
-				in().text += string(c)
+// literal is the text of w, its quotes removed; false when the shell makes something else of it, by a variable or a pattern.
+func literal(w *syntax.Word) (string, bool) {
+	for _, part := range w.Parts {
+		switch part := part.(type) {
+		case *syntax.SglQuoted:
+		case *syntax.Lit:
+			if strings.ContainsAny(part.Value, "*?[{~") {
+				return "", false
 			}
-		case c == '\\' && i+1 < len(script):
-			i++
-			switch next := script[i]; {
-			case next == '\n':
-			case quote == '"' && !strings.ContainsRune("$`\"\\", rune(next)):
-				in().text += `\` + string(next)
-			default:
-				in().text += string(next)
+		case *syntax.DblQuoted:
+			if slices.ContainsFunc(part.Parts, func(in syntax.WordPart) bool { _, ok := in.(*syntax.Lit); return !ok }) {
+				return "", false
 			}
-		case c == '"' && quote == '"':
-			quote = 0
-		case c == '$' || c == '`':
-			in().expands = true
-		case quote == '"':
-			in().text += string(c)
-		case c == '"' || c == '\'':
-			in()
-			quote = c
-		case c == '\n':
-			endLine()
-		case c == ' ' || c == '\t':
-			endWord()
-		case c == '#' && w == nil:
-			for i+1 < len(script) && script[i+1] != '\n' {
-				i++
-			}
-		case strings.IndexByte(";&|()", c) >= 0:
-			return nil
-		case strings.IndexByte("*?[~<>{", c) >= 0:
-			in().expands = true
 		default:
-			in().text += string(c)
+			return "", false
 		}
 	}
-	if quote != 0 {
-		return nil
-	}
-	endLine()
-	return all
+	text, err := expand.Literal(nil, w)
+	return text, err == nil
 }
