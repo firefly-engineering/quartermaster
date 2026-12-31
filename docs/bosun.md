@@ -873,15 +873,16 @@ its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [th
 - A tick prints one line for a preparation that it started or that runs, `bosun: images: environment box for o/web is being prepared since 2026-12-31 10:00 UTC`,
   one for each image removed, with the space freed, and one for each thing that could not be looked at.
 - What waits is what the `template` [events](#events) say: those this tick raised, and the open ones of projects whose work it held back for another reason, as a full cap, before
-  their environment was asked for.
+  their environment was asked for. An event names one wait. Of a project that waits for several images, as an environment here and another machine, a tick that holds
+  the work back before asking knows only the one its open event names: the others are asked for again once a pass gets to ask. A preparation that runs goes on meanwhile.
 - Each such event says how the preparation stands, on every tick while it runs: since when, or what goes before it. It names the issues (`o/web#5`) and the
   records (`^web-2`) that wait, the first five issues when there are many. It closes once the work gets past the wait, once nothing waits, or, for held work, once the image is there.
 - An image that is there and lacks the harness's program is not one to prepare. The event then has the refusal's own text, with what to do first, as to add
   the program and to delete the template. It stays until a pass gets past the wait or finds nothing that waits, also on ticks that hold the work back before asking.
-- After a preparation that failed, the event has the reason and the time of the next try, until that runs. A base's raises
+- After a preparation that failed, the event has the reason and the time of the next try, until that runs. So has the event of a project whose template waits for a base that failed, with the base's reason. A base's raises
   `prepare-base-<environment>` too, which closes once it is made or no work waits for it; a tick that cannot look at the images leaves that one as it is.
 
-With `[prepare] auto = false` in the worklog's config none of this is done or said.
+With `[prepare] auto = false` in the worklog's config none of this is done or said: the `template` event asks for the command by hand, and does not name what waits.
 
 ### Backpressure
 

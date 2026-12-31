@@ -44,7 +44,8 @@ that in bosun would have to agree on what is current with the code that deletes.
   that stops. Rejected by the maintainer on 2026-12-31
   ([on the ticket](https://github.com/firefly-engineering/quartermaster/issues/806#issuecomment-8258017992)): it makes images that no run may ever start from, and the wait it saves is
   short enough once the dashboard says what it is for.
-- **Let the last template serve until the new one is there.** Rejected with it: work that starts from the old one waits for
+- **Let the last template serve until the new one is there.** Rejected with it: the ticket asked for this as part of preparing ahead,
+  which the maintainer's comment drops whole, without naming this part. Without the rest it does not work: work that starts from the old one waits for
   nothing, so nothing would have the new one made, and a project would stay on an old base for good.
 - **Prune by count, or when the disk is full.** Rejected: neither says whether an image can still be used.
 - **Fetch trunk in the preparation that a tick starts**, as `[dispatch] fetch_trunk` has a `fresh` dispatch and a preparation by hand

@@ -219,17 +219,19 @@ func (t *tending) away(ctx context.Context) map[string][]want {
 	return out
 }
 
-// schedule says how each of wants, the machine's, stands, and starts the first that may be, when nothing runs there.
+// schedule says how each of wants, the machine's, stands, and starts the first that may be, when nothing runs there. It has the
+// place from its look to its end, so that no preparation by hand writes there in between: one waits, as does the process started.
 func (t *tending) schedule(machine string, wants []want) error {
 	slices.SortFunc(wants, func(a, b want) int {
 		return cmp.Or(cmp.Compare(min(len(a.Repo), 1), min(len(b.Repo), 1)), // the bases
 			cmp.Compare(a.Environment, b.Environment), cmp.Compare(a.Repo, b.Repo))
 	})
 	at := t.place(machine)
-	now, busy, err := t.underWay(at)
+	now, busy, release, err := t.underWay(at)
 	if err != nil {
 		return err
 	}
+	defer release()
 	listed := false
 	for _, w := range wants {
 		if w.ready {
@@ -273,31 +275,32 @@ func (t *tending) schedule(machine string, wants []want) error {
 }
 
 // underWay is the preparation that has the place, busy false for none. One that Tend started and that is gone with
-// no word was killed, by a restart perhaps: it failed.
-func (t *tending) underWay(at place) (now running, busy bool, err error) {
-	release, err := at.try()
+// no word was killed, by a restart perhaps: it failed. With no err, release gives up the place, which the caller has unless
+// a preparation holds it.
+func (t *tending) underWay(at place) (now running, busy bool, release func(), err error) {
+	release, err = at.try()
 	if errors.Is(err, filelock.ErrHeld) {
 		now, _ = at.get()
-		return now, true, nil
+		return now, true, func() {}, nil
 	}
 	if err != nil {
-		return now, false, err
+		return now, false, nil, err
 	}
-	defer release()
 	now, ok := at.get()
-	if !ok {
-		return now, false, nil
+	if !ok || t.awaited(now) {
+		return now, ok, release, nil
 	}
-	if t.awaited(now) {
-		return now, true, nil
+	if err = t.died(at); err == nil {
+		err = at.clear()
 	}
-	if err := t.died(at); err != nil {
-		return now, false, err
+	if err != nil {
+		release()
+		return now, false, nil, err
 	}
-	return now, false, at.clear()
+	return now, false, release, nil
 }
 
-// start starts the preparation now, keeping it as failed when it cannot.
+// start starts the preparation now, keeping it as failed when it cannot. The caller has the place.
 func (t *tending) start(at place, now running) error {
 	err := at.set(now)
 	if err == nil {

@@ -1,6 +1,7 @@
 package tick
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,12 +38,11 @@ func TestTickPreparesWhatWorkWaitsFor(t *testing.T) {
 		"the base first": {`{"images":[` + base + `running","since":"2026-12-19T11:50:00Z"},{` + theWork + `,"state":"queued","behind":"the base of environment far"}]}`,
 			"bosun: images: the base of environment far is being prepared since 2026-12-19 11:50 UTC\n", "the base of environment far goes first, being prepared since 2026-12-19 11:50 UTC"},
 		"the base failed": {`{"images":[` + base + `failed","failed":"no builder",` + retryLater + `},{` + theWork + `,"state":"queued","behind":"the base of environment far"}]}`,
-			"", "the base of environment far goes first, and could not be prepared"},
+			"", "bosun could not prepare the base of environment far: no builder; tried again after 2026-12-19 12:10 UTC, fix the cause, or run `worklog environment prepare far o/web` to try sooner"},
 		"failed": {`{"images":[{` + theWork + `,"state":"failed","failed":"no such package\nmore",` + retryLater + `}]}`,
 			"", "bosun could not prepare environment far for o/web: no such package; tried again after 2026-12-19 12:10 UTC"},
 		"tried again": {`{"images":[{` + theWork + `,"state":"running","since":"2026-12-19T11:50:00Z","failed":"no such package\nmore",` + retryLater + `}]}`,
 			"bosun: images: environment far for o/web is being prepared since 2026-12-19 11:50 UTC\n", "it is being prepared since 2026-12-19 11:50 UTC, again, as it failed before: no such package; nothing to do"},
-		"off": {`{"off":true}`, "", "environment far is not prepared for it; run `worklog environment prepare far o/web`"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +58,31 @@ func TestTickPreparesWhatWorkWaitsFor(t *testing.T) {
 			}
 			if n := len(f.calls.starting(`worklog item {"id":"bosun-prepare-base-far"`)); (n == 1) != (name == "the base failed") {
 				t.Errorf("the base's event raised %d times", n)
+			}
+		})
+	}
+}
+
+// With [prepare] auto off, the event of work that waits is what it was before bosun prepared anything: it names no issue or
+// run, and of several waits the first.
+func TestTickWaitsWithPrepareOff(t *testing.T) {
+	t.Parallel()
+	const title = `"title":"work in o/web waits: %s is not prepared for it; run ` + "`worklog environment prepare %s o/web`" + `, the next tick retries"`
+	for name, tt := range map[string]struct{ waits, what, args string }{
+		"a dispatch":       {"", "environment far", "far"},
+		"a run and it":     {`{"item":"web-2","repo":"o/web","environment":"far"}`, "environment far", "far"},
+		"a run on another": {`{"item":"web-2","repo":"o/web","environment":"+sandbox","machine":"shirka"}`, "machine shirka", "--machine shirka"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := waiting(t, `{"off":true}`)
+			f.wl.on("refresh ", `{"applied":[],"waits":[`+tt.waits+`]}`)
+			if out := f.mustRun(); strings.Contains(out, "bosun: images:") {
+				t.Errorf("output %s", out)
+			}
+			want := fmt.Sprintf(title, tt.what, tt.args)
+			if got := f.calls.starting(raisedOf); len(got) != 1 || !strings.Contains(got[0], want) {
+				t.Errorf("raised %q, want one of %q", got, want)
 			}
 		})
 	}
@@ -180,7 +205,9 @@ func TestTickPreparesEveryWaitOfAProject(t *testing.T) {
 		"both run":   {running, running, run + "machine shirka is not prepared for it, it is being prepared"},
 		"one failed": {failed, running, run + "bosun could not prepare machine shirka for o/web"},
 		"the other":  {running, failed, issue + "bosun could not prepare environment far for o/web"},
-		"one ready":  {"", running, issue + "environment far is not prepared for it, it is being prepared"},
+		"base failed": {running, `,"state":"queued","behind":"the base of environment far"},{"environment":"far"` + failed,
+			issue + "bosun could not prepare the base of environment far: no such package"},
+		"one ready": {"", running, issue + "environment far is not prepared for it, it is being prepared"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

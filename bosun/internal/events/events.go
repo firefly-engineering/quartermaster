@@ -692,14 +692,21 @@ func BeingPrepared(w Wait, how string) Event {
 // PreparationFailed is the event of the upkeep failing to prepare i, which w waits for, or, for a base, of its
 // environment and no project. It holds until a preparation succeeds, or another image is wanted.
 func PreparationFailed(i vocab.Image, w Wait) Event {
-	first, _, _ := strings.Cut(i.Failed, "\n")
-	why := fmt.Sprintf("bosun could not prepare %s: %s; tried again after %s, fix the cause, or run `%s` to try sooner",
-		i.What(), line(first, 160), i.Retry.UTC().Format("2006-01-02 15:04 UTC"), i.Command())
 	if i.Repo == "" {
-		return Event{Kind: Kind(PrepareBase + Project(i.Environment)), Title: why}
+		return Event{Kind: Kind(PrepareBase + Project(i.Environment)), Title: failed(i, i.Command())}
 	}
-	return waiting(w, why)
+	return waiting(w, failed(i, i.Command()))
 }
+
+func failed(i vocab.Image, command string) string {
+	first, _, _ := strings.Cut(i.Failed, "\n")
+	return fmt.Sprintf("bosun could not prepare %s: %s; tried again after %s, fix the cause, or run `%s` to try sooner",
+		i.What(), line(first, 160), i.Retry.UTC().Format("2006-01-02 15:04 UTC"), command)
+}
+
+// BaseFailed is PreparationFailed of base, which the template that w waits for is made from. Its command is the
+// template's, which makes the base too, and by which vocab.UnpreparedIn tells w.For again.
+func BaseFailed(base vocab.Image, w Wait) Event { return waiting(w, failed(base, w.For.Command())) }
 
 // FirstDo is what refusal, the worklog's of work whose environment is not prepared, says is missing and must be done,
 // when that is more than to prepare it (Wait.First), else "".

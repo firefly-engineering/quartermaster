@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
@@ -536,6 +537,26 @@ func TestByHand(t *testing.T) {
 	if len(f.started) != 0 {
 		t.Errorf("started %v", f.started)
 	}
+}
+
+// A tick has the place until it said what it starts, so that no preparation by hand has its own record overwritten.
+func TestTendHoldsThePlace(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	start, held := f.k.Start, false
+	f.k.Start = func(u vocab.Unprepared, log string) error {
+		release, err := f.k.place("").try()
+		if err == nil {
+			release()
+		}
+		held = errors.Is(err, filelock.ErrHeld)
+		return start(u, log)
+	}
+	f.want(f.tend(nil, template), "the base of environment far: started", "environment far for o/r: queued")
+	if !held {
+		t.Error("the place was free while the preparation was started")
+	}
+	f.finish(base) // which finds the place given up
 }
 
 // One by hand that takes the place before the process a tick started does not count that one as failed, unless it had

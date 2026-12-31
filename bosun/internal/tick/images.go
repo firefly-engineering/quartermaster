@@ -39,6 +39,7 @@ func (r *run) tendImages(ctx context.Context) error {
 		return err
 	}
 	if done.Off {
+		r.tellByHand(raised)
 		r.ev.SettleAll(events.PrepareBase)
 		return nil
 	}
@@ -75,6 +76,18 @@ func (r *run) tendImages(ctx context.Context) error {
 	return nil
 }
 
+// tellByHand has the event of each project that waits ask for the first thing it waits for and name no more, as nothing is
+// prepared but by hand.
+func (r *run) tellByHand(waits []events.Wait) {
+	told := map[string]bool{}
+	for _, w := range waits {
+		if !told[w.For.Repo] {
+			told[w.For.Repo] = true
+			r.ev.Replace(events.TemplateMissing(w.For))
+		}
+	}
+}
+
 // tellWaits has the event of each project that waits say how what it waits for stands in done. Of several things, it is the
 // first that asks something of the developer, else the first that is not there.
 func (r *run) tellWaits(waits []events.Wait, done vocab.Tended) {
@@ -86,10 +99,14 @@ func (r *run) tellWaits(waits []events.Wait, done vocab.Tended) {
 		switch {
 		case n >= 0:
 			i := done.Images[n]
-			if ask = i.Failed != "" && i.State != vocab.ImageStarted && i.State != vocab.ImageRunning; ask {
+			first := slices.IndexFunc(done.Images, func(o vocab.Image) bool { return o.What() == i.Behind })
+			switch ask = true; {
+			case failed(i):
 				e = events.PreparationFailed(i, w)
-			} else {
-				e = events.BeingPrepared(w, standing(i, done.Images))
+			case first >= 0 && failed(done.Images[first]):
+				e = events.BaseFailed(done.Images[first], w)
+			default:
+				e, ask = events.BeingPrepared(w, standing(i, done.Images)), false
 			}
 		case w.First != "" && slices.Contains(done.Ready, w.For):
 			e, ask = events.Unequipped(w), true
@@ -101,6 +118,11 @@ func (r *run) tellWaits(waits []events.Wait, done vocab.Tended) {
 			r.ev.Replace(e)
 		}
 	}
+}
+
+// failed reports whether i could not be prepared and is not being tried again now.
+func failed(i vocab.Image) bool {
+	return i.Failed != "" && i.State != vocab.ImageStarted && i.State != vocab.ImageRunning
 }
 
 // standing is how the preparation of i, which work waits for, stands among all.
@@ -117,11 +139,8 @@ func standing(i vocab.Image, all []vocab.Image) string {
 	if first < 0 {
 		return "it is next after " + i.Behind
 	}
-	switch o := all[first]; {
-	case o.State == vocab.ImageStarted || o.State == vocab.ImageRunning:
+	if o := all[first]; o.State == vocab.ImageStarted || o.State == vocab.ImageRunning {
 		return fmt.Sprintf("%s goes first, being prepared since %s", i.Behind, clock(o.Since))
-	case o.Failed != "":
-		return i.Behind + " goes first, and could not be prepared"
 	}
 	return i.Behind + " goes first"
 }
