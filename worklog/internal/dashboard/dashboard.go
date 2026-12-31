@@ -1,14 +1,14 @@
 // Package dashboard generates the vault's dashboard (ADR 0021, spec §4.6): `Work items.base`,
 // the Bases views over the records in `items/`, `Dashboard.md`, the note that embeds them, the
 // CSS snippet that styles it ([SnippetFile]), and `Projects.md` (a checkbox property per project,
-// `false` is inactive, which regenerating only adds to, and the profile chosen: [ChosenProfile],
-// [SetProfile]). They are generated from the record package's own
+// `false` is inactive, which regenerating only adds to, the profile chosen: [ChosenProfile],
+// [SetProfile], and the view filter: [ChosenView], [SetView]). They are generated from the record package's own
 // keys and the note package's own states and icons, so a renamed key or icon cannot leave the
 // views behind. The formulas are a second copy of the rules of worklog/internal/viewmodel, whose
 // names they are written with. The syntax is Obsidian's: https://obsidian.md/help/bases/syntax.
 //
 // pulse.go renders and splices the pulse block of the page ([Render], [WithPulse]; ADR 0022), and
-// its line about the profile ([ProfileLine]).
+// its lines about the profile ([ProfileLine]) and the view filter ([ViewLine]).
 // upkeep.go ([Upkeep]) brings the files up to what this binary generates part by part, keeping
 // the developer's edits, told by the digests in the vault's manifest and, for older vaults, in
 // `legacy.json`, which is closed. `worklog dashboard`, the `dashboard` tool and each `refresh`
@@ -52,6 +52,7 @@ const (
 	modelFormula  = "model"
 	ageFormula    = "age"
 	askFormula    = "ask"
+	inViewFormula = "in_view"
 	// waitingActionFormula is the action column of *Waiting on you*: the action under its own
 	// name, so adding the view to an edited base does not depend on that base's `action`.
 	waitingActionFormula = "waiting_action"
@@ -70,6 +71,7 @@ const (
 	formulaModel      = formulaPrefix + modelFormula
 	formulaAge        = formulaPrefix + ageFormula
 	formulaAsk        = formulaPrefix + askFormula
+	formulaInView     = formulaPrefix + inViewFormula
 	formulaWait       = formulaPrefix + waitingActionFormula
 	formulaSendBack   = formulaPrefix + sendBackFormula
 	formulaDayItem    = formulaPrefix + dayItemFormula
@@ -398,7 +400,7 @@ func modelDisplay(cfg config.Config) string {
 func waitingView() view {
 	return view{
 		Type: "table", Name: viewmodel.SectionWaiting,
-		Filters: &filter{And: append(open(), notEvent(),
+		Filters: &filter{And: append(append([]string{viewed}, open()...), notEvent(),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
 		Order: []string{formulaWait, formulaSendBack, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
@@ -407,6 +409,10 @@ func waitingView() view {
 		},
 	}
 }
+
+// viewed is the filter of what the view filter lets through, for the page's views and not a day's. It is
+// a formula, so that a config whose profiles change regenerates that alone.
+const viewed = formulaInView + " == true"
 
 // thisDate is the `date` property of the note that embeds the view: `this` is the embedding file.
 const thisDate = "this.date"
@@ -480,7 +486,7 @@ func build(cfg config.Config) base {
 		notePrefix + record.KeyStage: 90,
 	}
 	table := func(name string, and ...string) view {
-		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
+		return view{Type: "table", Name: name, Filters: &filter{And: append([]string{viewed}, and...)}, Order: cols, ColumnSize: sizes}
 	}
 	next := table(viewmodel.SectionNext, append(open(), fmt.Sprintf("%s > %d", formulaRank, viewmodel.NotRanked))...)
 	next.Sort = []sort{{Property: formulaRank, Direction: sortAsc}, {Property: record.KeyNext, Direction: sortAsc}}
@@ -498,6 +504,7 @@ func build(cfg config.Config) base {
 			modelFormula:  modelDisplay(cfg),
 			ageFormula:    age(),
 			askFormula:    ask(),
+			inViewFormula: inView(cfg),
 
 			waitingActionFormula: action(),
 			sendBackFormula:      sendBack(),

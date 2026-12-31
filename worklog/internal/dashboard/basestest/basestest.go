@@ -401,6 +401,7 @@ var functions = map[string]struct {
 	".startsWith": {2, 2, func(_ Env, a []any) any {
 		return strings.HasPrefix(as[string]("startsWith()", a[0]), as[string]("startsWith()", a[1]))
 	}},
+	".lower": {1, 1, func(_ Env, a []any) any { return strings.ToLower(as[string]("lower()", a[0])) }},
 	".replace": {3, 3, func(_ Env, a []any) any {
 		return strings.ReplaceAll(as[string]("replace()", a[0]), as[string]("replace()", a[1]), as[string]("replace()", a[2]))
 	}},

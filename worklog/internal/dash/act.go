@@ -79,10 +79,10 @@ func (m *program) current() (row viewmodel.Row, ok bool) {
 }
 
 // abandon stops waiting for the command of the record the developer is on, one that hangs say, or for
-// the profile's when that record has none. It is not killed, which could leave half of what it does: how it ends is still shown.
+// that of a switch of the profile or the view when that record has none. It is not killed, which could leave half of what it does: how it ends is still shown.
 func (m *program) abandon() {
 	row, ok := m.current()
-	for _, id := range []string{row.ID, viewmodel.ProfileID} {
+	for _, id := range []string{row.ID, viewmodel.ProfileID, viewmodel.ViewID} {
 		for _, r := range m.runs {
 			if r.action.ID == id && !r.ended && !r.left {
 				r.left = true
@@ -115,13 +115,14 @@ func (m *program) act() tea.Cmd {
 	return nil
 }
 
-// chooseProfile asks what bosun is to work on, from the choice in force.
-func (m *program) chooseProfile() {
-	row := m.rowOf(viewmodel.ProfileID)
+// choice asks which choice of the row id, the profile's or the view filter's, to make, from the one in
+// force.
+func (m *program) choice(id, inForce string) {
+	row := m.rowOf(id)
 	if m.said = m.busy(row.ID); m.said != "" {
 		return
 	}
-	at := slices.Index(m.view.Profile.Choices, m.view.Profile.InForce)
+	at := slices.IndexFunc(row.Actions, func(a viewmodel.Action) bool { return a.Label == inForce })
 	m.dialog = &dialog{kind: menu, row: row, chosen: max(at, 0)}
 }
 
@@ -238,8 +239,8 @@ func (m *program) finished(r *run) {
 }
 
 func (r *run) name() string {
-	if r.action.Verb == viewmodel.VerbProfile {
-		return "profile " + clean(r.action.Label)
+	if v := r.action.Verb; v == viewmodel.VerbProfile || v == viewmodel.VerbView {
+		return string(v) + " " + clean(r.action.Label)
 	}
 	return clean(r.action.Label) + " " + r.action.ID
 }
@@ -253,7 +254,7 @@ func (r *run) notice() line {
 		return line{text: r.name() + ": running since " + r.at.Format(time.TimeOnly), row: -1}
 	case r.err != nil:
 		return line{text: "! " + r.name() + " failed: " + lastLine(r.err.Error()), style: alert, row: -1}
-	case r.action.NeedsText(), r.action.Verb == viewmodel.VerbProfile: // what its command prints is for a program
+	case r.action.NeedsText(), r.action.Verb == viewmodel.VerbProfile, r.action.Verb == viewmodel.VerbView: // what its command prints is for a program
 		return line{text: r.name() + ": done", row: -1}
 	}
 	return line{text: r.name() + ": " + cmp.Or(clean(r.out), "done"), row: -1}

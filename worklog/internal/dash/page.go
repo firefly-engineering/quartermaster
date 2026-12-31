@@ -131,6 +131,9 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 		add(l.style, l.row, l.text)
 		if i == 0 { // below the verdict
 			add(profileStyle(m.Profile), -1, "Profile: "+clean(m.Profile.String()))
+			if !m.View.Moot() {
+				add(viewStyle(m.View), -1, "View: "+clean(m.View.Pulse()))
+			}
 		}
 	}
 	for _, s := range m.Sections {
@@ -166,6 +169,14 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 // profileStyle warns of what keeps bosun from doing what the developer may expect.
 func profileStyle(p viewmodel.Profile) style {
 	if p.Off() || p.Unread || p.Unknown != "" {
+		return caution
+	}
+	return plain
+}
+
+// viewStyle warns of what the views do not show, or of a choice that is not followed.
+func viewStyle(v viewmodel.View) style {
+	if v.Unread || v.Unknown != "" || v.Hidden > 0 {
 		return caution
 	}
 	return plain

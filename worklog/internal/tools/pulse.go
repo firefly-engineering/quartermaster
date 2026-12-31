@@ -2,7 +2,11 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -59,7 +63,8 @@ type PulseOutput struct {
 // the state directory (DashboardView), which is no reason to fail when it cannot be. A surface that is
 // off is no failure either: bosun calls this each tick, whatever is on.
 func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
-	if _, err := d.vault(); err != nil {
+	vault, err := d.vault()
+	if err != nil {
 		return PulseOutput{}, err
 	}
 	rs, err := d.records().List(nil)
@@ -67,11 +72,17 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	} // a record that does not parse is no reason to leave the pulse stale
 	kept := keptPulse{At: d.today(), PulseInput: in}
-	// A profile that cannot be read is no reason to write no pulse, which says so.
-	model := func(chosen string, unread error) viewmodel.Model {
-		return viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model(), Config: d.Config, Profile: chosen, ProfileUnread: unread != nil})
+	// A choice that cannot be read is no reason to write no pulse, which says so.
+	model := func(projects []byte, unread error) viewmodel.Model {
+		in := viewmodel.In{Records: rs, Pulse: kept.model(), Config: d.Config}
+		if unread != nil && !errors.Is(unread, fs.ErrNotExist) {
+			_ = noProjects(&in, unread)
+		} else {
+			takeProjects(&in, projects)
+		}
+		return viewmodel.Of(in)
 	}
-	out := PulseOutput{Verdict: model(d.chosenProfile()).Pulse.Verdict(), Result: PulseOff}
+	out := PulseOutput{Verdict: model(os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))).Pulse.Verdict(), Result: PulseOff}
 	if d.Config.Shows(config.Obsidian) {
 		res, result, err := d.writePulse(ctx, model)
 		if err != nil {
@@ -89,17 +100,18 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 
 // writePulse rewrites the pulse block of Dashboard.md and nothing else on the page. A block that
 // differs only in its time is not rewritten, so a tick that changes nothing commits nothing. A page
-// not generated yet is created, with the block. The profile chosen, which model takes, is read under the
+// not generated yet is created, with the block. Projects.md, whose choices model takes, is read under the
 // lock, so a switch made meanwhile is not written over.
-func (d Deps) writePulse(ctx context.Context, model func(chosen string, unread error) viewmodel.Model) (res engine.FilesResult, result string, err error) {
+func (d Deps) writePulse(ctx context.Context, model func(projects []byte, unread error) viewmodel.Model) (res engine.FilesResult, result string, err error) {
 	res, err = d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
 		func(r engine.Reader) (engine.Plan, error) {
 			projects, _, err := r.Read(dashboard.ProjectsFile)
 			if err != nil {
 				return engine.Plan{}, err
 			}
-			m := model(dashboard.ChosenProfile(projects))
+			m := model(projects, nil)
 			block := dashboard.WithProfile(dashboard.Render(m.Pulse), d.profileLine(m.Profile))
+			block = dashboard.WithView(block, d.viewLine(m.View)) // below it
 			plan := engine.Plan{Headline: m.Pulse.Verdict()}
 			cur, existed, err := r.Read(dashboard.PageFile)
 			if err != nil {

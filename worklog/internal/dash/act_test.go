@@ -726,3 +726,38 @@ func TestProfileIsSwitched(t *testing.T) {
 		t.Errorf("x left %+v waited for", last)
 	}
 }
+
+// The view filter in force is shown with what it hides, v switches it, and the rows follow.
+func TestViewIsSwitched(t *testing.T) {
+	t.Parallel()
+	m, c, vault := acting(t)
+	typed(m, "v")
+	shows(t, m, "no [profile.<name>]")
+
+	read := m.o.Read
+	m.o.Read = func() (viewmodel.In, []error, error) {
+		in, warnings, err := read()
+		in.Config.Profile = map[string]config.Profile{"api": {Projects: []string{"acme/api"}}}
+		return in, warnings, err
+	}
+	choose := func(props string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(vault, "Projects.md"), []byte("---\n"+props+"---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m.Update(m.look()())
+		typed(m, "home")
+	}
+	choose("profile: off\n")
+	shows(t, m, "View: none, every project shown", "== Waiting on you: 3 ==")
+	typed(m, "v")
+	shows(t, m, "In force: none, every project shown", "1 api", "> 2 none")
+	args := c.ran(t, m, typed(m, "1"), ended{})
+	if want := []string{"view", `{"set":"api"}`}; !slices.Equal(args[len(args)-2:], want) {
+		t.Errorf("ran %q, want %q", args, want)
+	}
+	shows(t, m, "view api: done")
+
+	choose("profile: off\nview: api\n")
+	shows(t, m, "Profile: off", "View: api, only its projects shown, 2 waiting rows hidden", "== Waiting on you: 1 ==")
+}

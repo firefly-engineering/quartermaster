@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -44,88 +41,103 @@ func (d Deps) profile(ctx context.Context, in ProfileInput) (ProfileOutput, erro
 	if in.Set != "" && !slices.Contains(choices, in.Set) {
 		return ProfileOutput{}, fmt.Errorf("profile: %q is no choice: want one of %s", in.Set, strings.Join(choices, ", "))
 	}
-	var p viewmodel.Profile
-	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "profile",
+	chosen, res, err := d.choose(ctx, d.engine(), choice{verb: "profile", read: dashboard.ChosenProfile, set: dashboard.SetProfile,
+		page: func(page, _ []byte) ([]byte, bool) {
+			return dashboard.PageWithProfile(page, d.profileLine(viewmodel.ProfileOf(d.Config, in.Set)))
+		}}, in.Set)
+	if err != nil {
+		return ProfileOutput{}, err
+	}
+	p := viewmodel.ProfileOf(d.Config, chosen)
+	return ProfileOutput{Profile: p.InForce, Projects: append([]string{}, d.Config.Profile[p.InForce].Projects...),
+		Choices: p.Choices, Unknown: p.Unknown, Committed: res.Committed, Skipped: res.Skipped}, nil
+}
+
+// choice is a property of Projects.md the developer chooses with a verb.
+type choice struct {
+	verb string
+	read func(projects []byte) (string, error)
+	set  func(projects []byte, name string) ([]byte, error)
+	page func(page, projects []byte) ([]byte, bool) // Dashboard.md, saying the choice made in projects
+}
+
+// choose is what Projects.md names for c or, when set is not "", makes that choice, through e.
+func (d Deps) choose(ctx context.Context, e *engine.Engine, c choice, set string) (chosen string, res engine.FilesResult, err error) {
+	res, err = e.MutateFiles(ctx, d.today().Format(time.DateOnly), c.verb,
 		func(r engine.Reader) (engine.Plan, error) {
 			cur, _, err := r.Read(dashboard.ProjectsFile)
 			if err != nil {
 				return engine.Plan{}, err
 			}
-			chosen, unread := dashboard.ChosenProfile(cur)
-			if in.Set == "" {
-				if unread != nil {
-					return engine.Plan{}, unread
-				}
-				p = viewmodel.ProfileOf(d.Config, chosen)
-				return engine.Plan{Headline: "read"}, nil
+			was, unread := c.read(cur)
+			if set == "" {
+				chosen = was
+				return engine.Plan{Headline: "read"}, unread
 			}
-			p = viewmodel.ProfileOf(d.Config, in.Set)
-			plan := engine.Plan{Headline: in.Set}
-			if unread != nil || chosen != in.Set { // a value that is no text is replaced as any other
-				next, err := dashboard.SetProfile(cur, in.Set)
-				if err != nil {
+			chosen = set
+			plan := engine.Plan{Headline: set}
+			if unread != nil || was != set { // a value that is no text is replaced as any other
+				if cur, err = c.set(cur, set); err != nil {
 					return engine.Plan{}, err
 				}
-				plan.Writes = append(plan.Writes, engine.Write{Rel: dashboard.ProjectsFile, Src: next})
+				plan.Writes = append(plan.Writes, engine.Write{Rel: dashboard.ProjectsFile, Src: cur})
 			}
 			// Obsidian's page says it at once, and not only from bosun's next pulse on.
 			if page, existed, err := r.Read(dashboard.PageFile); err != nil {
 				return engine.Plan{}, err
 			} else if existed && d.Config.Shows(config.Obsidian) {
-				if next, changed := dashboard.PageWithProfile(page, d.profileLine(p)); changed {
+				if next, changed := c.page(page, cur); changed {
 					plan.Writes = append(plan.Writes, engine.Write{Rel: dashboard.PageFile, Src: next})
 				}
 			}
 			return plan, nil
 		})
 	if err != nil {
-		return ProfileOutput{}, fmt.Errorf("profile: %w", err)
+		return "", res, fmt.Errorf("%s: %w", c.verb, err)
 	}
-	return ProfileOutput{Profile: p.InForce, Projects: append([]string{}, d.Config.Profile[p.InForce].Projects...),
-		Choices: p.Choices, Unknown: p.Unknown, Committed: res.Committed, Skipped: res.Skipped}, nil
+	return chosen, res, nil
 }
 
-// chosenProfile is the profile Projects.md names, "" when it names none or there is no file.
-func (d Deps) chosenProfile() (string, error) {
-	vault, err := d.vault()
-	if err != nil {
-		return "", err
-	}
-	src, err := os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	return dashboard.ChosenProfile(src)
-}
-
-// profileLine is the pulse's line about p, whose links are ▶s' (spec §9.1), none in a vault that can run
-// no ▶.
+// profileLine is the pulse's line about p.
 func (d Deps) profileLine(p viewmodel.Profile) string {
-	uri := func(string) string { return "" }
+	return dashboard.ProfileLine(p, d.choiceURI(viewmodel.ProfileItem))
+}
+
+// choiceURI gives a choice's link, a ▶'s (spec §9.1) that hands `worklog send` its item, "" in a vault
+// that can run no ▶.
+func (d Deps) choiceURI(item func(choice string) string) func(choice string) string {
 	if vault, err := d.vault(); err == nil {
 		if run, err := d.ritualRunURL(vault, d.today().Format(time.DateOnly)); err == nil && run != nil {
-			uri = func(choice string) string { return run(viewmodel.ProfileItem(choice)) }
+			return func(choice string) string { return run(item(choice)) }
 		}
 	}
-	return dashboard.ProfileLine(p, uri)
+	return func(string) string { return "" }
 }
 
 // clickProfile makes choice for a link of the page, after the checks of every ▶.
 func (d Deps) clickProfile(ctx context.Context, vault, date, choice string) (string, error) {
-	own, err := d.vault()
-	switch {
-	case err != nil:
+	if err := d.checkChoice(vault, date, choice); err != nil {
 		return "", err
-	case !note.IsDate(date):
-		return "", fmt.Errorf("not a date: %q", date)
-	case !send.SameDir(vault, own):
-		return "", fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
-	case choice == "":
-		return "", errors.New("no profile named")
 	}
 	out, err := d.profile(ctx, ProfileInput{Set: choice})
 	if err != nil {
 		return "", err
 	}
 	return "bosun's profile: " + viewmodel.ProfileOf(d.Config, out.Profile).String(), nil
+}
+
+// checkChoice refuses a link of the page that names another vault, no date or no choice.
+func (d Deps) checkChoice(vault, date, choice string) error {
+	own, err := d.vault()
+	switch {
+	case err != nil:
+		return err
+	case !note.IsDate(date):
+		return fmt.Errorf("not a date: %q", date)
+	case !send.SameDir(vault, own):
+		return fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
+	case choice == "":
+		return errors.New("no choice named")
+	}
+	return nil
 }

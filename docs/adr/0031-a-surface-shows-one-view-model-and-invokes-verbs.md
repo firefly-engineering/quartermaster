@@ -51,3 +51,6 @@ remote controller, would have written them a third time. So (decided with the de
 - Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): an action may also
   be a worklog verb on bosun itself, with no record: the choice of the [profile](../bosun.md#profiles) it
   works on. It is in no section, and each surface shows it with the pulse.
+- Amended by [#801](https://github.com/firefly-engineering/quartermaster/issues/801): the view model also
+  takes a view filter, the profile whose projects the page's sections show, chosen apart from bosun's.
+  `attention` and a day's sections are not filtered. Obsidian's copy of it is one formula, `in_view`.

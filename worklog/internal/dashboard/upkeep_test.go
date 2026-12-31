@@ -296,3 +296,21 @@ func TestUpkeepNeverPutsBackAViewTakenOut(t *testing.T) {
 		t.Errorf("warnings %q", warnings)
 	}
 }
+
+// The view filter's formula follows the config's profiles, back to an earlier list too.
+func TestUpkeepFollowsTheProfiles(t *testing.T) {
+	t.Parallel()
+	with := func(project string) config.Config {
+		return config.Config{Profile: map[string]config.Profile{"work": {Projects: []string{project}}}}
+	}
+	cur, _, err := Upkeep(Files{}, with("a/one"), Write)
+	for _, project := range []string{"a/two", "a/one"} {
+		var warnings []string
+		if err == nil {
+			cur, warnings, err = Upkeep(cur, with(project), Refresh)
+		}
+		if err != nil || len(warnings) != 0 || !strings.Contains(string(cur.Base), project) {
+			t.Errorf("%s: %q, %v, base:\n%s", project, warnings, err, cur.Base)
+		}
+	}
+}

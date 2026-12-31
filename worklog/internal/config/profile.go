@@ -10,7 +10,8 @@ import (
 )
 
 // Profile is a `[profile.<name>]` table: the projects the developer wants bosun to work on first when
-// they choose it (docs/bosun.md, "Profiles").
+// they choose it (docs/bosun.md, "Profiles"), and whose records alone the dashboard shows when they
+// choose that (spec §4.6).
 type Profile struct {
 	Projects []string `toml:"projects"` // owner/repo, or <owner>/* for every repo of the owner
 }

@@ -126,6 +126,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		}
 	}
 
+	// Whatever the dashboard's view filter hides: this is asked for everything that waits.
 	for _, r := range viewmodel.Of(viewmodel.In{Records: rs, Config: d.Config}).Waits {
 		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, PaneMachine: r.PaneMachine, Machine: r.Machine, Stage: string(r.Stage), Why: string(r.Why)}
 		switch r.Why {

@@ -390,3 +390,36 @@ func TestProfileLine(t *testing.T) {
 		t.Errorf("replaced (%v):\n%s", changed, again)
 	}
 }
+
+func TestViewLine(t *testing.T) {
+	t.Parallel()
+	v := viewmodel.View{InForce: "work", Choices: []string{"home", "work", "none"}, Hidden: 2}
+	line := ViewLine(v, func(c string) string { return "x://" + c })
+	if want := "> **View** work, only its projects shown, 2 waiting rows hidden · switch to [home](x://home) · [none](x://none)"; line != want {
+		t.Errorf("got  %s\nwant %s", line, want)
+	}
+	plain := ViewLine(viewmodel.View{InForce: "none", Unknown: "old", Choices: []string{"none"}}, func(string) string { return "" })
+	if want := "> **View** none, every project shown: the config has no profile \"old\" · set `view` in [[Projects]] to `none`"; plain != want {
+		t.Errorf("got  %s\nwant %s", plain, want)
+	}
+	if moot := ViewLine(viewmodel.View{InForce: "none", Choices: []string{"none"}}, nil); moot != "" {
+		t.Errorf("nothing to choose: %q", moot)
+	}
+
+	// It goes between the profile and the pipeline, is replaced there, and leaves with its reason.
+	block := WithProfile(Render(viewmodel.Pulse{At: at}), profilePrefix+"p")
+	if WithView(block, "") != block {
+		t.Error("no line changed the block")
+	}
+	with := WithView(block, line)
+	if !strings.Contains(with, profilePrefix+"p\n"+line+"\n"+pipelinePrefix) {
+		t.Errorf("block:\n%s", with)
+	}
+	page, _ := WithPulse(Page(), with)
+	if again, changed := PageWithView(page, plain); !changed || string(again) != strings.Replace(string(page), line, plain, 1) {
+		t.Errorf("replaced (%v):\n%s", changed, again)
+	}
+	if WithView(with, "") != block {
+		t.Error("the line stays")
+	}
+}

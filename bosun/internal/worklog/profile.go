@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -25,19 +24,8 @@ func (p Profile) InForce() bool {
 	return p.Name != "" && p.Name != vocab.ProfileNone && p.Name != vocab.ProfileOff
 }
 
-// Has reports whether project repo is in the profile in force. GitHub's names have no case.
-func (p Profile) Has(repo string) bool {
-	if !p.InForce() {
-		return false
-	}
-	owner, _, _ := strings.Cut(repo, "/")
-	for _, in := range p.Projects {
-		if strings.EqualFold(in, repo) || strings.EqualFold(in, owner+"/*") {
-			return true
-		}
-	}
-	return false
-}
+// Has reports whether project repo is in the profile in force.
+func (p Profile) Has(repo string) bool { return p.InForce() && vocab.InProfile(p.Projects, repo) }
 
 // Profile reads the developer's choice from the vault's Projects.md, through `worklog note profile`.
 func (c *Client) Profile(ctx context.Context) (Profile, error) {

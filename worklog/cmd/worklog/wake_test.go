@@ -74,6 +74,9 @@ func TestWake(t *testing.T) {
 	if !woke("note", "profile", `{"set":"off"}`) {
 		t.Error("switching bosun off did not wake it")
 	}
+	if woke("note", "view", `{"set":"none"}`) {
+		t.Error("switching the dashboard's view woke bosun")
+	}
 	// The project is no jj checkout, so the publisher refuses, which it writes on the record.
 	saved, err := os.ReadFile(filepath.Join(repo, "worklog", "items", "r-7.md"))
 	if err != nil {

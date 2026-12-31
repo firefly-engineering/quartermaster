@@ -160,8 +160,8 @@ func (u *upkeep) takes(part, now, gen string, has, adds bool) bool {
 			u.man.Parts[part] = []string{developers}
 		}
 	}
-	// The model formula follows the config, which may go back to what it was.
-	older := !last && slices.Contains(known, gen) && part != partFormula(modelFormula)
+	// These formulas follow the config, which may go back to what it was.
+	older := !last && slices.Contains(known, gen) && part != partFormula(modelFormula) && part != partFormula(inViewFormula)
 	switch {
 	case u.whole:
 		record()

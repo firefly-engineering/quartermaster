@@ -109,8 +109,8 @@ type Config struct {
 	// Machine is the machines runs may go to (ADR 0033), keyed by name. None by default: every run
 	// then works on this one.
 	Machine map[string]Machine `toml:"machine"`
-	// Profile is the sets of projects the developer may have bosun work on first, keyed by name. None by
-	// default.
+	// Profile is the sets of projects the developer may have bosun work on first, or the dashboard
+	// show alone, keyed by name. None by default.
 	Profile map[string]Profile `toml:"profile"`
 	// Identity is the GitHub identities a project's work may be done under besides the developer's
 	// default one, keyed by name (identity.go). None by default.

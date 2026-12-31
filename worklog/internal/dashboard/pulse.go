@@ -146,8 +146,10 @@ func Render(p viewmodel.Pulse) string {
 	return b.String()
 }
 
-// profilePrefix starts the block's line about the profile, which goes above pipelinePrefix's.
+// profilePrefix and viewPrefix start the block's lines about the profile and the view filter, which go
+// above pipelinePrefix's.
 const (
+	viewPrefix     = "> **View** "
 	profilePrefix  = "> **Profile** "
 	pipelinePrefix = "> **Pipeline** "
 )
@@ -155,10 +157,32 @@ const (
 // ProfileLine is the pulse's line about p: the choice in force, then the others, each a link that makes
 // it. link gives a choice's URI, "" when the vault can run none: the line then says where to choose.
 func ProfileLine(p viewmodel.Profile, link func(choice string) string) string {
-	line := profilePrefix + p.String()
+	inForce := p.InForce
+	if p.Unknown != "" {
+		inForce = ""
+	}
+	return choiceLine(profilePrefix+p.String(), profileKey, inForce, p.Choices, link)
+}
+
+// ViewLine is the pulse's line about the view filter v, as ProfileLine is about the profile, "" when v
+// is moot.
+func ViewLine(v viewmodel.View, link func(choice string) string) string {
+	if v.Moot() {
+		return ""
+	}
+	inForce := v.InForce
+	if v.Unknown != "" || v.Unread {
+		inForce = ""
+	}
+	return choiceLine(viewPrefix+v.Pulse(), viewKey, inForce, v.Choices, link)
+}
+
+// choiceLine is line and, of choices, those that are not inForce, to be made by link or in the property
+// key.
+func choiceLine(line, key, inForce string, choices []string, link func(choice string) string) string {
 	var links, names []string
-	for _, c := range p.Choices {
-		if c == p.InForce && p.Unknown == "" {
+	for _, c := range choices {
+		if c == inForce {
 			continue
 		}
 		names = append(names, "`"+c+"`")
@@ -169,19 +193,27 @@ func ProfileLine(p viewmodel.Profile, link func(choice string) string) string {
 	if len(links) == len(names) {
 		return line + " · switch to " + strings.Join(links, " · ")
 	}
-	return line + " · set `" + profileKey + "` in [[" + strings.TrimSuffix(ProjectsFile, ".md") + "]] to " + strings.Join(names, ", ")
+	return line + " · set `" + key + "` in [[" + strings.TrimSuffix(ProjectsFile, ".md") + "]] to " + strings.Join(names, ", ")
 }
 
 // WithProfile is block, a pulse's text, with line, a ProfileLine, in place of the one it has, or above
 // the pipeline when it has none. A block with neither is returned as it is.
-func WithProfile(block, line string) string {
+func WithProfile(block, line string) string { return withLine(block, profilePrefix, line) }
+
+// WithView is block with line, a ViewLine, as WithProfile is with a ProfileLine; an empty line takes
+// the one it has out.
+func WithView(block, line string) string { return withLine(block, viewPrefix, line) }
+
+func withLine(block, prefix, line string) string {
 	lines := strings.Split(block, "\n")
 	starts := func(prefix string) int {
 		return slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
 	}
-	if i := starts(profilePrefix); i >= 0 {
+	if i := starts(prefix); i >= 0 && line == "" {
+		lines = slices.Delete(lines, i, i+1)
+	} else if i >= 0 {
 		lines[i] = line
-	} else if i := starts(pipelinePrefix); i >= 0 {
+	} else if i := starts(pipelinePrefix); i >= 0 && line != "" {
 		lines = slices.Insert(lines, i, line)
 	}
 	return strings.Join(lines, "\n")
@@ -190,6 +222,11 @@ func WithProfile(block, line string) string {
 // PageWithProfile is WithProfile of the pulse of page, and whether that changed it.
 func PageWithProfile(page []byte, line string) ([]byte, bool) {
 	return WithPulse(page, WithProfile(pulseBody(page), line))
+}
+
+// PageWithView is WithView of the pulse of page, and whether that changed it.
+func PageWithView(page []byte, line string) ([]byte, bool) {
+	return WithPulse(page, WithView(pulseBody(page), line))
 }
 
 // HasPulse reports whether page has the pulse's markers, in order.
