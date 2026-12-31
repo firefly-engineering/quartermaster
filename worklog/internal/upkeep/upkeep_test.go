@@ -331,6 +331,31 @@ func TestTendOrder(t *testing.T) {
 	}
 }
 
+// A container of this machine is prepared as another machine's are, its base with its volume, and Tart is asked nothing.
+func TestTendContainer(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.k.Config.Environment["ship"] = config.Environment{Kind: config.KindContainer, Base: "path:/g#agent"}
+	ship := &shirka{lock: "1", prepared: map[string]bool{}}
+	f.k.Contained = func(_, name string) (environment.Preparer, error) {
+		if name != "ship" {
+			t.Errorf("asked for environment %q", name)
+		}
+		return ship, nil
+	}
+	u := vocab.Unprepared{Environment: "ship", Repo: repo}
+	f.want(f.tend(nil, u), "environment ship for o/r: started")
+	f.finish(u)
+	if out := f.tend(nil, u); len(out.Images) != 0 || !slices.Equal(out.Ready, []vocab.Unprepared{u}) {
+		t.Errorf("%+v", out)
+	}
+	ship.lock, ship.err = "2", errors.New("boom")
+	out, err := f.k.Tend(t.Context(), vocab.Tend{Demand: []vocab.Unprepared{u}})
+	if err != nil || !slices.Equal(out.Unknown, []vocab.Unprepared{u}) {
+		t.Errorf("%+v, %v", out, err)
+	}
+}
+
 // A failure is not tried again before its time, which grows, and is told of until a success; another flake.lock
 // is tried at once.
 func TestTendFailure(t *testing.T) {

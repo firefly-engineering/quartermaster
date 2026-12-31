@@ -18,7 +18,7 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses  []HarnessPreflight  `json:"harnesses" jsonschema:"every configured harness, by name, for the projects with no environment, named or by default; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Harnesses  []HarnessPreflight  `json:"harnesses" jsonschema:"every configured harness, by name, for the projects with no environment, named or by default; then, with a vm or container environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen, vm or container environment by name (a container's not when this machine, by its table, offers none), each harness it can run"`
 	Machines   []MachinePreflight  `json:"machines,omitempty" jsonschema:"every configured machine, by name (ADR 0033); absent when none is"`
 	Identities []IdentityPreflight `json:"identities,omitempty" jsonschema:"each GitHub identity that a project names and whose own github_minter does not resolve, by name: the sandboxed runs of its projects alone are refused"`
 }
@@ -40,7 +40,7 @@ type MachinePreflight struct {
 type HarnessPreflight struct {
 	Harness     string   `json:"harness"`
 	Environment string   `json:"environment,omitempty" jsonschema:"the configured environment the launch is in, or +sandbox for the default playpen by a project's isolation; absent for that of the harness's own sandbox key, and in a review_only entry"`
-	ReviewOnly  bool     `json:"review_only,omitempty" jsonschema:"the entry is about a reviewer in the default playpen alone, for the runs of a vm environment: no dispatch on the harness depends on it"`
+	ReviewOnly  bool     `json:"review_only,omitempty" jsonschema:"the entry is about a reviewer in the default playpen alone, for the runs of a vm or container environment: no dispatch on the harness depends on it"`
 	Failures    []string `json:"failures,omitempty" jsonschema:"one line each, naming the harness and what is missing; absent when nothing is, or the harness is not sandboxed"`
 	Warnings    []string `json:"warnings,omitempty" jsonschema:"one line each, naming what may get the launch refused; nothing is held back for it"`
 }
@@ -86,7 +86,7 @@ func PreflightMachines(ctx context.Context, cfg config.Config, envs environment.
 }
 
 // Preflights is the preflight of every harness of cfg in each of envs that a run may start it in,
-// and, when a vm is configured, in the default playpen, which reviews its runs, for those whose own
+// and, when a vm or a container is configured, in the default playpen, which reviews its runs, for those whose own
 // sandbox key does not already ask for it.
 func Preflights(ctx context.Context, cfg config.Config, envs environment.Environments) []HarnessPreflight {
 	out := []HarnessPreflight{}
@@ -113,7 +113,7 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 	}
 	in("", false, func(string) bool { return true })
 	for _, e := range cfg.Environment {
-		if e.Kind == config.KindVM {
+		if e.Kind == config.KindVM || e.Kind == config.KindContainer {
 			in("", true, func(h string) bool { return cfg.Harness[h].Sandbox == "" && cfg.Boxable(h) })
 			break
 		}
@@ -124,7 +124,11 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 		in(environment.BySandbox, false, cfg.Boxable)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if kind := cfg.Environment[name].Kind; kind != config.KindHost {
+		kind := cfg.Environment[name].Kind
+		if main := cfg.MainMachine(); kind == config.KindContainer && main != "" && !cfg.Declares(main, kind) {
+			continue // for other machines, whose own preflight says it
+		}
+		if kind != config.KindHost {
 			in(name, false, func(h string) bool { return cfg.BoxableIn(kind, h) })
 		}
 	}

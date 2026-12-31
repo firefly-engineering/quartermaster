@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -173,7 +174,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		}
 		kind := config.KindHost
 		if inside {
-			kind = config.KindPlaypen
+			kind = cmp.Or(place.Kind(""), config.KindPlaypen)
 		}
 		has := cfg.Candidate(l.machine).HarnessesIn(kind)
 		cfg.Models = modelsOn(cfg, func(harness string) bool {

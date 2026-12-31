@@ -5,10 +5,10 @@
 // and its files, as capped bytes, never a path; and Remove) and the types both sides name,
 // including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
 // does not get of its needs, from its machine and its environment together).
-// Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
+// Package sandbox is its kinds playpen, container and host, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [TokenRenewer]
 // is one whose live runs hold tokens that this machine renews, and [Preparer] one that is prepared for a
-// project by its machine, and [Sweeper] one that may keep something of a run no record accounts for.
+// project by its machine, [Grounded] one that rests on more of its machine than programs, and [Sweeper] one that may keep something of a run no record accounts for.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -212,7 +213,7 @@ var ErrRefused = errors.New("the environment refused the run")
 // nothing. It is the one error that says so, and there is no sentinel beside it: whoever finds the
 // wait has the environment, or the machine, and the project to report it with.
 type NotReadyError struct {
-	Environment string // its name; "" with a Machine, whose playpens are all prepared as one
+	Environment string // its name; "" with a Machine, whose playpens and containers are all prepared as one
 	Machine     string // the configured machine it is on, when that is another than this one
 	Repo        string // the project, owner/repo
 	Lacks       string // what is not there: "no template ready for …"
@@ -335,3 +336,39 @@ const NetworkOpen Network = "open"
 
 // Host is what an agent with no boundary may do: all the developer may.
 var Host = Allows{Nix: true, Network: NetworkOpen, SharedStore: true}
+
+// Grounded is an environment that rests on more of its machine than programs on its PATH, whichever harness runs there.
+type Grounded interface {
+	// Ground is what the machine lacks of that, one line each. It changes nothing.
+	Ground(ctx context.Context) ([]string, error)
+}
+
+// Preparers are several to prepare as one.
+type Preparers []Preparer
+
+// Prepared implements Preparer: it names all, ready once each is.
+func (all Preparers) Prepared(ctx context.Context, repo string) (name string, ready bool, err error) {
+	names := make([]string, len(all))
+	ready = true
+	for i, p := range all {
+		one, ok, err := p.Prepared(ctx, repo)
+		if err != nil {
+			return "", false, err
+		}
+		names[i], ready = one, ready && ok
+	}
+	return strings.Join(names, "+"), ready, nil
+}
+
+// PrepareFor implements Preparer. One that is ready is left alone, as it may have nothing to prepare at all, and one that
+// fails stops no other.
+func (all Preparers) PrepareFor(ctx context.Context, repo string, say func(string)) error {
+	var errs []error
+	for _, p := range all {
+		if _, ready, err := p.Prepared(ctx, repo); len(all) > 1 && err == nil && ready {
+			continue
+		}
+		errs = append(errs, p.PrepareFor(ctx, repo, say))
+	}
+	return errors.Join(errs...)
+}

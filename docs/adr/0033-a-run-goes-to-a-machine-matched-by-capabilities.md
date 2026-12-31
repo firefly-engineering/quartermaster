@@ -256,3 +256,8 @@ One choice was settled with the implementation, whose pull request put it to the
 whose environment is configured no longer counts under every kind's cap**, as its record keeps the environment's name and not its kind. Were it counted
 under none, a `vm` environment renamed while a guest works would let one more start. The cost is a needless wait for a kind
 the run is not of, until its environment's table is back or its agent ends.
+
+## Amendment: a container is an isolation too (2026-12-31)
+
+A machine may declare `container`, and a run on another machine may work in one:
+[ADR 0037](0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md).

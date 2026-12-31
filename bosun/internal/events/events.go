@@ -833,7 +833,7 @@ func RenewalTooSlow(gap, limit time.Duration, repo string) Event {
 // reviewer in the default playpen alone, which holds no dispatch. It belongs to no project: its
 // record has no repo.
 func ReviewPreflightFailed(harness string, failures []string) Event {
-	return Event{Kind: ReviewPreflightKind(harness), Title: fmt.Sprintf("a vm run's review on harness %s could not start in the default playpen, its preflight fails: %s; no dispatch is held; fix it, the next tick checks again",
+	return Event{Kind: ReviewPreflightKind(harness), Title: fmt.Sprintf("the review of a vm's or container's run on harness %s could not start in the default playpen, its preflight fails: %s; no dispatch is held; fix it, the next tick checks again",
 		line(harness, 60), lacks(harness, failures))}
 }
 

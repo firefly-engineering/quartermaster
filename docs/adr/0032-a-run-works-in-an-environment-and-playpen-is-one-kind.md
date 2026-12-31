@@ -294,3 +294,8 @@ pull request:
 
 The base and the templates are no longer the developer's to prepare and to delete, unless they turn that off:
 [ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md).
+
+## Amendment: a fourth kind (2026-12-31)
+
+`container`, for a project that needs nix on a Linux machine, where there is no Tart:
+[ADR 0037](0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md). Its checkout is a directory of the machine, as a playpen's is.

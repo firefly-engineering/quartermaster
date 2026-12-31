@@ -1,5 +1,5 @@
 // Package upkeep prepares what runs start from and removes what none can use, with nobody asking (ADR 0036):
-// the bases and templates of the vm environments, and the devshells of projects on other machines.
+// the bases and templates of the vm environments, the volumes of the container ones, and the devshells of projects on other machines.
 //
 // [Keeper.Tend] is `worklog environment tend`, which each of bosun's ticks calls: of what work waits for, it starts
 // at most one preparation on each machine, in a process of its own, and removes the images that nothing has used
@@ -29,6 +29,8 @@ type Keeper struct {
 	VM     vm.Paths
 	// Elsewhere is what prepares project repo on the configured machine, another than this one.
 	Elsewhere func(repo, machine string) (environment.Preparer, error)
+	// Contained is what prepares project repo in the environment of kind container called name, on this machine.
+	Contained func(repo, name string) (environment.Preparer, error)
 	// OpenRunIn reports whether an open run of project repo was claimed in the environment called name.
 	OpenRunIn func(repo, name string) (bool, error)
 	Dir       string                 // its own state, "" when there is nowhere for one
@@ -118,16 +120,26 @@ func (k Keeper) ByHand(ctx context.Context, u vocab.Unprepared, say func(line st
 	return errors.Join(do(), p.clear())
 }
 
+// preparer is what prepares u, nil when package vm does.
+func (k Keeper) preparer(u vocab.Unprepared) (environment.Preparer, error) {
+	switch {
+	case u.Machine != "":
+		return k.Elsewhere(u.Repo, u.Machine)
+	case k.Config.Environment[u.Environment].Kind == config.KindContainer:
+		return k.Contained(u.Repo, u.Environment)
+	}
+	return nil, nil
+}
+
 // image is the name of the image that u is, and whether it is ready; stock is what there is, nil for not looked
 // at, and then none of this machine's is.
 func (k Keeper) image(ctx context.Context, u vocab.Unprepared, stock *vm.Stock) (name string, ready bool, err error) {
-	if u.Machine != "" {
-		p, err := k.Elsewhere(u.Repo, u.Machine)
+	if p, err := k.preparer(u); p != nil || err != nil {
 		if err != nil {
 			return "", false, err
 		}
 		name, ready, err = p.Prepared(ctx, u.Repo)
-		if name != "" {
+		if name != "" && u.Machine != "" {
 			name = u.Machine + ":" + name
 		}
 		return name, ready, err
@@ -152,8 +164,7 @@ func (k Keeper) before(u vocab.Unprepared, stock vm.Stock) (string, error) {
 }
 
 func (k Keeper) prepare(ctx context.Context, u vocab.Unprepared, say func(string)) error {
-	if u.Machine != "" {
-		p, err := k.Elsewhere(u.Repo, u.Machine)
+	if p, err := k.preparer(u); p != nil || err != nil {
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,9 @@ func needsOf(cfg config.Config, name string, kinds, playpens []string) []need {
 		case harness && cfg.Elsewhere(name):
 			for _, kind := range kinds {
 				program := h.Program()
+				if kind == environment.KindContainer {
+					continue // it is inside, and its environment says when it is not (ReadyFor)
+				}
 				if kind != environment.KindHost {
 					program, _ = cfg.Sandboxed(name, c)
 				}
@@ -72,6 +76,11 @@ func needsOf(cfg config.Config, name string, kinds, playpens []string) []need {
 		case c == environment.NeedNix:
 			out = append(out, need{c, []string{"nix"}})
 		case c == environment.KindPlaypen:
+			for _, env := range playpens {
+				out = append(out, need{c, []string{cfg.PlaypenOn(name, env)}})
+			}
+		case c == environment.KindContainer:
+			out = append(out, need{c, []string{"docker"}})
 			for _, env := range playpens {
 				out = append(out, need{c, []string{cfg.PlaypenOn(name, env)}})
 			}
@@ -129,7 +138,13 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 		if slices.Contains(declared, environment.KindPlaypen) {
 			claims = append(claims, environment.BySandbox)
 		}
-		if claims == nil || slices.Contains(declared, environment.KindHost) {
+		contained := slices.Contains(declared, environment.KindContainer)
+		for _, env := range slices.Sorted(maps.Keys(cfg.Environment)) {
+			if contained && cfg.Environment[env].Kind == environment.KindContainer {
+				claims = append(claims, env)
+			}
+		}
+		if claims == nil && !contained || slices.Contains(declared, environment.KindHost) {
 			claims = append(claims, environment.None)
 		}
 	}
@@ -138,7 +153,7 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 	for i, claimed := range claims {
 		kinds[i] = environment.KindHost
 		if place := cfg.Place(repo, claimed); place.Boxed("") {
-			kinds[i] = environment.KindPlaypen
+			kinds[i] = cmp.Or(place.Kind(""), environment.KindPlaypen) // of one no longer configured, For says so
 			playpens = append(playpens, place.Name)
 		}
 	}
@@ -162,9 +177,37 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 		harnesses := slices.DeleteFunc(slices.Clone(cfg.Candidate(name).HarnessesIn(kinds[i])), func(h string) bool {
 			return out.Missing[h] != "" || !slices.Contains(declared, h)
 		})
-		out.start(ctx, envs, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed, Machine: name}, harnesses)
+		at := environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed, Machine: name}
+		if !out.grounded(ctx, envs, at, kinds[i]) {
+			continue // for any harness
+		}
+		out.start(ctx, envs, at, harnesses)
 	}
 	return out
+}
+
+// grounded reports whether the machine has what the environment of a run placed as at, of kind, rests on
+// (environment.Grounded), and adds why not to p. One that cannot be asked is left to start.
+func (p *MachinePreflight) grounded(ctx context.Context, envs environment.Environments, at environment.Placed, kind string) bool {
+	if p.Missing[kind] != "" {
+		return false
+	}
+	if envs == nil {
+		return true
+	}
+	env, err := envs.For(at)
+	g, ok := env.(environment.Grounded)
+	if err != nil || !ok {
+		return true
+	}
+	lacks, err := g.Ground(ctx)
+	if err != nil {
+		lacks = []string{err.Error()}
+	}
+	if len(lacks) > 0 {
+		p.Missing[kind] = strings.Join(lacks, "; ")
+	}
+	return len(lacks) == 0
 }
 
 // start adds to p those of harnesses that cannot be started in the environment of a run placed as at.

@@ -57,7 +57,7 @@ func (k Keeper) Tend(ctx context.Context, in vocab.Tend) (vocab.Tended, error) {
 	t.repos = t.known()
 	mine, looked := t.mine(ctx)
 	wants := t.away(ctx)
-	wants[""] = mine
+	wants[""] = append(mine, t.contained(ctx)...)
 	for _, machine := range slices.Sorted(maps.Keys(wants)) {
 		if err := t.schedule(machine, wants[machine]); err != nil {
 			return t.out, err
@@ -178,6 +178,24 @@ func (t *tending) mine(ctx context.Context) (wants []want, looked bool) {
 		}
 	}
 	return wants, true
+}
+
+// contained is what is wanted of this machine's containers. A volume's base is made with it, and nothing here removes one:
+// a preparation removes the older ones of its project.
+func (t *tending) contained(ctx context.Context) (wants []want) {
+	for _, u := range t.in.Demand {
+		if u.Machine != "" || t.Config.Environment[u.Environment].Kind != config.KindContainer {
+			continue
+		}
+		w := want{Unprepared: u}
+		var err error
+		if w.name, w.ready, err = t.image(ctx, u, nil); err != nil {
+			t.unknown(u, err)
+			continue
+		}
+		wants = append(wants, w)
+	}
+	return wants
 }
 
 // away is what is wanted of each other machine, asked at once. One that is not reachable is asked no more: the

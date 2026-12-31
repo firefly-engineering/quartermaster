@@ -475,7 +475,7 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
   and work that resolves to another harness goes on.
 
 A harness is checked once for the projects with no environment, named or by default, by its `sandbox` key, and once in each
-`playpen` or `vm` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
+`playpen`, `vm` or `container` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
 `preflight-<harness>-in-<environment>` and holds that environment's projects alone. The default playpen is
 checked the same way when a project's `isolation` alone puts its runs there: its event is
 `preflight-<harness>-in-default-playpen`, and the report calls it `+sandbox`. A project whose machines would not
@@ -483,11 +483,11 @@ all give its runs the same isolation is held by the environment it names, if any
 environment is checked for harnesses of kind `claude` alone, the only ones it runs. That a project's guests lack
 the harness's program is not a failed check but the wait for a template ([caps](#caps)).
 
-The runs of a `vm` are reviewed in the default playpen, so with a `vm` environment configured, each
+The runs of a `vm` or a `container` are reviewed in the default playpen, so with an environment of either kind configured, each
 harness playpen can run that sets no `sandbox` is checked there too, for a reviewer alone (the
 `review_only` entries of [spec §6](spec.md)). One that fails raises a `review-preflight-<harness>` event,
 closed by the first tick whose check passes or, for a harness still configured, no longer has the entry
-(no `vm` environment is left, say, or the harness sets `sandbox`). A harness's `sandbox_command`,
+(no such environment is left, say, or the harness sets `sandbox`). A harness's `sandbox_command`,
 `sandbox_toolchain` and `sandbox_args`, which such a reviewer runs with, need no `sandbox` key then. It holds no work: a project with no environment, named or by default, runs on that harness on the host, and the harness of a
 `vm` project's reviewer is only known once the review starts.
 
@@ -866,7 +866,7 @@ skip as well. A run that **no** machine of the pool could ever take is a failure
 
 After its passes, a tick of a config with a `dispatch` or an `auto_merge` table calls `worklog environment tend` once
 ([spec §9.2](spec.md), [ADR 0036](adr/0036-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
-environments and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
+environments, the volumes of the `container` ones and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
 off or not, by which it tells whose a template is, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
 its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.
 
@@ -1752,7 +1752,7 @@ what is missing [prepared](#images): it asks nothing of you, and says why the pr
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
-| `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
+| `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` or a `container` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `the review of a vm's or container's run on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `machine-silent-<machine>` | `bosun-machine-silent-<machine>` | another machine did not answer the tick's `worklog note refresh`, which left its records as they were; closed once it answers. One per machine, which belongs to no project: its record has no repo. `<machine>` is sanitised as `<project>` is | `machine shirka does not answer: <reason>; its records stay as they were and it takes no work, bring it back, the next tick asks again` |
 | `machine-preflight-<machine>` | `bosun-machine-preflight-<machine>` | a machine lacks something its table declares ([preflight](#preflight)). One per machine, as above | `machine shirka fails its preflight: nix: nix not found on PATH there; work that needs it goes to another machine or waits, fix it, the next tick checks again` |
 | `machine-renewal-<machine>` | `bosun-machine-renewal-<machine>` | the [tokens](#tokens-on-other-machines) of a run on the machine are due and could not be renewed; closed by the first tick that leaves none due. One per machine, as above | `the tokens of r-7 on machine shirka are not renewed: <reason>; its agent stops once they expire, fix it, the next tick tries again` |

@@ -57,6 +57,8 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `worklog/internal/environment/environmenttest/` | in-memory fake environment for tests |
 | `worklog/internal/sandbox/` | playpen and host environments, here or on another machine, their tokens, devshell policies, preflight and run collection |
 | `worklog/internal/engine/` | transactional vault mutation engine enforcing lock, hash, rename and commit |
+| `worklog/internal/container/` | the base images and per-project nix volumes that containers start from, over Docker on any machine (ADR 0037) |
+| `worklog/internal/container/containertest/` | in-memory fake Docker for tests |
 | `worklog/internal/machine/` | local and remote execution abstraction for running commands and transferring files |
 | `worklog/internal/machine/machinetest/` | in-memory fake machine and contract test suite |
 | `worklog/internal/hosttools/` | bundled host CLI clients and environment built once at startup |
@@ -83,10 +85,11 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `skills/mass-implement/` | skill for implementing a dependency graph of tickets as a PR stack; skill-only (ADR 0010) |
 | `skills/embed.go` | embeds the worklog skill into the binary |
 | `skills/tiers.go` | extracts the tier list from the embedded worklog skill (ADR 0011) |
+| `docs/examples/container/flake.nix` | the spec's example of a container image's flake, evaluated by the flake check `container` |
 | `docs/examples/guest/flake.nix` | the spec's example of a guest flake, evaluated by the flake check `guest` |
 | `docs/embed.go` | embeds documentation for tests that validate documented examples |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
-| `nix/` | package, skill bundle, home-manager module, guest builder for vm environments, and checks |
+| `nix/` | package, skill bundle, home-manager module, guest and image builders for vm and container environments, and checks |
 
 ## Development
 

@@ -72,7 +72,7 @@ const EnvironmentNotReady = "its environment is not prepared for the project"
 const RefusalWarning = "\nwarning: "
 
 // Unprepared is what must be prepared for project Repo before its work goes on: the environment
-// called Environment, or the playpens of the configured Machine, another than the main one. With no Repo it
+// called Environment, or the playpens and containers of the configured Machine, another than the main one. With no Repo it
 // is the environment's base.
 type Unprepared struct {
 	Environment string `json:"environment,omitempty"`

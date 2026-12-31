@@ -64,8 +64,8 @@ One binary, several subcommands:
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] [--hold] <record-id>` | the program of the tab a ▶ opens on an `IN_REVIEW` record, or on a run to review before it is published: tuicr on its PR, or on the run's change, then the comments to the worker, or a merge, or the publish, asked for. `--hold` keeps a failure or a warning on screen until enter ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
-| `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
-| `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
+| `worklog environment prepare [--from-scratch] <name> [<owner/repo>]` | build what the runs of a `vm` or a `container` environment on this machine start from, its base and a project's template or volume, each from the one before it unless `--from-scratch`, and print what it did and how long each phase took ([§9.2], [ADR 0032]) |
+| `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, or its volume, for those in a container, and print what it did ([§9.2], [ADR 0032]) |
 | `worklog environment tend [<json input>]` | start preparing what of those is missing and work waits for, and remove the images nothing uses, waiting for neither; bosun's every tick calls it ([§9.2], [ADR 0036]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
@@ -129,8 +129,8 @@ github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
 
 # Optional: the environments a project's runs may work in (ADR 0032); none by default, and nothing is sandboxed then.
 [environment.box]               # a name of your own, which a project or an owner gives as its `environment`
-kind = "playpen"                # "playpen", "vm" or "host", no boundary at all
-# command = "~/bin/playpen"     # optional, playpen only: its executable; [playpen] command when absent
+kind = "playpen"                # "playpen", "vm", "container" or "host", no boundary at all
+# command = "~/bin/playpen"     # optional, playpen and container only: playpen's executable; [playpen] command when absent
 
 [environment.open]
 kind = "host"
@@ -172,6 +172,11 @@ projects = ["acme/*", "me/tool"] # owner/repo, or <owner>/*
 # memory_gb = 8                 # a guest's memory
 # disk_gb = 80                  # optional: the size of its sparse disk (the default)
 # builders = ""                 # optional: nix's `builders` for the base's build; "" is this machine alone, absent is nix's own setting
+
+# Optional: a Docker container for each run, with nix inside, on a Linux machine (ADR 0037, §9.2).
+# [environment.ship]
+# kind = "container"
+# base = "github:you/images?rev=…#agent" # <flake>#<name>: an image made with quartermaster's lib.mkContainer
 
 # Optional: a work harness drawing on a reserved account (ADR 0024).
 # [harness.claude-work]
@@ -352,7 +357,7 @@ are never wrapped. `worklog config check` and `refresh` warn of it, in one line 
 its account needs a `model_minter` and a `github_minter`, as a claude one does, and
 quartermaster names no minter itself. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
 the checkout is trusted in the profile's own settings file ([§9.2]).
-`sandbox_command`, optional with `sandbox` or an environment of kind `playpen` or `vm` only (a `vm`'s runs are reviewed in the default playpen, below), is one word, as `command` is: the program of a
+`sandbox_command`, optional with `sandbox` or an environment of kind `playpen`, `vm` or `container` only (the runs of the last two are reviewed in the default playpen, below), is one word, as `command` is: the program of a
 launch inside the sandbox (a worker's or a reviewer's). Absent or empty, `command` serves both.
 With it set, `command` is what every unsandboxed launch runs (a session dispatch, a send that
 spawns an agent, a `fresh` dispatch that is not sandboxed, the review tab), so it can be
@@ -375,12 +380,12 @@ An **environment** ([ADR 0032](adr/0032-a-run-works-in-an-environment-and-plaype
 `environment = "<name>"`, the repo's replacing its owner's. `[projects] environment = "<name>"` is the
 **default environment**: that of every project that neither names one nor has an owner that does, a repo no
 table covers included, so none is left on the host by being left out. It holds on every harness, where a
-`sandbox` key speaks for its own alone: with a default of kind `playpen` or `vm`, a run of such a repo no longer starts on a
+`sandbox` key speaks for its own alone: with a default of any kind but `host`, a run of such a repo no longer starts on a
 harness that kind cannot run (one of kind `omp`, say), which ran it on the host before. A repo or an owner that
 needs such a harness names an environment of kind `host`. All that is said below of the
 environment a project names holds for one it takes by default, but for one thing: an owner's `isolation`
 is not dropped for it. None is configured or named by default.
-Its `kind` is one of three:
+Its `kind` is one of four:
 
 - `playpen`: the sandbox above. Its one key, `command`, is its playpen executable, `[playpen] command`
   when absent. What else it takes stays where it is: a harness's `sandbox_args`, `sandbox_command` and
@@ -422,10 +427,27 @@ Its `kind` is one of three:
   Claude Code 2.1.220 reports none, and 2.1.358 does. What a template can run is listed once, as it is made, and
   a new agent whose harness is not in the list is refused as one whose template is not ready (below).
 
+- `container`: a Docker container for each run, with nix inside, on a Linux machine, this one or another ([ADR 0037](adr/0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md), [§9.2]). playpen starts it and
+  stays outside as its supervisor, so the agent has phantoms for its tokens, and playpen's proxy is its only way out, to any
+  destination but the machine itself. It shares the machine's kernel, so it is a weaker boundary than a `vm`: accept it on a machine that holds no private
+  data. It runs harnesses of kind `claude` alone. Its keys are `base`, which has no default, and `command`, as `playpen`'s.
+  `base` is `<flake>#<name>`, a package of the flake, for the system of the machine that the runs are on, which builds it: a flake on a disk is named by its absolute path there. It is
+  compared as it is written, as a `vm`'s is, so pin a revision in it.
+
+  This flake's `lib.mkContainer { pkgs, packages ? [ ], nixConf ? "" }` makes that image, in a flake of yours:
+  [`examples/container/flake.nix`](examples/container/flake.nix) is one, whole. `pkgs` is a Linux package set, `packages` is what a container has beside
+  nix, git and jj, and `nixConf` is more lines for its `nix.conf`. **The harness is the container's own**, as a guest's is: its program, by the last part of
+  its `sandbox_command` or `command`, must be in `packages` or in the project's devshell, as must git, and jj for a jj project. What a container can run is
+  listed as its volume is made, and an agent whose program is not in the list is refused as one whose volume is not ready. A harness's `sandbox_toolchain` and a project's `sandbox_devshell` say nothing of a container.
+
+  The machine declares `container`, and `nix` for a project that needs it, as nix there builds the image. Its Docker must be a rootful daemon, as playpen's proxy can listen
+  on the networks of no other, which its user may use, and playpen must be on it. Its firewall must let containers reach the machine itself, where that proxy listens on a port of each run's own: NixOS's drops this by default. The worklog installs none of these. Its preflight fails for `container` when one is missing,
+  when Docker does not answer or is rootless, and when the machine is no Linux one, and a run goes to another machine of its pool meanwhile.
+
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
 (kind `claude` or `antigravity`, its account with both minters) and no other; under `vm` likewise, on
-those of kind `claude`, as `antigravity`'s token lasts an hour and nothing renews one in a guest; under `host` none is, not
+those of kind `claude`, as `antigravity`'s token lasts an hour and nothing renews one in a guest; under `container` on the same, as `antigravity` starts through a wrapper that names programs of the machine; under `host` none is, not
 even on a harness that sets `sandbox`. A project that names none, with no default environment, has each run follow its harness's
 `sandbox`. A session's agent is in no environment, and records none.
 
@@ -488,7 +510,7 @@ deletes with it off would stay until a preparation by hand.
 positive Go duration, is how long an image that nothing can use stays.
 
 An environment may have to be prepared for a project first: a `vm` whose template for the
-`flake.lock` of the project's trunk is not made ([§9.2]), whatever older one there is, is not ready for it, nor is a playpen on
+`flake.lock` of the project's trunk is not made ([§9.2]), whatever older one there is, is not ready for it, nor is a `container` whose volume for it is not, nor a playpen on
 another machine where the devshell of the project's own flake is not built for that `flake.lock`. A playpen on this machine and the host
 always are, and so is a playpen elsewhere for a project whose devshells are all flake references, which the launch builds. A new agent there, of a `fresh` dispatch or of a later stage of a run, is refused before
 anything is closed, made or claimed, and before the environment's cap, or the place on the chosen machine, is counted, with an error that names `worklog
@@ -532,7 +554,7 @@ reaches it, absent for this machine, which one table at most is; for any other i
 absolute path of the directory there that holds its runs' checkouts; its `capabilities`, declared, and only ever checked, never
 added to; and `max`, the most runs with an agent running there, whatever their environments and projects,
 counted as an environment's are. A reviewer always works on this machine and holds a place there, none on its
-run's. Its `max_by` caps the same runs by the kind of isolation, `playpen`, `vm` or `host`, as
+run's. Its `max_by` caps the same runs by the kind of isolation, `playpen`, `vm`, `container` or `host`, as
 `max_by = { vm = 1 }`: a run needs a place under both, and a kind left out, or 0, has no cap of its own. A run counts under the
 kind it works in there, whatever named it, its project's `isolation`, its environment or its harness's `sandbox`, and a
 reviewer under `playpen`. One whose environment is configured no longer counts under every kind's cap, as its kind is not
@@ -580,9 +602,9 @@ machine that has it, in the pool still or not and whatever else its project's ta
 refused when that one can no longer take it. A run whose
 machine is configured no longer cannot be sent back, and counts as one on this machine meanwhile.
 
-**On another machine a run works in a playpen or on its bare host**, whichever its project's `isolation` names: a
+**On another machine a run works in a playpen, in a container or on its bare host**, whichever its project's `isolation` names: a
 dispatch that chooses one is refused, and makes nothing, when the project has no `isolation`, or would get
-`vm` there. Its harness's account must have both minters, which run on this machine and never there. In a
+`vm` there. Its harness's account must have both minters, which run on this machine and never there. In a container it starts on a `claude` harness, and is otherwise as in a playpen. In a
 playpen it starts on a `claude` or an `antigravity` harness, as playpen's proxy authenticates its agent; on the bare host on a
 `claude` one alone, whose agent is handed minted tokens in its environment. On the bare host the harness's
 `command` must be on the `PATH` of that machine's rex tabs. For a playpen `nix` must be on that `PATH`, and so must `playpen` and the harness's
@@ -610,13 +632,13 @@ a run goes to another machine of its pool meanwhile. On this machine the toolcha
 its table declares the harness and `playpen` and another machine is configured.
 
 `worklog config check` names each project whose needs no machine of its pool could give, each with a tier no
-machine of its pool has a harness for, and each whose runs another machine would isolate by neither `playpen` nor `host`: a
+machine of its pool has a harness for, and each whose runs another machine would isolate by none of `playpen`, `container` and `host`: a
 dispatch there is refused rather than given the next isolation. It names each machine with a `rex` and no
 `workspace_root` too. It warns of each machine on which a
 project's own `needs` cost its runs a boundary that its `isolation` prefers to `host` and the machine offers, of each
 harness whose sandboxed program is an absolute path here and which another machine that offers `playpen` would look up by its name, as its
 table names none, of each playpen command, `[playpen]`'s or an environment's, of which the same holds, of each `playpen_command` and
-`[machine.<name>.harness.<harness>]` that nothing reads, as that machine offers no `playpen` or starts no
+`[machine.<name>.harness.<harness>]` that nothing reads, as that machine offers no `playpen` (nor, for the first, a `container`) or starts no
 sandboxed launch of that harness, and of each
 project whose identity has its fresh dispatches refused, with the tiers ("Identities", below).
 
@@ -723,11 +745,11 @@ After merging, each of these is a load error:
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
 - a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
 - a harness has `sandbox_args`, `sandbox_command` or `sandbox_toolchain`, no `sandbox`, and no
-  environment of kind `playpen` or `vm` is configured; a `sandbox_command` has whitespace; a path in `sandbox_toolchain` is
+  environment of a kind but `host` is configured; a `sandbox_command` has whitespace; a path in `sandbox_toolchain` is
   not absolute;
 - an `[environment.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `kind` that is none
-  of the three, a negative `max`, a `command` and another kind than `playpen`, or a key of kind `vm`'s
-  and another kind; a `vm`'s `base` is not `<flake>#<name>` or names a flake by a relative or `~` path, its `ssh_key` not absolute, its `ssh_user`
+  of the four, a negative `max`, a `command` and another kind than `playpen` or `container`, or a key of kind `vm`'s, `base` aside for a `container`,
+  and another kind; a `base` is not `<flake>#<name>` or names a flake by a relative or `~` path, its `ssh_key` not absolute, its `ssh_user`
   no login, or its `memory_gb` or `disk_gb` negative;
 - a project's or owner's `environment`, or `[projects] environment`, names no `[environment.<name>]`, or its `needs` has one that is
   no capability;
@@ -739,7 +761,7 @@ After merging, each of these is a load error:
 - a `[profile.<name>]` has a name that does not match `[a-z][a-z0-9_-]*` or is `none` or `off`, no `projects`, or
   one that is neither `owner/repo` nor `<owner>/*`;
 - a project's or owner's `pool` names no `[machine.<name>]`, or one twice; its `isolation` is empty, has an
-  unknown or repeated kind, has `vm` with no `environment` of that kind, or has `host` for runs with a `rework` or a
+  unknown or repeated kind, has `vm` or `container` with no `environment` of that kind, or has `host` for runs with a `rework` or a
   `review` stage when this machine is in the pool and offers `host` (with no `[machine.<name>]` of its own, it does);
 - a project's or owner's runs may be isolated by `playpen`, by its environment or its `isolation`, which leaves a tier with no channel in its
   perimeter that playpen can run (the default perimeter too, when the default environment is a `playpen`), or its environment, its own or the default, is of kind `host` and its runs have a `rework` or a `review`
@@ -3184,6 +3206,22 @@ is not configured, a project whose devshells are all flake references, and one t
 is in one. Each change of trunk's `flake.lock` needs one preparation on each machine, which bosun's ticks start once work waits for it (*Upkeep*, below). With `[dispatch] fetch_trunk`
 a preparation by hand fetches trunk first (`fresh`, above), as does that of a `vm` environment below; a fetch that fails is a warning on standard error.
 
+**The volumes of a `container` environment** ([§3], [ADR 0037](adr/0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md)) are made on the machine the runs are on, by `worklog environment prepare --machine <machine> <owner/repo>`, or, on this one,
+by `worklog environment prepare <name> [<owner/repo>]`, which with no project prepares those that a `vm`'s would, below, and has no `--from-scratch`. The first form prepares all that the
+project's runs may start from there, a playpen's devshell too when it accepts one.
+
+- The **base** is the image `qm-container-base:…`, one for each `base`: nix there builds it, and `docker load` takes it. The worklog removes none: `docker image rm` does.
+- A **volume**, `qm-container-…`, is one for each project, `flake.lock` at trunk and base. Docker fills it with the image's nix store, and trunk's devshell is entered in it once, in a
+  container with no agent and no credential, on Docker's ordinary network. Trunk's files are sent as an archive, and removed. What the project's last volume has of the devshell is copied from it.
+  It is ready once it is whole, which a file in `containers/`, in the directory the machine's runs are kept in (`.playpen` in `workspace_root` on another machine), says with what it can run. One that fails or is interrupted is removed, and one that a kill
+  left is made again. The next preparation then removes the project's volumes of other locks, but one that a container has mounted.
+
+**A run in a container** is made, collected, renewed and removed as one in a playpen on its machine: its checkout is a directory there, mounted at its own path, and its policy and tokens are beside it, out of the container. The policy
+has a `container` table, with the image, `egress: open` and the volume at `/nix`, and grants, beside the checkout and the agent's own directories, one directory with the run's identity and
+its launch script. That starts a nix daemon of the container's own, whose socket is in no volume, becomes the user the checkout belongs to, with no privilege, and
+starts the harness in the prepared devshell. A devenv project's is evaluated once more, in the checkout, as it names the directory it is in, and used as prepared when that fails or takes over 15 seconds. When the script cannot, or playpen's proxy does not answer, it starts no agent and says why, which the dispatch gives as its error.
+playpen removes the container as the run's agent ends. Removing the run removes one that is left, then the checkout, and keeps the volume. A later stage starts a container of its own.
+
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
 starts from is made ahead, by `worklog environment prepare [--from-scratch] <name> [<owner/repo>]`, as it takes
 minutes. With no project it prepares every one the config lists that names the environment, one's failure stopping
@@ -3261,7 +3299,7 @@ and `tart run`'s logs are also under `vm/` in the worklog's state directory.
 is not and why, and what it removed. With `[prepare] auto` off it answers `{"off":true}` and does nothing.
 
 - **What it prepares.** What work waits for, and nothing before some does: the template of a project whose environment is a `vm` on this
-  machine, after its base when that is missing too, or its devshell on another machine. It is for the `flake.lock` at trunk as the project's main
+  machine, after its base when that is missing too, the volume of one whose environment is a `container` here, or what its runs start from on another machine. It is for the `flake.lock` at trunk as the project's main
   checkout last fetched it, which is what a run starts from.
 - **How.** It starts `worklog environment prepare --auto`, a process of its own that makes one image and wakes bosun as it ends (`[bosun] wake`). At most one
   preparation runs on each machine at once, those by hand counted: one by hand waits for the one that runs, and says so (with `auto` off, only one of the same image waits, as nothing else prepares). One that a tick started is given up on after six hours.
@@ -3445,8 +3483,9 @@ The flake exports:
 | `packages.<system>.skills` | a Claude plugin directory holding `skills/worklog`, `skills/worktree-build-cache` and `skills/mass-implement` ([ADR 0010]), for `programs.agentSkills.plugins` or `programs.claude-code.plugins` |
 | `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) and `programs.quartermaster.bosun` ([`bosun.md`](bosun.md)) |
 | `overlays.default` | `worklog` and `bosun` |
+| `lib.mkContainer` | makes the image of a `container` environment ([§3]) |
 | `lib.mkGuest` | makes the NixOS configuration of a `vm` environment's guest ([§3]) |
-| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds, the variables it sets, and the root login and sudo it needs of the system that installs; with that of the public key set, that the guest lets the key in, refuses passwords and has jj |
+| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds, the variables it sets, and the root login and sudo it needs of the system that installs; with that of the public key set, that the guest lets the key in, refuses passwords and has jj; and the example image of a container evaluated, not built |
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, as in toolbox. The dev shell
 and the package's Go come from toolbox.

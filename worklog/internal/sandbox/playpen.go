@@ -32,6 +32,8 @@
 // holds the failing harness's work, but for what only a reviewer would lack, via
 // bosun/internal/dispatch/preflight.go, docs/bosun.md, "Preflight"). Everything else here is
 // playpen's own, which other packages name in tests alone.
+// contained.go is the environment of kind container (ADR 0037): a playpen's run whose agent playpen starts in a Docker
+// container, from what package container keeps.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
@@ -135,6 +137,9 @@ type Run struct {
 	// for a run on another machine than the main one, whose policy names no minter of Account. "" has the
 	// policy name those.
 	Tokens string
+	// Contained is what a run in a container starts from (contained.go), nil for one in playpen's own sandbox. Program,
+	// Toolchain and the devshells are then of no use.
+	Contained *contained
 }
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
@@ -225,9 +230,12 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, fmt.Errorf("removing the old kept login of account %s: %w", r.AccountName, err)
 		}
 	}
-	exe, err := machine.LookPath(ctx, m, r.Program, nil)
-	if err != nil {
-		return nil, byAbsolutePath(err)
+	exe := ""
+	if r.Contained == nil {
+		var err error
+		if exe, err = machine.LookPath(ctx, m, r.Program, nil); err != nil {
+			return nil, byAbsolutePath(err)
+		}
 	}
 	found, err := machine.Look(ctx, m, filepath.Join(r.Checkout, ".git"))
 	if err != nil {
@@ -238,7 +246,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
 	}
-	if err := machine.MkdirAll(ctx, m, run); err != nil {
+	given := run // where the run's identity goes
+	if r.Contained != nil {
+		given = filepath.Join(run, givenDir)
+	}
+	if err := machine.MkdirAll(ctx, m, given); err != nil {
 		return nil, err
 	}
 	// A reviewer gets no devshell, since it only reads (ADR 0029), and no identity, since it commits
@@ -246,18 +258,20 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	var cl closureOf
 	var jjConfig, gitConfig string
 	if r.Review == "" {
-		if cl, err = p.toolchain(ctx, r, run, jjRepo, clone); err != nil {
-			return nil, fmt.Errorf("%s: %w", r.Repo, err)
+		if r.Contained == nil {
+			if cl, err = p.toolchain(ctx, r, run, jjRepo, clone); err != nil {
+				return nil, fmt.Errorf("%s: %w", r.Repo, err)
+			}
 		}
 		name, email, err := p.identity(ctx, r, run, jjRepo)
 		if err != nil {
 			return nil, err
 		}
-		if jjConfig, err = writeJJConfig(ctx, m, filepath.Join(run, "jj.toml"), name, email); err != nil {
+		if jjConfig, err = writeJJConfig(ctx, m, filepath.Join(given, "jj.toml"), name, email); err != nil {
 			return nil, err
 		}
 		if !jjRepo {
-			if gitConfig, err = writeGitConfig(ctx, m, filepath.Join(run, "gitconfig"), name, email); err != nil {
+			if gitConfig, err = writeGitConfig(ctx, m, filepath.Join(given, "gitconfig"), name, email); err != nil {
 				return nil, err
 			}
 		}
@@ -268,6 +282,12 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, err
 		}
 		wrapDir = wrapperDir(run)
+	}
+	if r.Contained != nil {
+		if launch, err = writeLaunch(ctx, m, given, r); err != nil {
+			return nil, err
+		}
+		wrapDir = given
 	}
 	var granted []root
 	if r.shared() {
@@ -732,10 +752,10 @@ func (p Playpen) sendTrunk(ctx context.Context, r Run, rev, dir string) (_ strin
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(p.Local, 0o755); err != nil {
+	if err := os.MkdirAll(p.local(), 0o755); err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp(p.Local, "qm-trunk-*")
+	tmp, err := os.MkdirTemp(p.local(), "qm-trunk-*")
 	if err != nil {
 		return "", err
 	}
@@ -759,7 +779,7 @@ func (p Playpen) sendTrunk(ctx context.Context, r Run, rev, dir string) (_ strin
 		return "", err
 	}
 	to := filepath.Join(dir, "trunk-"+rev+".tar.gz")
-	return to, p.Machine.CopyIn(ctx, file, to)
+	return to, p.machine().CopyIn(ctx, file, to)
 }
 
 // hostSystem is this host's nix system, as aarch64-darwin.
@@ -824,10 +844,22 @@ type (
 		Concurrency string `yaml:"concurrency"`
 	}
 	profile struct {
-		Workspaces  []string `yaml:"workspaces,flow"`
-		Toolchain   []root   `yaml:"toolchain"`
-		Env         env      `yaml:"env"`
-		Credentials []route  `yaml:"credentials,omitempty"`
+		Workspaces  []string        `yaml:"workspaces,flow"`
+		Toolchain   []root          `yaml:"toolchain"`
+		Env         env             `yaml:"env"`
+		Credentials []route         `yaml:"credentials,omitempty"`
+		Container   *containerTable `yaml:"container,omitempty"`
+	}
+	containerTable struct {
+		Image  string  `yaml:"image"`
+		Egress string  `yaml:"egress"`
+		User   string  `yaml:"user"`
+		Mounts []mount `yaml:"mounts"`
+	}
+	mount struct {
+		Source string `yaml:"source"`
+		Target string `yaml:"target"`
+		Mode   string `yaml:"mode"`
 	}
 	env struct {
 		Set map[string]any `yaml:"set"`
@@ -910,16 +942,19 @@ func (r Run) roots(ctx context.Context, m machine.Machine) ([]root, error) {
 // reviewer's has neither identity config, both empty, and no GitHub route: it reads the run as
 // data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
-// on the session phantom (agyRoutes) with the account's model minter.
+// on the session phantom (agyRoutes) with the account's model minter. A run in a container is granted wrapDir, which
+// holds its launch script and identity, as its whole toolchain, and its PATH is the image's.
 func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
 	agy := r.agy()
 	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+4)
 	for _, p := range c.Paths {
 		toolchain = append(toolchain, root{Path: p})
 	}
-	toolchain = append(toolchain, root{Path: exe})
-	for _, p := range r.Toolchain {
-		toolchain = append(toolchain, root{Path: p})
+	if r.Contained == nil {
+		toolchain = append(toolchain, root{Path: exe})
+		for _, p := range r.Toolchain {
+			toolchain = append(toolchain, root{Path: p})
+		}
 	}
 	if wrapDir != "" {
 		toolchain = append(toolchain, root{Path: wrapDir})
@@ -938,17 +973,24 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 		"GH_PAGER":            "cat",
 		"GH_PROMPT_DISABLED":  "1",
 	}
+	if r.Contained != nil {
+		delete(envSet, "PATH")
+	}
 	var areas map[string]area
 	if !agy {
 		envSet["HOME"] = areaRef(name + "/home")
 		areas = map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}}
 	}
 	if jjConfig != "" {
-		toolchain = append(toolchain, root{Path: jjConfig})
+		if r.Contained == nil {
+			toolchain = append(toolchain, root{Path: jjConfig})
+		}
 		envSet["JJ_CONFIG"] = jjConfig
 	}
 	if gitConfig != "" {
-		toolchain = append(toolchain, root{Path: gitConfig})
+		if r.Contained == nil {
+			toolchain = append(toolchain, root{Path: gitConfig})
+		}
 		envSet["GIT_CONFIG_GLOBAL"] = gitConfig
 	}
 	doc := document{
@@ -963,6 +1005,7 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 			Toolchain:   toolchain,
 			Env:         env{Set: envSet},
 			Credentials: routes,
+			Container:   containerTableOf(r.Contained),
 		}},
 	}
 	var b bytes.Buffer
