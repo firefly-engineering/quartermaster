@@ -321,6 +321,9 @@ grants a sandboxed run its program and not what a wrapper execs, so a developer 
 `command` to the bare binary, which also stripped every unsandboxed agent of the plugins their
 wrapper loads, the worklog's MCP tools among them. `command` is what runs unsandboxed; absent
 `sandbox_command`, it runs in both.
+(Narrowed since by an [amendment of ADR
+0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md#amendment-a-harnesss-sandboxed-program-and-toolchain-are-each-machines-2026-12-31),
+for [#815](https://github.com/firefly-engineering/quartermaster/issues/815): it holds on this machine alone.)
 
 ## Amendment: the project's identity (2026-12-30)
 

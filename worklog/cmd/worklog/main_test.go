@@ -1705,6 +1705,39 @@ isolation = ["host"]
 		t.Errorf("code %d, stderr:\n%s\nwant %q", code, stderr, want)
 	}
 
+	// A program of this machine's that another would look up by its name.
+	const far = `[harness.claude]
+kind = "claude"
+sandbox = "playpen"
+sandbox_command = "/opt/homebrew/bin/claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.shirka]
+rex = "shirka"
+workspace_root = "/work"
+capabilities = ["playpen", "claude"]
+`
+	const byName = "worklog config check: warning: harness claude: its sandboxed program /opt/homebrew/bin/claude is this machine's alone"
+	if code, stderr := checkConfig(t, far); code != 0 || !strings.Contains(stderr, byName) {
+		t.Errorf("code %d, stderr:\n%s", code, stderr)
+	}
+	if code, stderr := checkConfig(t, far+"[machine.shirka.harness.claude]\nsandbox_command = \"claude\"\n"); code != 0 || strings.Contains(stderr, byName) {
+		t.Errorf("named there: code %d, stderr:\n%s", code, stderr)
+	}
+	const playpen = "[playpen]\ncommand = \"/here/playpen\"\n"
+	const playpenByName = "worklog config check: warning: playpen.command /here/playpen is this machine's alone"
+	if code, stderr := checkConfig(t, far+playpen); code != 0 || !strings.Contains(stderr, playpenByName) {
+		t.Errorf("playpen: code %d, stderr:\n%s", code, stderr)
+	}
+	if code, stderr := checkConfig(t, far+"playpen_command = \"playpen\"\n"+playpen); code != 0 || strings.Contains(stderr, playpenByName) {
+		t.Errorf("playpen named there: code %d, stderr:\n%s", code, stderr)
+	}
+	unread := strings.Replace(far, `"playpen", "claude"`, `"host", "claude"`, 1) + "[machine.shirka.harness.claude]\nsandbox_command = \"claude\"\n"
+	if code, stderr := checkConfig(t, unread); code != 0 || !strings.Contains(stderr, "warning: machine.shirka.harness.claude has no effect") {
+		t.Errorf("unread: code %d, stderr:\n%s", code, stderr)
+	}
+
 	code, stderr = checkConfig(t, "[projects.\"o/r\"]\nneeds = [\"linux\"]\n")
 	if want := `projects."o/r" needs linux, which this machine is not known to have: declare it`; code != 1 || !strings.Contains(stderr, want) {
 		t.Errorf("with no machine: code %d, stderr:\n%s", code, stderr)

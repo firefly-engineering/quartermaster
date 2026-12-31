@@ -3,10 +3,12 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -40,13 +42,32 @@ func TestPreflightMachine(t *testing.T) {
 
 	stocked(t, m, "/work")
 	m.Mkdir("/opt")
-	for _, p := range []string{"/bin/claude", "/bin/playpen", "/bin/tart", "/opt/own"} {
+	for _, p := range []string{"/bin/claude", "/bin/playpen", "/bin/tart", "/bin/own", "/opt/own"} {
 		if err := m.WriteFile(t.Context(), p, nil, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := check("shirka", m).Failures(); len(got) != 0 {
 		t.Errorf("lacking nothing: %q", got)
+	}
+
+	// A playpen there runs the program its table names.
+	there := cfg.Machine["shirka"]
+	there.Harness = map[string]config.MachineHarness{"cl": {SandboxCommand: "/opt/there/claude"}}
+	cfg.Machine["shirka"] = there
+	if got := check("shirka", m).Failures(); !slices.Equal(got, []string{"cl: /opt/there/claude is not an executable file there"}) {
+		t.Errorf("lacking the program it names: %q", got)
+	}
+	// Its playpen is the one its table names, else that of this machine by its name.
+	there.Harness, there.PlaypenCommand = nil, "/opt/there/playpen"
+	cfg.Machine["shirka"], cfg.Playpen.Command = there, "/here/playpen"
+	if got := check("shirka", m).Failures(); !slices.Equal(got, []string{"playpen: /opt/there/playpen is not an executable file there"}) {
+		t.Errorf("lacking the playpen it names: %q", got)
+	}
+	there.PlaypenCommand = ""
+	cfg.Machine["shirka"] = there
+	if got := check("shirka", m).Failures(); len(got) != 0 {
+		t.Errorf("with this machine's playpen by its name: %q", got)
 	}
 
 	ran := len(m.Ran())
@@ -103,6 +124,81 @@ func TestFreshPassesOverAFailingMachine(t *testing.T) {
 	if on, err := place(f); on != "shirka" {
 		t.Errorf("lacking what the run does not need, on %q: %v", on, err)
 	}
+}
+
+// A machine that lacks a path of the toolchain it names for the harness is passed over, and holds nothing of
+// the other's.
+func TestFreshPassesOverAMissingToolchain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	m, _ := f.boxedAway(t, "/work")
+	f.isolated([]string{"shirka", "ash"}, config.KindPlaypen)
+	f.machine("ash", func(c *config.Machine) { c.Max = 4 }) // shirka, with no cap, is the freer
+	f.machine("shirka", func(c *config.Machine) {
+		c.Capabilities = append(c.Capabilities, "glm")
+		c.Harness = map[string]config.MachineHarness{"glm": {SandboxToolchain: []string{"/opt/lib"}}}
+	})
+	place := func(want string) {
+		t.Helper()
+		at, err := f.d.place(t.Context(), job{repo: "o/r", rec: f.rec(t, "r-11")}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at.release()
+		if at.machine != want {
+			t.Errorf("on %q, want %s", at.machine, want)
+		}
+	}
+	place("ash")
+	f.isolated([]string{"shirka"}, config.KindPlaypen)
+	if _, err := f.d.place(t.Context(), job{repo: "o/r", rec: f.rec(t, "r-11")}, ""); !errors.Is(err, ErrBusy) ||
+		!strings.Contains(err.Error(), "shirka fails its preflight: glm: harness glm: sandbox_toolchain path /opt/lib does not exist on machine shirka") {
+		t.Errorf("on shirka alone: %v", err)
+	}
+	m.Mkdir("/opt/lib")
+	place("shirka")
+}
+
+// The machine must have the playpen of the run's own environment, and not the default one; one that lacks it
+// is passed over, and holds nothing of the other's.
+func TestFreshPassesOverAMissingPlaypen(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	m, _ := f.boxedAway(t, "/work")
+	f.isolated([]string{"shirka", "ash"}, config.KindPlaypen)
+	f.machine("ash", func(c *config.Machine) { c.Max = 4 }) // shirka, with no cap, is the freer
+	bin := t.TempDir()
+	for _, name := range []string{"own", "default"} {
+		if err := exectest.WriteExecutable(filepath.Join(bin, name), []byte("\x7fELF")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen, Command: filepath.Join(bin, "own")}}
+	p := f.d.Config.Projects.Repos["o/r"]
+	p.Environment = "box"
+	f.d.Config.Projects.Repos["o/r"] = p
+	f.d.Config.Playpen.Command = filepath.Join(bin, "default") // here, and not there
+	place := func(want string) {
+		t.Helper()
+		at, err := f.d.place(t.Context(), job{repo: "o/r", rec: f.rec(t, "r-11")}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at.release()
+		if at.machine != want {
+			t.Errorf("on %q, want %s", at.machine, want)
+		}
+	}
+	place("ash")
+	f.isolated([]string{"shirka"}, config.KindPlaypen)
+	if _, err := f.d.place(t.Context(), job{repo: "o/r", rec: f.rec(t, "r-11")}, ""); !errors.Is(err, ErrBusy) ||
+		!strings.Contains(err.Error(), "shirka fails its preflight: ") || !strings.Contains(err.Error(), "playpen: own not found on PATH there") {
+		t.Errorf("on shirka alone: %v", err)
+	}
+	if err := m.WriteFile(t.Context(), "/bin/own", []byte("\x7fELF"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	place("shirka")
 }
 
 // A run sent back to its machine is told what that machine lacks, as a new one is.

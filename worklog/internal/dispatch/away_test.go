@@ -179,7 +179,7 @@ func TestFreshOnAnotherMachine(t *testing.T) {
 func (f *fixture) boxedAway(t *testing.T, root string) (m *machinetest.Fake, here func() string) {
 	t.Helper()
 	nothing := func(context.Context, machine.Command) (_, _ []byte, _ int) { return nil, nil, 0 }
-	m = machinetest.New(map[string]machinetest.Program{"jj": nothing, "/bin/playpen": nothing,
+	m = machinetest.New(map[string]machinetest.Program{"jj": nothing, "/bin/playpen": nothing, "/opt/there/playpen": nothing,
 		"git": func(_ context.Context, c machine.Command) (_, _ []byte, _ int) {
 			if c.Args[0] == "init" {
 				m.Mkdir(c.Args[len(c.Args)-1] + "/.git/info")
@@ -346,6 +346,22 @@ func TestPlaypenAwayLaterStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := f.rec(t, "r-11")
+	// This machine's own programs and toolchain are never sent there: its table names others, or none.
+	program, playpen := "/opt/there/claude", "/opt/there/playpen"
+	f.d.Config.Playpen.Command = "/here/bin/playpen"
+	h := f.d.Config.Harness["glm"]
+	h.SandboxCommand, h.SandboxToolchain = "/here/bin/claude", []string{"/here/lib"}
+	f.d.Config.Harness["glm"] = h
+	m.Mkdir("/opt/there")
+	for _, path := range []string{program, playpen} {
+		if err := m.WriteFile(t.Context(), path, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.machine("shirka", func(c *config.Machine) {
+		c.PlaypenCommand = playpen
+		c.Harness = map[string]config.MachineHarness{"glm": {SandboxCommand: program, SandboxToolchain: []string{"/opt/there"}}}
+	})
 	started := func(name, run string, start func() error) {
 		t.Helper()
 		f.rex.ClearCalls()
@@ -353,8 +369,12 @@ func TestPlaypenAwayLaterStages(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if w := strings.Join(f.rex.Calls(), "\n"); strings.Count(w, "window new ") != strings.Count(w, "-S shirka window new ") ||
-			!strings.Contains(w, "/bin/playpen run --policy "+root+"/.playpen/runs/o/r/"+run+"/policy.yaml") {
+			!strings.Contains(w, " "+playpen+" run --policy "+root+"/.playpen/runs/o/r/"+run+"/policy.yaml") {
 			t.Errorf("%s:\n%s", name, w)
+		}
+		policy, _, _ := m.File(root + "/.playpen/runs/o/r/" + run + "/policy.yaml")
+		if w := f.rex.Writes(); !strings.Contains(w, " -- "+program+" ") || strings.Contains(w+string(policy), "/here/") {
+			t.Errorf("%s does not run %s:\n%s\n%s", name, program, w, policy)
 		}
 		if files := m.Files(root + "/.playpen/runs/o/r/" + run + "/tokens"); len(files) != 2 {
 			t.Errorf("%s: tokens %q", name, files)
@@ -370,6 +390,8 @@ func TestPlaypenAwayLaterStages(t *testing.T) {
 		t.Errorf("asked %q", b)
 	}
 	r.Pane, r.PaneMachine = got.Pane, got.PaneMachine
+	program, playpen = "/bin/claude", "/bin/playpen" // by their names
+	f.machine("shirka", func(c *config.Machine) { c.Harness, c.PlaypenCommand = nil, "" })
 	started("rework", "issue-11"+reworkSuffix, func() error {
 		_, err := f.d.Rework(t.Context(), ReworkRun{Record: r, Repo: "o/r", About: about})
 		return err

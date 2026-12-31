@@ -13,6 +13,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
@@ -56,6 +58,30 @@ func TestEnvironmentRemove(t *testing.T) {
 	left := env.Remove(run)
 	if len(left) != 1 || !strings.HasPrefix(left[0], "still trusted by its agy profile: ") || !strings.HasSuffix(left[0], "; remove it there by hand") {
 		t.Errorf("left %q, want the trust that could not be edited", left)
+	}
+}
+
+// Each playpen there is called as its machine's table says, or by the name of this machine's.
+func TestEnvironmentsPlaypenThere(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Playpen:     config.Playpen{Command: "/here/bin/playpen"},
+		Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen, Command: "/here/own"}},
+		Machine:     map[string]config.Machine{"ash": {}, "elm": {Rex: "elm", PlaypenCommand: "/there/playpen"}, "oak": {Rex: "oak"}},
+	}
+	envs := Environments(cfg, hosttools.Tools{}, func(command string) Paths { return Paths{Exe: command} },
+		map[string]machine.Machine{"elm": machinetest.New(nil), "oak": machinetest.New(nil)}, "")
+	for name, c := range map[string]struct {
+		def, box environment.Environment
+		want     [2]string
+	}{
+		"here": {envs.Default, envs.ByName["box"], [2]string{"/here/bin/playpen", "/here/own"}},
+		"elm":  {envs.Elsewhere["elm"].Playpen, envs.Elsewhere["elm"].ByName["box"], [2]string{"/there/playpen", "/there/playpen"}},
+		"oak":  {envs.Elsewhere["oak"].Playpen, envs.Elsewhere["oak"].ByName["box"], [2]string{"playpen", "own"}},
+	} {
+		if got := [2]string{c.def.(boundary).command, c.box.(boundary).command}; got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 

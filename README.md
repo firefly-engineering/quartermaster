@@ -212,9 +212,11 @@ the default (`[projects] environment`), or, with neither, a harness with the dep
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
 
 - the harness's program, `sandbox_command` when set, else `command`. It may be a wrapper script, such as Homebrew's for `agy`, only if what
-  the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch;
+  the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch. On another
+  machine it is what `[machine.<name>.harness.<harness>]` says, else that program's name on the `PATH` there;
 - `nix`, which builds the project's devshell closure;
-- playpen (the environment's `command`, else `playpen.command`);
+- playpen (the environment's `command`, else `playpen.command`; on another machine `[machine.<name>] playpen_command`, else that command, an
+  absolute one by its name);
 - the program of the account's `model_minter` and `github_minter`.
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it

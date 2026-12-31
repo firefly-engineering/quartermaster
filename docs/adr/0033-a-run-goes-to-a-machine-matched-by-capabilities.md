@@ -208,3 +208,19 @@ minter to run. So, as the developer decided (2026-12-27):
   own flake must be built there beforehand, by a command, or the dispatch is refused. That asks whether it is there, not whether its build is slow,
   so nothing has to be remembered.)
 - **An `antigravity` harness runs there too**, as its token comes through playpen's proxy; on a bare host it still cannot.
+
+## Amendment: a harness's sandboxed program and toolchain are each machine's (2026-12-31)
+
+A harness had one `sandbox_command` and one `sandbox_toolchain`, sent as they were to whatever machine a run went to, so a
+developer with a Mac and a Linux machine could not start a playpen on the second
+([#815](https://github.com/firefly-engineering/quartermaster/issues/815)).
+
+- **The harness's own keys are this machine's**, and `[machine.<name>.harness.<harness>]` has another's. A machine that says
+  nothing runs the program by its name and is granted no toolchain: a path from here is never sent there unasked. This narrows [ADR
+  0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md), "the sandboxed program", to this machine.
+- **This machine's table may not have one**, as with `workspace_root`: the same thing would be said in two places.
+- **The name is that of the sandboxed program**, not of `command`, which may be a wrapper that exists here alone. A `vm` guest's program is found the same way.
+- **playpen itself is each machine's too** ([#819](https://github.com/firefly-engineering/quartermaster/issues/819)): `[machine.<name>]
+  playpen_command` is the executable of every playpen there, whatever its environment. A machine that names none looks an absolute
+  command of this one up by its name, and a bare name as it is.
+- **A bare host there is not covered.** It types `command`, as before.

@@ -22,7 +22,7 @@ import (
 // sandbox_toolchain, which the script is not read to find out. It only reads files: nothing is
 // started, minted or fetched.
 func Preflight(cfg config.Config, command string, env []string, harness string) (failures, warnings []string) {
-	return lacks(cfg, command, harness, programsHere(env), programsHere(env))
+	return lacks(cfg, command, "", harness, programsHere(env), programsHere(env))
 }
 
 // programs are those of a machine: find is the path of one by its name, or path, with an error that
@@ -68,29 +68,37 @@ func programsOn(ctx context.Context, m machine.Machine, names []string) (program
 	}, nil
 }
 
-// lacks is Preflight with the launch's programs looked for in launch, and the minters', which run on this
+// lacks is Preflight of a launch on the machine called on, "" for this one, with its programs looked for in launch, and the minters', which run on this
 // machine whatever the run's is, in here.
-func lacks(cfg config.Config, command, harness string, launch, here programs) (failures, warnings []string) {
-	h := cfg.Harness[harness]
-	need := func(on programs, what, name string) (string, bool) {
-		path, err := on.find(name)
+func lacks(cfg config.Config, command, on, harness string, launch, here programs) (failures, warnings []string) {
+	program, _ := cfg.Sandboxed(on, harness)
+	toolchain := "the harness's sandbox_toolchain"
+	if on != "" {
+		toolchain += " for machine " + on
+	}
+	need := func(in programs, what, name string) (string, bool) {
+		path, err := in.find(name)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("harness %s: %s %v", harness, what, err))
 			return "", false
 		}
 		return path, true
 	}
-	if exe, ok := need(launch, "program", h.SandboxProgram()); ok {
+	if exe, ok := need(launch, "program", program); ok {
 		switch script, err := launch.script(exe); {
 		case err != nil:
 			failures = append(failures, fmt.Sprintf("harness %s: program %s cannot be read: %v", harness, exe, err))
 		case script:
-			warnings = append(warnings, fmt.Sprintf("harness %s: program %s is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused", harness, exe))
+			warnings = append(warnings, fmt.Sprintf("harness %s: program %s is a script: what it runs must lie under %s, or the launch is refused", harness, exe, toolchain))
 		}
 	}
 	need(launch, "tool", "nix")
-	need(launch, "playpen.command", command)
-	account := cfg.Account[h.AccountName()]
+	playpen := "playpen.command"
+	if cfg.Elsewhere(on) && cfg.Machine[on].PlaypenCommand != "" {
+		playpen = "machine." + on + ".playpen_command"
+	}
+	need(launch, playpen, command)
+	account := cfg.Account[cfg.Harness[harness].AccountName()]
 	for _, m := range []struct {
 		what string
 		argv []string

@@ -474,7 +474,7 @@ func (v VM) copyOf(ctx context.Context, g Guest, dir, to string) error {
 // program is the harness's program as a guest is to have it: by its name alone, since a path is the
 // host's.
 func (v VM) program(harness string) string {
-	return filepath.Base(v.cfg.Harness[harness].SandboxProgram())
+	return v.cfg.Harness[harness].SandboxName()
 }
 
 // What a minter is asked: playpen's protocol, version 1 (its docs/spec.md §7.2), as the guest gets the

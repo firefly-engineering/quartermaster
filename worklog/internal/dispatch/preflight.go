@@ -52,8 +52,9 @@ type need struct {
 
 // needsOf is the programs of what the machine called name declares: a harness's, nix, and that of each
 // isolation. What says only what the machine is, as its system, has none. kinds is how the runs on another machine
-// than this one are isolated: a harness is looked for as each of them starts it.
-func needsOf(cfg config.Config, name string, kinds []string) []need {
+// than this one are isolated: a harness is looked for as each of them starts it. playpens is the environments
+// that those in a playpen are in, "" the default one, whose executables the capability rests on.
+func needsOf(cfg config.Config, name string, kinds, playpens []string) []need {
 	var out []need
 	for _, c := range cfg.Machine[name].Capabilities {
 		h, harness := cfg.Harness[c]
@@ -62,7 +63,7 @@ func needsOf(cfg config.Config, name string, kinds []string) []need {
 			for _, kind := range kinds {
 				program := h.Program()
 				if kind != environment.KindHost {
-					program = h.SandboxProgram()
+					program, _ = cfg.Sandboxed(name, c)
 				}
 				out = append(out, need{c, []string{program}})
 			}
@@ -71,7 +72,9 @@ func needsOf(cfg config.Config, name string, kinds []string) []need {
 		case c == environment.NeedNix:
 			out = append(out, need{c, []string{"nix"}})
 		case c == environment.KindPlaypen:
-			out = append(out, need{c, []string{cfg.PlaypenCommand("")}})
+			for _, env := range playpens {
+				out = append(out, need{c, []string{cfg.PlaypenOn(name, env)}})
+			}
 		case c == environment.KindVM:
 			out = append(out, need{c, []string{"tart"}})
 		}
@@ -99,7 +102,7 @@ func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.E
 		return preflightAway(ctx, cfg, envs, name, m, "", nil)
 	}
 	out := MachinePreflight{Missing: map[string]string{}}
-	for _, n := range needsOf(cfg, name, nil) {
+	for _, n := range needsOf(cfg, name, nil, []string{""}) {
 		why := ""
 		for _, program := range n.programs {
 			if why = sandbox.Absent(program, host.Env); why == "" {
@@ -130,12 +133,17 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 			claims = append(claims, environment.None)
 		}
 	}
+	var playpens []string
 	kinds := make([]string, len(claims))
 	for i, claimed := range claims {
 		kinds[i] = environment.KindHost
-		if cfg.Place(repo, claimed).Boxed("") {
+		if place := cfg.Place(repo, claimed); place.Boxed("") {
 			kinds[i] = environment.KindPlaypen
+			playpens = append(playpens, place.Name)
 		}
+	}
+	if playpens == nil {
+		playpens = []string{""}
 	}
 	asking, cancel := context.WithTimeout(ctx, machine.AnswerWait)
 	defer cancel()
@@ -143,7 +151,7 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 		out.Silent = fmt.Errorf("its rex server does not answer: %w", err)
 		return out
 	}
-	if err := machine.Within(ctx, name, probeWait, func(ctx context.Context) error { return out.look(ctx, cfg, name, m, kinds) }); err != nil {
+	if err := machine.Within(ctx, name, probeWait, func(ctx context.Context) error { return out.look(ctx, cfg, name, m, kinds, playpens) }); err != nil {
 		out.Broken = err
 		if errors.Is(err, machine.ErrNotReachable) {
 			out.Broken, out.Silent = nil, err
@@ -177,8 +185,8 @@ func (p *MachinePreflight) start(ctx context.Context, envs environment.Environme
 }
 
 // look sets what m, the other machine called name, lacks: the directory for its checkouts, and the programs
-// of what it declares, for runs isolated as each of kinds. The error is of a machine that could not be looked at.
-func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name string, m machine.Machine, kinds []string) error {
+// of what it declares, for runs isolated as each of kinds, in each of playpens (needsOf). The error is of a machine that could not be looked at.
+func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name string, m machine.Machine, kinds, playpens []string) error {
 	root := cfg.Machine[name].WorkspaceRoot
 	paths := []string{root}
 	if root == "" {
@@ -191,7 +199,7 @@ func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name str
 	if root != "" && !found[0].Dir {
 		p.Broken = fmt.Errorf("its workspace_root %s is not a directory there", root)
 	}
-	needs := needsOf(cfg, name, kinds)
+	needs := needsOf(cfg, name, kinds, playpens)
 	var programs []string
 	for _, n := range needs {
 		programs = append(programs, n.programs[0])
