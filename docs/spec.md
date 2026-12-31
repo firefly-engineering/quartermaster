@@ -1102,7 +1102,7 @@ record with no kind counts as an `issue`:
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `environment`, no `report`, `phase`, `stage`, `review_owed`, `review_round`, `recommendations`, `advice_not_kept`, `conflict_round`, `decisions`, `gate`, `reviewer_stopped`, `refusal`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
+`harness`, `session` or `account`, no `environment`, no `report`, `phase`, `stage`, `review_owed`, `review_round`, `recommendations`, `advice_not_kept`, `conflict_round`, `decisions`, `dev_review`, `gate`, `reviewer_stopped`, `refusal`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
 are kept only when the pr is still open, and with `branches` its history, as a claim keeps it ([§4.5]); otherwise `rework` and
 `earlier_recommendations` go too. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
@@ -1158,7 +1158,8 @@ no view shows. Code: `worklog/internal/record`.
 | `conflict_round` | number | how many times the run was sent back to its worker because its first publish would conflict with trunk: what caps that loop ([§9.2]). The claim that sends it back counts it, and any other claim drops it; absent with none |
 | `decisions` | list | the decisions the run asked of a model ([§9.4]), in order, no answer included: each one's `name` (`worth_reworking` or `nothing_new`), `round` (the review round, for `nothing_new`), `question`, `answer` (`yes` or `no`) with its `probability`, or the `cause` of there being none (`capped`, `unsure` or `failed`) with a `reason` of one line, and `backend`. It holds no text of what was judged. Absent with none |
 | `gate`, `reviewer_stopped` | string | what stops the run. With `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why. Otherwise `gate` alone, the reason the summary was written for, so that it is written once for each: with `phase: refused-report` why the report was refused (`report skipped: …`), with `awaiting` or `review` what the publish was last held for (`signing failed: …`) |
-| `refusal` | mapping | with `phase: refused`, what the run's question is made of ([§4.6]), written with the refusal and never read out of the summary: `paths`, the files gate `deny` refused, at most 5, each with its `path`, the lines `added` and `removed`, `binary`, and `shown`, the name the question gives a path that is not plain as it is ([§4.6]); `count`, all of those files, or what is over the `limit` of gate `size`, counted `of` `files` or `lines`, or the open `blocking` recommendations of gate `review`; `reason`, what is wrong where no `count` says it; `oversize`, `blocking` and `unreviewed`, each `true` for what publishing it once reviewed would pass besides the `gate`: the size limit, open `blocking` recommendations, or a review the run is to have and has not had; and `base` and `head`, the commits the refused changes lie between. Absent on a record refused before this key |
+| `refusal` | mapping | with `phase: refused`, what the run's question is made of ([§4.6]), written with the refusal and never read out of the summary: `paths`, the files gate `deny` refused, at most 5, each with its `path`, the lines `added` and `removed`, `binary`, and `shown`, the name the question gives a path that is not plain as it is ([§4.6]); `count`, all of those files, or what is over the `limit` of gate `size`, counted `of` `files` or `lines`, or the open `blocking` recommendations of gate `review`; `reason`, what is wrong where no `count` says it; `oversize`, `blocking` and `unreviewed`, each `true` for what publishing it once reviewed would pass besides the `gate`: the size limit, open `blocking` recommendations, or a review the run is to have and has not had; `reviewed`, for a run the developer reviewed before (`dev_review`), what became of that: how many `comments`, whether its commits `changed` since (`head` moved), and how many comments are `unanswered`; and `base` and `head`, the commits the refused changes lie between. Absent on a record refused before this key |
+| `dev_review` | mapping | the developer's last review of the run before it was published, one that sent it back with comments ([§9.1]): `base` and `head`, the commits the change they read lies between, and `comments`, each one's `at` (`file:line`, absent for one on the whole change), `text`, and the worker's `answer`, absent when its report gave none. It is no approval. Written by the claim that sends the run back; the next review with comments replaces it, and takes over the comments with no answer |
 | `held_reason`, `held_since`, `hold_overdue` | string, `YYYY-MM-DD HH:mm:ss` local time, boolean | a publish held for the signing agent ([§9.2]): why, in plain words, when the hold began, whatever it is held for since, and `true` when, at the last `refresh` that found it held, it had lasted longer than `[refresh] held_after`, so that it waits on the developer. `refresh` and `worklog publish` write them; absent on a run that is not held, or no longer awaits the publisher |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `ticket_point` | `in_progress`, `in_review` or `done` | the last point of the work that `refresh` has answered on the record's Jira ticket ([§6], [ADR 0034]), with a move or by finding none to make, so that each is answered once; dropped by a reopen. A housekeeping key, which does not count as a change (`changed`) |
@@ -1201,7 +1202,7 @@ waits on a reviewer, or refuses the run at gate `review`; `respond`, with phase 
 dispatches the agent that answers a review; `publish` once the changes pass the gates,
 or another gate refuses those of a run with no review stage (a refusal before the review, or of a run
 with no `review_owed` that was at one its project no longer has, leaves the stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
-and closing drops it, `review_owed`, `rework`, `review_round`, `recommendations`, `advice_not_kept`, `earlier_recommendations`, `conflict_round` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
+and closing drops it, `review_owed`, `rework`, `review_round`, `recommendations`, `advice_not_kept`, `earlier_recommendations`, `conflict_round`, `decisions` and `dev_review` unless the run was published. The record view, the dashboard's `stage` column
 and `attention` show it.
 
 **The run's history** outlives a claim, so that a PR published again still shows it
@@ -1212,7 +1213,8 @@ loop. The file the last reviewer left is not read again either: even on the same
 loop starts with a reviewer of its own. A `rework` with an `outcome` stays, so the run is not
 reworked again; one still at work goes. A claim of a `TODO` record with no `branches` starts from nothing, and clears all of it.
 `decisions` are no part of the history: a claim clears them, for the new run to ask anew. Nor is
-`conflict_round`, but for the claim that sends a run back to be rebased, which adds one to it.
+`conflict_round`, but for the claim that sends a run back to be rebased, which adds one to it. `dev_review`
+stays until the run is published: the next claim of a published one, or its move to another open state, clears it.
 
 An `IN_PROGRESS` record's report is read whatever its phase. This table is the one list of why a
 record waits: the summary keeps the wording shown, for people, and `refresh`, the publisher,
@@ -1235,7 +1237,7 @@ in the code (`record.AgentRun`), and its methods alone decide what each event ke
 
 | Event | Kept |
 |---|---|
-| claim | the marker (`pane` with its `pane_machine`, `ws`, `model`, `harness`, `session`, `account`), `environment` and `machine` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
+| claim | the marker (`pane` with its `pane_machine`, `ws`, `model`, `harness`, `session`, `account`), `environment` and `machine` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, `dev_review` of a run not published yet, and the history (below) |
 | unclaim | all of it, as before the claim |
 | change of `state`, still open | all but the `phase`, with its `gate`, `reviewer_stopped` and `refusal`; `awaiting` and `review` stay, unless the record moves to `WAITING` to ask |
 | close, published | all but `forced`, `blocked` and `unattended` |
@@ -1344,7 +1346,10 @@ passes (*deny*, *size*, *review*) is **to be reviewed before it is published** (
 told of as refused: the question says what stopped it, then what else publishing would pass (that the change is
 also too large, that `blocking` recommendations are open too, or that no reviewer has read the changes), then
 what each choice does. *Review* opens the whole change ([§9.1]), *send back* starts the worker
-again with what stopped it as its instruction. One stopped at any other gate is refused, and is only sent back.
+again with what stopped it as its instruction. One stopped again after the developer reviewed it starts with
+that (`reviewed`): `This run was reviewed before, with 1 comment. Nothing changed since, and the comment is
+answered.`, or `Its commits changed since`, and how many comments are not answered; *review* then shows the
+answers, and what changed since if anything did. The answers are in the record's detail in `worklog dash` too. One stopped at any other gate is refused, and is only sent back.
 
 A path is a name the worker chose. One of more than 80 characters, or with any but ASCII letters, digits
 and `._-/+@`, is named in quotes, its middle cut out and what is not printable, or could make a link or
@@ -1554,7 +1559,7 @@ the reading shows `reset since the reading` with no bar. Colour carries only the
 verdict, and an account whose usage could not be read shows its name and why on indented lines wrapped
 to the pane's width, with no bar (a kept reading whose last read failed shows that reason the same way). The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
-its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
+its summary in full, the comments of the last review before publishing with their answers, its recommendations with the open `blocking` ones first, its body), escape goes
 back, `p` switches the profile, `v` the view filter, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.
 
 `a` invokes an action of the row, or of the record whose detail is open: the one it offers, or one
@@ -2112,6 +2117,29 @@ program, `worklog review <id>`, from both dashboards and by hand. Nothing is ask
   publishes, as `worklog publish --force` does, and for the commits that were read and the gates that were named alone:
   when another gate refuses by then, as after the project's `publish` config was tightened, they all judge the run again.
 - Anything else, and a run whose report, gate or refusal changed while it was read, leaves the record as it is.
+
+**The second and later stops.** A run sent back with comments is judged by the gates again, and stops again
+while its change still needs the developer: a review with comments is no approval.
+The record keeps the comments with the commits they were about (`dev_review`, [§4.5]), and the worker is told to
+answer each one in its report, also one it changes nothing for: `"answers": [{"comment": <n>, "answer":
+"<plain text>"}]`, by the comment's number in its instruction, at most 1000 characters each, cut to plain text as a
+summary is. They are apart from `responses`, which answer a reviewer's recommendations. A comment with no
+answer stays on the record and is shown as `[not answered]`; neither that nor an answer to no comment refuses
+the report. The summary and the question of the next stop say that the run was reviewed ([§4.6]), and its review:
+
+- prints the comments with their answers, after what stopped the run;
+- opens tuicr on what changed since the last review alone, when something did: a commit made in the review's own
+  repository, with the run's tree now on the one that was read, as the worker may have rewritten its commits. When
+  the run was rebased since, what was read is first brought onto its new base, so trunk's changes are not shown as
+  the run's. When that conflicts, or the commits read before are gone, it says so and opens the whole change;
+- opens nothing when nothing changed, or when the commits were only rewritten with the same content, and says so;
+- when tuicr still keeps comments of a review that did not get through, prints them, and opens the whole change
+  after the difference, if any: tuicr shows a comment only on the range it was left on, and one can only be deleted there;
+- asks the same one question, `[y/N, or w to read the whole change first]`: `w` opens the whole change, whose
+  comments count as any, then asks again. New comments send the run back as before, and the comments of the last review that have no answer go
+  with them, listed after them and kept with them on the record, so none is dropped unanswered. An answered one is not repeated.
+
+*Send back* gives the worker what stopped the run alone, without what the summary says of the review: it brings no comment to answer.
 
 Its tab closes when the program ends (`--hold`): after a failure, or a warning of the publish or the dispatch, once
 enter is pressed.
@@ -2683,7 +2711,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      HTML escaped, and a last `Fixes <ref>` line when no keyword names the ref (none for a private
      task's; a Jira ticket's is a link, and is added also when a keyword names the ticket, or a batch member's, and nothing links it). The record then moves to `IN_REVIEW` with the bottom PR as `pr` and summary, `phase:
      published` and `branches` set. A refusal moves it to `WAITING` with `publish refused: <gate>:
-     <reason>`, or `review before publishing: <gate>: <reason>` at a gate `--force` passes, `phase: refused`, `gate` and `refusal`, which the question it asks is made of ([§4.6]); the summary is the
+     <reason>`, or `review before publishing: <gate>: <reason>` at a gate `--force` passes (followed by what became of the review, as the question says it, when it was reviewed before), `phase: refused`, `gate` and `refusal`, which the question it asks is made of ([§4.6]); the summary is the
      publisher's reason, for the log. The checkout is kept, `attention` lists it (`publish
      refused`, or `review before publishing`), and at *deny*, *size* and *review*, never at
      *bookmarks* or *branch*, the developer may publish it: once they reviewed it, with `worklog review <id>` ([§9.1], *The review of a run*), or with
@@ -2712,7 +2740,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      and one from an earlier response is removed. A run whose reviewer stopped, or left a file that
      failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
      reported again, unchanged if they stand, rather than for a change. One sent back by its review is told the developer's
-     comments, each with where it is, and to undo nothing for what stopped it alone, unless a comment asks for it; with open `blocking`
+     comments, each with where it is, to answer each in its report ([§9.1], *The second and later stops*), and to undo nothing for what stopped it alone, unless a comment asks for it; with open `blocking`
      items too, that a comment wins over one it contradicts. A run whose checkout is
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.

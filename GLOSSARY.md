@@ -228,7 +228,8 @@ says whose turn it is. _Avoid_: status.
 What the developer can make of a **run** the publisher stopped: *review*, which opens its whole change
 before it is published, and *send back*, which dispatches it again with what stopped it. A review ends in
 one of three ways: its comments send the run back, a yes to its one question publishes it past the gates
-it was stopped for, and anything else leaves it to be reviewed later. A run stopped at a gate the developer cannot
+it was stopped for, and anything else leaves it to be reviewed later. A run sent back with comments and stopped
+again keeps them with its worker's answers, and its next review opens on what changed since. A run stopped at a gate the developer cannot
 pass is *refused*, and is only sent back.
 The publisher sends a run back on its own in one case, before anything is refused: its first publish
 would conflict with trunk.

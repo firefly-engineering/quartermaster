@@ -302,8 +302,17 @@ func question(old string) string {
 	gate := func(g string) string { return fmt.Sprintf("%s == %q", record.KeyGate, g) }
 	count, one := of("count")+".toString()", of("count")+" == 1"
 	flag := func(key, text string) string { return fmt.Sprintf(`if(%s == true, %q, "")`, of(key), text) }
-	both := fmt.Sprintf("%q + %s + %s + %s + %q", ".", flag("oversize", viewmodel.AskOversize), flag("blocking", viewmodel.AskBlocking),
-		flag("unreviewed", viewmodel.AskUnreviewed), viewmodel.AskReviewDoes)
+	first := of("reviewed") + ".isEmpty()"
+	both := fmt.Sprintf("%q + %s + %s + %s + if(%s, %q, %q)", ".", flag("oversize", viewmodel.AskOversize), flag("blocking", viewmodel.AskBlocking),
+		flag("unreviewed", viewmodel.AskUnreviewed), first, viewmodel.AskReviewDoes, viewmodel.AskAgainDoes)
+	// The twin of viewmodel.Again.
+	was := func(key string) string { return fmt.Sprintf("%s[%q]", of("reviewed"), key) }
+	lone, open := was("comments")+" == 1", was("unanswered")
+	again := fmt.Sprintf(`if(%s, "", if(%s, %q, %q + %s.toString() + %q) + if(%s == true, %q, %q) + if(%s == 0, if(%s, %q, %q), if(%s, %q, if(%s == 1, %q, %s.toString() + %q))) + " ")`,
+		first, lone, viewmodel.AskAgainOne, viewmodel.AskAgain, was("comments"), viewmodel.AskAgainMany,
+		was("changed"), viewmodel.AskChanged, viewmodel.AskSame,
+		open, lone, viewmodel.AskAnswered, viewmodel.AskAllAnswered,
+		lone, viewmodel.AskNoAnswer, open, viewmodel.AskOneOpen, open, viewmodel.AskOpen)
 
 	paths := fmt.Sprintf(`%s.map(if(value["shown"].isEmpty(), value["path"], value["shown"]) + if(value["binary"] == true, " (binary)", " (+" + value["added"].toString() + " -" + value["removed"].toString() + ")")).join(", ") + if(%s > %d, %q, "")`,
 		of("paths"), of("count"), runlog.MaxRefusedPaths, viewmodel.AskOthers)
@@ -318,10 +327,10 @@ func question(old string) string {
 		expr = fmt.Sprintf("if(%s && %s, %q + %s + %q, %s)", gate(h.Gate), has("reason"),
 			h.Words, of("reason"), viewmodel.AskHardOr+viewmodel.AskSendBackDoes, expr)
 	}
-	expr = fmt.Sprintf("if(%s && %s, %q + %s + %s, %s)", gate(runlog.GateReview), has("reason"),
-		viewmodel.AskUnread, of("reason"), both, expr)
+	expr = fmt.Sprintf("if(%s && %s, %s + %q + %s + %s, %s)", gate(runlog.GateReview), has("reason"),
+		again, viewmodel.AskUnread, of("reason"), both, expr)
 	for _, g := range []struct{ gate, text string }{{runlog.GateReview, review}, {runlog.GateSize, size}, {runlog.GateDeny, deny}} {
-		expr = fmt.Sprintf("if(%s && %s, %s, %s)", gate(g.gate), has("count"), g.text, expr)
+		expr = fmt.Sprintf("if(%s && %s, %s + %s, %s)", gate(g.gate), has("count"), again, g.text, expr)
 	}
 	return fmt.Sprintf("if(%s.isEmpty(), %s, %s)", record.KeyRefusal, old, expr)
 }

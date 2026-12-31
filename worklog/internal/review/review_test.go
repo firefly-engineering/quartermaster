@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -70,6 +71,7 @@ type freshFake struct {
 	engine      *engine.Engine
 	mu          sync.Mutex
 	instruction string
+	comments    []runlog.DevComment
 	sandboxed   bool // the agent it starts
 	calls       int
 	err         error
@@ -90,7 +92,8 @@ func (f *freshFake) DispatchTold(ctx context.Context, date, id string, instructi
 	return dispatch.Result{Pane: "wZ/p50"}, err
 }
 
-func (f *freshFake) SendBackTold(ctx context.Context, date, id, told string) (dispatch.Result, error) {
+func (f *freshFake) SendBackTold(ctx context.Context, date, id, told string, comments []runlog.DevComment) (dispatch.Result, error) {
+	f.comments = comments
 	return f.DispatchTold(ctx, date, id, func(bool) string { return told })
 }
 

@@ -71,6 +71,7 @@ const (
 	KeyGate        = "gate"
 	KeyStopped     = "reviewer_stopped"
 	KeyRefusal     = "refusal"
+	KeyDevReview   = "dev_review"
 	KeyHeldReason  = "held_reason"
 	KeyHeldSince   = "held_since"
 	KeyOverdue     = "hold_overdue"
@@ -377,7 +378,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setItems(m, KeyDecisions, r.Decisions))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
-	set(setRefusal(m, r.Refusal))
+	set(setMapping(m, KeyRefusal, r.Refusal))
+	set(setMapping(m, KeyDevReview, r.DevReview))
 	set(setStr(m, KeyHeldReason, r.HeldReason, false))
 	set(setStr(m, KeyHeldSince, r.HeldSince, false))
 	set(setBool(m, KeyOverdue, r.HoldOverdue))
@@ -462,7 +464,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyHeldReason, KeyHeldSince, KeyOverdue, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyTicketPoint, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyDevReview, KeyHeldReason, KeyHeldSince, KeyOverdue, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyTicketPoint, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -793,10 +795,13 @@ func setRework(m *yaml.Node, rw *runlog.Rework) bool {
 	return true
 }
 
-// setRefusal writes f as a mapping, removing the key for nil. Its text is double-quoted, as
+// setMapping writes f as key, a mapping, removing the key for nil. Its text is double-quoted, as
 // setStructs writes an agent's.
-func setRefusal(m *yaml.Node, f *runlog.Refusal) bool {
-	i := keyIndex(m, KeyRefusal)
+func setMapping[T any, P interface {
+	*T
+	Equal(o P) bool
+}](m *yaml.Node, key string, f P) bool {
+	i := keyIndex(m, key)
 	if f == nil {
 		if i < 0 {
 			return false
@@ -805,7 +810,7 @@ func setRefusal(m *yaml.Node, f *runlog.Refusal) bool {
 		return true
 	}
 	if i >= 0 {
-		var old *runlog.Refusal
+		var old P
 		if m.Content[i+1].Decode(&old) == nil && old.Equal(f) {
 			return false
 		}
@@ -816,7 +821,7 @@ func setRefusal(m *yaml.Node, f *runlog.Refusal) bool {
 	}
 	quoteTexts(&n)
 	if i < 0 {
-		appendKey(m, KeyRefusal, &n)
+		appendKey(m, key, &n)
 	} else {
 		m.Content[i+1] = &n
 	}

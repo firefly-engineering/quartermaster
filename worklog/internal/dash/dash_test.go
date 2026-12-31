@@ -24,6 +24,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
@@ -787,5 +788,19 @@ func TestDetailActionsStyled(t *testing.T) {
 	wantHalf2 := ansi.Style{}.ForegroundColor(ansi.Magenta).Styled("back]")
 	if !strings.Contains(ns, wantHalf1) || !strings.Contains(ns, wantHalf2) {
 		t.Errorf("wrapped action lost its style at width 8:\ngot:\n%q", ns)
+	}
+}
+
+// The detail shows the comments of the developer's last review, each with its answer or that it has none.
+func TestDetailShowsTheAnswers(t *testing.T) {
+	t.Parallel()
+	r := &record.Record{ID: "a", Title: "T"}
+	r.DevReview = &runlog.DevReview{Comments: []runlog.DevComment{{At: "a.go:3", Text: "Why\nso?", Answer: "It is needed."}, {Text: "Split it."}}}
+	var b strings.Builder
+	for _, l := range detailOf(r, viewmodel.Row{}, nil, time.Time{}, 0) {
+		b.WriteString(l.text + "\n")
+	}
+	if want := "== Comments of your last review: 2 ==\n1. a.go:3: Why so? [answer: It is needed.]\n2. Split it. [not answered]\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("the detail lacks %q:\n%s", want, b.String())
 	}
 }

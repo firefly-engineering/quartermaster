@@ -98,6 +98,9 @@ during the day; the config file stays the bound of what bosun may ever touch.
   gate `--force` passes is one to review before it is published, not a refused one. Its ▶ opens
   `🔍 review` on its whole change, as a PR's does, and that review's one question replaces `⏫ publish anyway`;
   `↩ send back` stays beside it.
+- Amended by [#812](https://github.com/firefly-engineering/quartermaster/issues/812): a run stopped again after
+  such a review says so, and the next review shows the worker's answers and opens on what changed since, not on
+  the whole change again. A review with comments is still no approval.
 - Amended by [#782](https://github.com/firefly-engineering/quartermaster/issues/782): the dashboard also
   says which profile bosun works on first, or that it is off, and lets the developer switch it
   ([bosun.md](../bosun.md#profiles)).

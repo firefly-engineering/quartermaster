@@ -75,6 +75,8 @@ type Report struct {
 	Followups []ReportFollowup `json:"followups"`
 	// Responses answer the recommendations in AskedFile; only an IN_REVIEW report has them.
 	Responses []Response `json:"responses"`
+	// Answers are those to the developer's comments on the run, for one sent back with them.
+	Answers []CommentAnswer `json:"answers"`
 	// Lessons is what an implementer would tell the next one (the rework stage), plain text
 	// after ParseReport.
 	Lessons string `json:"lessons"`
@@ -183,6 +185,7 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 	if err := parseResponses(rep.Responses); err != nil {
 		return Report{}, err
 	}
+	cleanAnswers(rep.Answers)
 	if len(rep.Followups) > MaxFollowups {
 		return Report{}, fmt.Errorf("%d followups, at most %d", len(rep.Followups), MaxFollowups)
 	}

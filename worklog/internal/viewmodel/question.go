@@ -35,6 +35,23 @@ const (
 	AskReviewDoes = " Review opens the whole change: your comments go back to the worker, and with none you are asked once whether to publish it as it is." +
 		" Send back starts the worker again with what stopped it as its instruction."
 
+	// What became of the developer's review of a run stopped again since, which its question starts with
+	// (Again).
+	AskAgainOne    = "This run was reviewed before, with 1 comment. "
+	AskAgain       = "This run was reviewed before, with " // the count
+	AskAgainMany   = " comments. "
+	AskSame        = "Nothing changed since, and "
+	AskChanged     = "Its commits changed since, and "
+	AskAnswered    = "the comment is answered."
+	AskAllAnswered = "every comment is answered."
+	AskNoAnswer    = "the comment is not answered."
+	AskOneOpen     = "1 comment is not answered."
+	AskOpen        = " comments are not answered." // after the count
+
+	// AskReviewDoes of such a run.
+	AskAgainDoes = " Review shows the answers to your comments, then what changed since if anything did: new comments go back to the worker," +
+		" and with none you are asked once whether to publish it as it is. Send back starts the worker again with what stopped it as its instruction."
+
 	AskHardOr = ". This cannot be published anyway. Send it back?"
 	// AskSendBackDoes is what the choice does of a run at a gate nothing passes.
 	AskSendBackDoes = " Send back starts the worker again with the refusal as its instruction."
@@ -61,6 +78,9 @@ func Question(r *record.Record) string {
 	}
 	if r.ToReview() {
 		if s := Stopped(r); s != "" {
+			if again := Again(r.Refusal.Reviewed); again != "" {
+				return again + " " + s + AskAgainDoes
+			}
 			return s + AskReviewDoes
 		}
 		return ""
@@ -71,6 +91,35 @@ func Question(r *record.Record) string {
 		}
 	}
 	return ""
+}
+
+// Again says of a run stopped again that it was reviewed, whether its commits changed since, and how many
+// comments have no answer; "" for one that was not reviewed.
+func Again(v runlog.Reviewed) string {
+	if v.Comments == 0 {
+		return ""
+	}
+	one := v.Comments == 1
+	s := AskAgainOne
+	if !one {
+		s = AskAgain + strconv.Itoa(v.Comments) + AskAgainMany
+	}
+	if v.Changed {
+		s += AskChanged
+	} else {
+		s += AskSame
+	}
+	switch {
+	case v.Unanswered == 0 && one:
+		return s + AskAnswered
+	case v.Unanswered == 0:
+		return s + AskAllAnswered
+	case one:
+		return s + AskNoAnswer
+	case v.Unanswered == 1:
+		return s + AskOneOpen
+	}
+	return s + strconv.Itoa(v.Unanswered) + AskOpen
 }
 
 // Stopped is what stopped r, a run to review before it is published, and what else publishing it would

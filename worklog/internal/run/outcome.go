@@ -48,6 +48,8 @@ type outcome struct {
 	refusal         *runlog.Refusal // what the question of a refused publish is made of
 	signed          bool            // the publish got past its commits' signature
 
+	answered *runlog.DevReview // the developer's review, with the answers of the report applied; nil for what the record has
+
 	round int                  // the review round
 	items []publish.ReviewItem // every round's recommendations
 	// notKept is the advice of the final review that items leaves out; written with items.
@@ -202,6 +204,9 @@ func (o *outcome) apply(r *record.Record, date string) error {
 	}
 	if o.report != "" {
 		r.Report = o.report
+	}
+	if o.answered != nil {
+		r.DevReview = o.answered
 	}
 	r.Branches = mergeBranches(r.Branches, o.pushed)
 	if o.round > 0 {

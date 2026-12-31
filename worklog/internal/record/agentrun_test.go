@@ -16,7 +16,7 @@ func fullRun(p Phase) AgentRun {
 		Pane: "p", PaneMachine: "shirka", WS: "/ws/1", Environment: "box", Machine: "ash", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
 		Phase: p, Stage: StageReview, ReviewOwed: true, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2", SpareEnvironment: "old",
 		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)}, ConflictRound: 1,
-		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
+		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, DevReview: &runlog.DevReview{Head: "1"}, Gate: runlog.GateReview, ReviewerStopped: "gone",
 		Refusal:    &runlog.Refusal{Count: 1, Paths: []runlog.ChangedPath{{Path: "a", Added: 1}}},
 		HeldReason: "no agent", HeldSince: "2026-12-24 10:00:00", HoldOverdue: true,
 		Branches: []string{"issue-1"}, Forced: []string{"size"}, Followups: []Followup{{Key: "k"}}, Blocked: true, Unattended: true,
@@ -53,7 +53,7 @@ func TestWhatOutlivesARun(t *testing.T) {
 		marker  = "Pane PaneMachine WS Environment Machine Model Harness Session Account"
 		pushed  = "Branches Forced Followups"
 		agent   = " Blocked Unattended"
-		loop    = "ReviewOwed Rework SpareWS SpareEnvironment ReviewRound Recommendations AdviceNotKept Earlier ConflictRound Decisions "
+		loop    = "ReviewOwed Rework SpareWS SpareEnvironment ReviewRound Recommendations AdviceNotKept Earlier ConflictRound Decisions DevReview "
 		refusal = "Gate ReviewerStopped Refusal "
 	)
 	move := func(to note.State, summary string) func(*Record) error {
@@ -67,16 +67,16 @@ func TestWhatOutlivesARun(t *testing.T) {
 		do    func(*Record) error
 		want  string
 	}{
-		{"claim", note.Waiting, PhaseRefused, claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
+		{"claim", note.Waiting, PhaseRefused, claim, marker + " Rework SpareWS SpareEnvironment Earlier~ DevReview " + pushed},
 		{"claim of a published run", note.InReview, PhasePublished, claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
-		{"claim from the backlog, a branch pushed", note.Todo, "", claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
+		{"claim from the backlog, a branch pushed", note.Todo, "", claim, marker + " Rework SpareWS SpareEnvironment Earlier~ DevReview " + pushed},
 		{"claim from the backlog, nothing pushed", note.Todo, "", func(r *Record) error { r.Branches = nil; return claim(r) },
 			marker + " SpareWS SpareEnvironment Forced Followups"},
 
 		{"to TODO", note.Waiting, PhaseRefused, move(note.Todo, "x"), ""},
 		{"to IN_PROGRESS", note.Waiting, PhaseRefused, move(note.InProgress, "x"), marker + " Report Stage " + loop + pushed + agent},
 		{"to IN_PROGRESS, a refused report", note.Waiting, PhaseRefusedReport, move(note.InProgress, "x"), marker + " Report Stage " + loop + pushed + agent},
-		{"to IN_PROGRESS, published", note.InReview, PhasePublished, move(note.InProgress, "x"), marker + " Report Stage " + loop + pushed + agent},
+		{"to IN_PROGRESS, published", note.InReview, PhasePublished, move(note.InProgress, "x"), marker + " Report Stage " + strings.Replace(loop, "DevReview ", "", 1) + pushed + agent},
 		{"to WAITING, by hand", note.InProgress, PhaseWorking, move(note.Waiting, "x"), marker + " Report Stage " + loop + pushed + agent},
 		{"to WAITING, asking", note.InProgress, PhaseWorking, move(note.Waiting, "question: x"), marker + " Report Phase~ Stage " + loop + pushed + agent},
 		{"to WAITING, on the publisher", note.InProgress, PhaseAwaiting, move(note.Waiting, "x"), marker + " Report Phase Stage " + loop + "Gate " + pushed + agent},
