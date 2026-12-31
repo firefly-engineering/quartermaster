@@ -47,7 +47,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `worklog/internal/config/` | worklog configuration loading, environments, models, stages and dashboard surfaces |
 | `worklog/internal/channel/` | resolving a work item's tier to a harness and model channel with quota headroom |
 | `worklog/internal/dispatch/` | dispatching work items, claiming records and launching fresh and staged agents |
-| `worklog/internal/checkout/` | checkout classification, trunk inspection and worker identity files shared by dispatch and environments |
+| `worklog/internal/checkout/` | checkout classification, trunk inspection and fetching, and worker identity files shared by dispatch and environments |
 | `worklog/internal/filelock/` | cross-process exclusive file locking for environments |
 | `worklog/internal/vm/` | Tart virtual machine environment: provisioning, and running agents in guests and collecting their work |
 | `worklog/internal/vm/vmtest/` | in-memory fake Tart, SSH and nix programs for virtual machine tests |

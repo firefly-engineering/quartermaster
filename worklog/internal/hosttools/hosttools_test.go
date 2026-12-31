@@ -1,10 +1,12 @@
 package hosttools
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/identity"
@@ -76,5 +78,43 @@ func TestUnderIdentity(t *testing.T) {
 	who.GHConfigDir = filepath.Join(t.TempDir(), "gone")
 	if out, err := (Programs{GH: p}).Under(who, nil, "o/r").GH(t.Context(), "", "x"); err == nil || !strings.Contains(err.Error(), "identity work") || out != nil {
 		t.Errorf("gh with no login: %s, %v", out, err)
+	}
+}
+
+// A program that asks nobody anything has no terminal and is told so, over what its environment says; the
+// others run as they always did. It ends with its context, whatever it started.
+func TestUnasking(t *testing.T) {
+	t.Parallel()
+	p := echo(t)
+	run := Program(p, []string{"GIT_ASKPASS=/ask", "A=b"})
+	plain, err := run(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := run(Unasking(t.Context()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(plain); !strings.Contains(s, "GIT_ASKPASS=/ask\n") || strings.Contains(s, "GIT_TERMINAL_PROMPT") {
+		t.Errorf("ran with %s", s)
+	}
+	for _, want := range []string{"GIT_ASKPASS=\n", "GIT_TERMINAL_PROMPT=0\n", "SSH_ASKPASS_REQUIRE=never\n", "A=b\n"} {
+		if s := string(quiet); !strings.Contains(s, want) || strings.Contains(s, "/ask") {
+			t.Errorf("ran with %s, want %q", s, want)
+		}
+	}
+
+	sleeper := filepath.Join(t.TempDir(), "sleeper")
+	if err := exectest.WriteScript(sleeper, "if (: </dev/tty) 2>/dev/null; then echo terminal >&2; exit 1; fi\n/bin/sleep 60 &\nwait"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if _, err := Program(sleeper, nil)(Unasking(ctx), ""); err == nil || strings.Contains(err.Error(), "terminal") {
+		t.Errorf("err %v, want it killed", err)
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("it took %s to end", took)
 	}
 }

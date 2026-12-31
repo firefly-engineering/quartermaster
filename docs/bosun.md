@@ -810,6 +810,10 @@ alike: no failed tick, no stale-skip clock, no backoff. A triage works in the pr
 it never waits for this. No tick ends this wait, though, only you: it raises one `template`
 [event](#events) per project.
 
+bosun fetches no project's trunk. With the worklog's `[dispatch] fetch_trunk` on, each `fresh` dispatch it starts
+does so first, and judges the environment by the trunk fetched ([spec §9.2](spec.md#92-task_dispatch)). What a dispatch that started warns of, a trunk that
+could not be fetched included, is one line each on the pass's output: `dispatch: ^web-12: ` and the warning.
+
 A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
 `refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
 dispatch pass. The event names the environment the run was claimed in, or the other machine it is on, which may not be the one the

@@ -46,7 +46,10 @@
 // A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
 // same record resumes it (session.go).
 //
-// The order is the failure contract: workspace, then agent, then claim, then prompt. A
+// With `[dispatch] fetch_trunk`, a fresh dispatch first brings the main checkout's trunk up to date with
+// origin ([FetchTrunk]), before anything reads it, but for a run that is sent back.
+//
+// The order from there is the failure contract: workspace, then agent, then claim, then prompt. A
 // workspace that fails partway is removed, never one that was there before. A rex failure
 // leaves the workspace in place and the record as it was; a claim that cannot be written after
 // the agent started reports the pane, so the user can record it by hand, and a prompt that is
@@ -129,7 +132,7 @@ type Dispatcher struct {
 	Unattended bool
 	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
 	patience time.Duration
-	// wait bounds each wait for another machine, for a test; zero is each one's own.
+	// wait bounds each wait for another machine, and for origin, for a test; zero is each one's own.
 	wait time.Duration
 }
 
@@ -147,7 +150,7 @@ type Result struct {
 	Model     string // the model of the channel the agent runs on (ADR 0024), by its config name
 	Harness   string // the harness of that channel
 	// Warnings are one line each: a quota ahead of pace that the dispatch used anyway, as no
-	// qualifying channel had headroom, or a session tab rename that failed.
+	// qualifying channel had headroom, a session tab rename that failed, or a trunk that could not be fetched.
 	Warnings []string
 	Note     engine.FilesResult
 }
@@ -411,7 +414,7 @@ func (d Dispatcher) session(ctx context.Context, date string, j job, instruction
 
 // fresh creates or reuses the job's workspace, starts an agent on the channel the record's tier
 // resolves to in it, claims the record with the agent's pane and workspace, then prompts the agent.
-func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
+func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction string, res Result) (_ Result, err error) {
 	rec := j.rec
 	if rec == nil {
 		return Result{}, fmt.Errorf("no record for %s: a fresh dispatch records its agent on one, so item_upsert it first", j.ref)
@@ -452,6 +455,24 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		// It goes on with the refused run, where that was claimed; any other dispatch starts one anew.
 		l.sandboxed, l.goesOn, l.files, l.claimed = true, true, j.back.files, rec.Environment
+	}
+	// Before the machines' locks, which are not held over a network, and before anything reads trunk. A run
+	// that is sent back goes on from where it is.
+	var unfetched []string
+	if j.back == nil && d.Config.Dispatch.FetchTrunk {
+		if why := FetchTrunk(ctx, d.Config, d.Host, j.repo, d.wait); why != "" {
+			unfetched = []string{why}
+			// A refusal may rest on that trunk.
+			defer func() {
+				if err != nil {
+					err = fmt.Errorf("%w\nwarning: %s", err, why)
+				}
+			}()
+		}
+		// That may have been long.
+		if err := d.unchanged(rec); err != nil {
+			return Result{}, err
+		}
 	}
 	at, err := d.place(ctx, j, l.claimed)
 	if err != nil {
@@ -718,7 +739,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
-	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
+	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, append(unfetched, a.Warnings...)
 	aside.discard()
 	if from != nil {
 		if brought {

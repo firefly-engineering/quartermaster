@@ -31,10 +31,18 @@ type Runner = func(ctx context.Context, args ...string) ([]byte, error)
 type Client struct {
 	run    Runner
 	config string // the worklog's --config file, "" for its own default
+	warn   func(item, line string)
 }
 
 // New is a Client that runs the worklog through run, with its --config file when config is set.
 func New(run Runner, config string) *Client { return &Client{run: run, config: config} }
+
+// WithWarnings is c with warn told each warning of a dispatch that started, and the item it is of.
+func (c *Client) WithWarnings(warn func(item, line string)) *Client {
+	out := *c
+	out.warn = warn
+	return &out
+}
 
 // view is the part of day_read's output bosun uses: the journal's Parts by project, its
 // objectives, and the open records, which are the work items (spec §4.5, §6).
@@ -423,7 +431,7 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	if instruction != "" {
 		in["instruction"] = instruction
 	}
-	_, err := c.call(ctx, "dispatch", in)
+	out, err := c.call(ctx, "dispatch", in)
 	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentFull) {
 		return full{err}
 	}
@@ -438,6 +446,15 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.CheckoutMachineBusy) {
 		return busy{error: err, home: true}
+	}
+	if err == nil && c.warn != nil {
+		var v struct {
+			Warnings []string `json:"warnings"`
+		}
+		_ = json.Unmarshal(out, &v) // the agent has started: an answer that does not read is no failure
+		for _, w := range v.Warnings {
+			c.warn(id, w)
+		}
 	}
 	return asClaimed(err)
 }

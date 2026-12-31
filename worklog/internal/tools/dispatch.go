@@ -34,8 +34,8 @@ type TaskDispatchOutput struct {
 	Closed    string `json:"closed,omitempty" jsonschema:"fresh: the tab of the record's previous worker, closed before this one started"`
 	Model     string `json:"model,omitempty" jsonschema:"the model the agent runs, by its name in config; recorded on the record when it has one"`
 	Harness   string `json:"harness,omitempty" jsonschema:"the harness it runs through, by its name in config"`
-	// Warnings are one line each: a quota ahead of pace used anyway, or a session tab rename that failed.
-	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: a quota ahead of pace used anyway when no qualifying channel had headroom, or a session tab rename that failed"`
+	// Warnings are one line each: a quota ahead of pace used anyway, a session tab rename that failed, or a trunk that could not be fetched.
+	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: a quota ahead of pace used anyway when no qualifying channel had headroom, a session tab rename that failed, or a trunk that could not be fetched from origin, so that the run started from it as last fetched"`
 }
 
 // taskDispatch starts work on a ref or a work item (spec §9.2) through package dispatch.

@@ -512,6 +512,9 @@ type Dispatch struct {
 	// NeedsLabelPrefix starts an issue's label that adds a need to its project's, by the capability
 	// after it (ADR 0033): DefaultNeedsLabelPrefix unless set; "" reads none.
 	NeedsLabelPrefix string `toml:"needs_label_prefix"`
+	// FetchTrunk has a fresh dispatch, and `worklog environment prepare`, first fetch the default branch of the
+	// project's main checkout from origin, and a new checkout start there; off, trunk is as last fetched.
+	FetchTrunk bool `toml:"fetch_trunk"`
 }
 
 // Prefix returns the unattended tab label prefix for role (spec §3, §9.1, §9.2).

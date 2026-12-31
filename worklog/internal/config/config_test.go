@@ -1837,3 +1837,17 @@ func TestLoadProjectJira(t *testing.T) {
 		})
 	}
 }
+
+// The fetch of trunk is off unless the file turns it on, whatever else its table sets.
+func TestFetchTrunk(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]bool{"[dispatch]\nworkspace_root = \"/ws\"\n": false, "[dispatch]\nfetch_trunk = true\n": true} {
+		cfg, err := Load(Options{Home: "/home/u", Config: write(t, body), NoCheckouts: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Dispatch.FetchTrunk != want || cfg.Dispatch.WorkspaceRoot == "" {
+			t.Errorf("%q: %+v", body, cfg.Dispatch)
+		}
+	}
+}
