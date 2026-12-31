@@ -10,6 +10,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard/basestest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -362,5 +363,62 @@ func TestDisagreementsAreFound(t *testing.T) {
 	at := strings.LastIndex(src, "  - type: table\n")
 	if _, _, err := disagreements([]byte(src[:at]), viewtest.Cases); err == nil || !strings.Contains(err.Error(), note.MovingSection) {
 		t.Errorf("a view gone: %v", err)
+	}
+}
+
+// Under each choice of the view filter, every view shows the records that the view model's section has.
+func TestFormulasFollowTheViewFilter(t *testing.T) {
+	t.Parallel()
+	cfg := viewtest.Config()
+	cfg.Profile = map[string]config.Profile{"work": {Projects: []string{"Acme/*", "me/Tool"}}, "home": {Projects: []string{"me/garden"}}}
+	o, err := readBase(Base(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, hidden := 0, 0
+	for _, choice := range []string{"", "none", "work", "home", "off", "old"} {
+		for _, repo := range []string{"", "acme/web", "ACME/api", "acmes/web", "me/tool", "me/tools", "me/garden", "o/r", viewtest.Inactive} {
+			for _, c := range viewtest.Cases {
+				if !slices.Equal(c.FormulaSections(), c.Sections) || strings.Contains(c.Front, "repo:") {
+					continue
+				}
+				if repo != "" {
+					c.Front += "repo: " + repo + "\n"
+				}
+				src, err := c.Source()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := record.Parse(c.ID, []byte(src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				env, err := o.env(c.ID, src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if choice != "" {
+					env.Files[ProjectsFile].Props[viewKey] = choice
+				}
+				m := viewmodel.Of(viewmodel.In{Records: []*record.Record{r}, Inactive: []string{viewtest.Inactive}, Day: viewtest.Day, Config: cfg, View: choice})
+				for _, v := range o.views {
+					got, err := o.has(v, env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if want := len(m.Section(v.Name).Rows) == 1; got != want {
+						t.Errorf("view %q: %s: %s of %q shown is %v, want %v", choice, v.Name, c.ID, repo, got, want)
+					}
+					if got {
+						shown++
+					} else if slices.Contains(c.Sections, v.Name) {
+						hidden++
+					}
+				}
+			}
+		}
+	}
+	if shown == 0 || hidden == 0 {
+		t.Errorf("%d rows shown and %d hidden: the table tells nothing", shown, hidden)
 	}
 }

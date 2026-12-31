@@ -8,8 +8,9 @@
 //
 // File roles: action.go defines the verbs, which need a text or a confirmation, and
 // [Action.Command], the one place an action becomes a `worklog` command line (Obsidian's links
-// take their part of it, Verb.Item, or [ProfileItem]); rules.go holds Rank, Deep, Waiting, Queued and AboveMinimum;
-// profile.go holds what bosun works on, the developer's choice, as a surface shows and offers it;
+// take their part of it, Verb.Item, [ProfileItem] or [ViewItem]); rules.go holds Rank, Deep, Waiting, Queued and AboveMinimum;
+// profile.go holds what bosun works on, the developer's choice, as a surface shows and offers it; view.go
+// holds the view filter, whose projects' records the views show;
 // question.go holds what a refused run asks, by its gate, whose words the `ask` formula takes;
 // pulse.go holds Count and Verdict.
 package viewmodel
@@ -19,6 +20,7 @@ import (
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -55,6 +57,8 @@ type In struct {
 	Profile  string   // the profile chosen (Projects.md), "" for none
 	// ProfileUnread is that Projects.md could not be read for Profile, which then says nothing.
 	ProfileUnread bool
+	View          string // the view filter chosen (Projects.md), "" for none, which shows every project
+	ViewUnread    bool   // that Projects.md could not be read for View, which then hides nothing
 	Day           string // YYYY-MM-DD, the day of Landed, Opened and Moving; "" leaves them empty
 	Pulse         Pulse  // all but its Counts, which are the records', and its Off, which is Profile's
 	Config        config.Config
@@ -64,12 +68,13 @@ type In struct {
 type Model struct {
 	Pulse    Pulse
 	Profile  Profile
+	View     View
 	Sections []Section // every one, an empty one too: PageSections, then the day's
 	// Waits is every row with a Why, whatever its section, once each: what a surface with no
 	// sections lists. It is more than *Waiting on you*, whose rows Pulse.OnYou counts: that section
 	// has only what an agent or a publish waits for, and Waits the decisions, triages, manual
 	// actions, rituals and events too. The count also has the projects switched off, and a ticked
-	// manual action that asks, which Waits leaves out.
+	// manual action that asks, which Waits leaves out. The view filter takes nothing from it.
 	Waits []Row
 }
 
@@ -149,9 +154,13 @@ const (
 
 // Of is the dashboard of in. It reads the records alone and changes none.
 func Of(in In) Model {
-	m := Model{Pulse: in.Pulse, Profile: ProfileOf(in.Config, in.Profile)}
+	m := Model{Pulse: in.Pulse, Profile: ProfileOf(in.Config, in.Profile), View: ViewOf(in.Config, in.View)}
 	if in.ProfileUnread {
 		m.Profile = unreadProfile(in.Config)
+	}
+	if in.ViewUnread {
+		m.View = ViewOf(in.Config, vocab.ProfileNone)
+		m.View.Unread = true
 	}
 	m.Pulse.Counts, m.Pulse.Off = Count(in.Records), m.Profile.Off()
 
@@ -159,7 +168,7 @@ func Of(in In) Model {
 		r   *record.Record
 		row Row
 	}
-	var all []shown
+	var all, viewed []shown // of the projects not switched off, and those of them the view filter lets through
 	for _, r := range in.Records {
 		if r.Repo != "" && slices.Contains(in.Inactive, r.Repo) {
 			continue
@@ -169,10 +178,16 @@ func Of(in In) Model {
 		if s.row.Why != "" {
 			m.Waits = append(m.Waits, s.row)
 		}
+		if m.View.Has(r.Repo) {
+			viewed = append(viewed, s)
+		} else if r.WaitsOnDeveloper() {
+			m.View.Hidden++
+		}
 	}
+	from := viewed
 	section := func(name string, byRepo bool, has func(*record.Record) bool) {
 		s := Section{Name: name, ByRepo: byRepo}
-		for _, x := range all {
+		for _, x := range from {
 			if has(x.r) {
 				s.Rows = append(s.Rows, x.row)
 			}
@@ -192,7 +207,7 @@ func Of(in In) Model {
 	section(SectionWaiting, false, (*record.Record).WaitsOnDeveloper)
 	m.Sections = append(m.Sections, Section{Name: SectionNext})
 	next := &m.Sections[len(m.Sections)-1]
-	ranked := slices.DeleteFunc(slices.Clone(all), func(x shown) bool { return Rank(*x.r) == NotRanked })
+	ranked := slices.DeleteFunc(slices.Clone(viewed), func(x shown) bool { return Rank(*x.r) == NotRanked })
 	slices.SortStableFunc(ranked, func(a, b shown) int {
 		return cmp.Or(cmp.Compare(Rank(*a.r), Rank(*b.r)), comparePins(a.r.Next, b.r.Next))
 	})
@@ -206,6 +221,7 @@ func Of(in In) Model {
 	section(SectionQueue, false, Queued)
 	section(SectionBacklog, true, (*record.Record).Open)
 
+	from = all // the journal's views are not filtered
 	section(SectionLanded, true, func(r *record.Record) bool { return onDay(r.Closed, r) && !r.Open() })
 	section(SectionOpened, true, func(r *record.Record) bool { return onDay(r.Created, r) })
 	// A manual action ticked in Obsidian is finished, whatever its state says (spec §4.4).

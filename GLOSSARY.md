@@ -56,7 +56,16 @@ enabled project, which is bosun's config.
 A named list of **projects** in the worklog's config, such as `work`. With one in force, chosen by the
 developer from the **dashboard**, bosun starts its projects' issues before any other's; it leaves no
 project out, unlike **active project**. In place of a profile the developer may choose `none`, every
-project alike, or `off`, nothing new started. Not a playpen profile, which is a sandbox's.
+project alike, or `off`, nothing new started. Not a playpen profile, which is a sandbox's. A profile
+also serves as a **view filter**, a separate choice.
+
+## View filter
+
+The **profile** whose **projects** alone the **dashboard**'s views show, beside the records of no project,
+or `none`, every project. The developer chooses it apart from the profile **bosun** works on, and neither
+choice changes the other: this one is about what is seen, and bosun never reads it. The **pulse** says what
+it hides of *Waiting on you*; the **journal**'s views and `attention` are not filtered. _Avoid_: bosun's
+`[filter]`, which narrows the issues it picks.
 
 ## Part
 

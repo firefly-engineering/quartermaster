@@ -180,10 +180,13 @@ func (m *program) redraw() {
 	m.top = m.clamp(m.top, len(m.page.lines))
 }
 
-// rowOf is the profile's row, or that of the record id in any section, one that offers nothing when none has it.
+// rowOf is the profile's row, the view filter's, or that of the record id in any section, one that offers nothing when none has it.
 func (m *program) rowOf(id string) viewmodel.Row {
-	if id == viewmodel.ProfileID {
+	switch id {
+	case viewmodel.ProfileID:
 		return m.view.Profile.Row()
+	case viewmodel.ViewID:
+		return m.view.View.Row()
 	}
 	for _, p := range m.page.rows {
 		if p.row.ID == id {
@@ -217,9 +220,9 @@ func (m *program) bars() []line {
 	if m.problem != "" {
 		status = line{text: "! " + m.problem, style: alert}
 	}
-	keys := "up/down row  tab section  enter detail  a act  p profile  r read again  q quit"
+	keys := "up/down row  tab section  enter detail  a act  p profile  v view  r read  q quit"
 	if m.opened != nil {
-		keys = "up/down scroll  a act  p profile  esc back  r read again  q quit"
+		keys = "up/down scroll  a act  p profile  v view  esc back  r read  q quit"
 	}
 	if m.dialog != nil {
 		keys = m.dialog.keys()
@@ -373,7 +376,14 @@ func (m *program) key(k string) tea.Cmd {
 	case "a":
 		return m.act()
 	case "p":
-		m.chooseProfile()
+		m.choice(viewmodel.ProfileID, m.view.Profile.InForce)
+		return nil
+	case "v":
+		if m.view.View.Moot() {
+			m.said = "the config has no [profile.<name>] to narrow the view to"
+			return nil
+		}
+		m.choice(viewmodel.ViewID, m.view.View.InForce)
 		return nil
 	case "x":
 		m.abandon()

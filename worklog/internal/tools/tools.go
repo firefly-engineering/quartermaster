@@ -50,7 +50,8 @@ import (
 
 // Deps are what the tools need from outside, all resolved by main.
 type Deps struct {
-	// Wrote is told of each vault file a tool changes (engine.Engine.Wrote); nil for none.
+	// Wrote is told of each vault file a tool changes (engine.Engine.Wrote), but by view, which is
+	// nothing to bosun; nil for none.
 	Wrote  func(rel string)
 	Config config.Config
 	// Meter reads the quotas a send resolves a tier's channel by (ADR 0024); the zero Meter reads
@@ -385,6 +386,14 @@ func All(d Deps) []Tool {
 				"new; what runs goes on). A profile the config lacks is read as none and returned in unknown. With set it makes the " +
 				"choice, which bosun's next tick follows: only the developer decides that. bosun takes the choice from here.",
 			Run: d.profile,
+		},
+		Def[ViewInput, ViewOutput]{
+			Name: "view", Verb: "view",
+			Description: "Read whose records the developer has the dashboard show, the view property of Projects.md: those of a profile of the " +
+				"config ([profile.<name>] projects) and those with no project, or none (every project). It is apart from what bosun " +
+				"works on (profile), and attention lists what it hides too. A name the config lacks is read as none and returned in " +
+				"unknown. With set it makes the choice: only the developer decides that.",
+			Run: d.view,
 		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",

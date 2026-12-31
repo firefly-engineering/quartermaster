@@ -230,8 +230,9 @@ func TestQuickAndDesignSplitTheWaitingFilter(t *testing.T) {
 		by[v.Name] = v.Filters.And
 	}
 	quick, design := by[viewmodel.SectionQuick], by[viewmodel.SectionDesign]
-	n := len(waiting())
-	if len(quick) != n+1 || len(design) != n+1 || !slices.Equal(quick[:n], design[:n]) || !slices.Equal(quick[:n], waiting()) {
+	shared := append([]string{viewed}, waiting()...)
+	n := len(shared)
+	if len(quick) != n+1 || len(design) != n+1 || !slices.Equal(quick[:n], design[:n]) || !slices.Equal(quick[:n], shared) {
 		t.Fatalf("the views do not share the waiting filter:\nquick %v\ndesign %v", quick, design)
 	}
 	if quick[n] != "!"+design[n] {

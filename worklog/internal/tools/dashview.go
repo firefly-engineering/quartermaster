@@ -51,7 +51,7 @@ func (d Deps) keepPulse(k keptPulse) error {
 }
 
 // DashboardView is what the dashboard is made from (viewmodel.Of), read now for today: every record,
-// the projects switched off, the profile chosen and what bosun last told the pulse. It takes no lock and writes nothing.
+// the projects switched off, the profile and the view filter chosen, and what bosun last told the pulse. It takes no lock and writes nothing.
 // warnings are what could not be read of it, which hides nothing else, a record's being a
 // *record.ReadError; an err is no view at all, as
 // when there are records and none can be read.
@@ -77,15 +77,10 @@ func (d Deps) DashboardView() (in viewmodel.In, warnings []error, err error) {
 		}
 	}
 	src, err := os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))
-	if err == nil {
-		in.Inactive, err = dashboard.InactiveProjects(src)
-	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		in.ProfileUnread = true
-		warnings = append(warnings, fmt.Errorf("no project is taken as switched off, and the profile chosen is not read: %w", err))
-	} else if in.Profile, err = dashboard.ChosenProfile(src); err != nil {
-		in.ProfileUnread = true
-		warnings = append(warnings, fmt.Errorf("the profile chosen is not read: %w", err))
+		warnings = append(warnings, noProjects(&in, err))
+	} else {
+		warnings = append(warnings, takeProjects(&in, src)...)
 	}
 	if d.StateDir != "" {
 		var kept keptPulse
@@ -99,6 +94,30 @@ func (d Deps) DashboardView() (in viewmodel.In, warnings []error, err error) {
 		in.Pulse = kept.model()
 	}
 	return in, warnings, nil
+}
+
+// takeProjects gives in what src, Projects.md, holds of the developer's choices; warnings are what of it
+// could not be read.
+func takeProjects(in *viewmodel.In, src []byte) (warnings []error) {
+	var err error
+	if in.Inactive, err = dashboard.InactiveProjects(src); err != nil {
+		return []error{noProjects(in, err)}
+	}
+	if in.Profile, err = dashboard.ChosenProfile(src); err != nil {
+		in.ProfileUnread = true
+		warnings = append(warnings, fmt.Errorf("the profile chosen is not read: %w", err))
+	}
+	if in.View, err = dashboard.ChosenView(src); err != nil {
+		in.ViewUnread = true
+		warnings = append(warnings, fmt.Errorf("the view chosen is not read: %w", err))
+	}
+	return warnings
+}
+
+// noProjects has in say that nothing of Projects.md could be read, for err.
+func noProjects(in *viewmodel.In, err error) error {
+	in.ProfileUnread, in.ViewUnread = true, true
+	return fmt.Errorf("no project is taken as switched off, and the profile and the view chosen are not read: %w", err)
 }
 
 // DashboardSources are the files and directories DashboardView reads: it can only differ when one of

@@ -26,6 +26,7 @@ const (
 	VerbSendBack      = Verb(record.ChoiceSendBack)
 	VerbAnswer   Verb = "answer"  // the triage that asked is told the answer
 	VerbProfile  Verb = "profile" // bosun is to work on the choice that is its Label (Profile.Row)
+	VerbView     Verb = "view"    // the views are to show the choice that is its Label (View.Row)
 )
 
 // Label is v in words.
@@ -44,8 +45,8 @@ func (v Verb) Item(id string) string {
 // Action is something the developer can do from a row: a verb and its record.
 type Action struct {
 	Verb  Verb
-	ID    string // the record's, or ProfileID
-	Label string // the verb in words, the route a send takes, or the profile chosen
+	ID    string // the record's, ProfileID or ViewID
+	Label string // the verb in words, the route a send takes, or the choice made
 }
 
 // NeedsText reports whether the action takes a text of the developer's.
@@ -61,12 +62,12 @@ func (a Action) Command(vault string, flags config.Flags, date, text string) ([]
 	switch {
 	case !a.NeedsText() && text != "":
 		return nil, fmt.Errorf("%s of %s takes no text", a.Verb, a.ID)
-	case a.Verb == VerbProfile:
+	case a.Verb == VerbProfile || a.Verb == VerbView: // each a verb of `worklog note` by its own name
 		in, err := json.Marshal(map[string]string{"set": a.Label})
 		if err != nil {
 			return nil, err
 		}
-		return flags.Command("note", "profile", string(in)), nil
+		return flags.Command("note", string(a.Verb), string(in)), nil
 	case !a.NeedsText():
 		return flags.Command("send", vault, date, a.Verb.Item(a.ID)), nil
 	case text == "":

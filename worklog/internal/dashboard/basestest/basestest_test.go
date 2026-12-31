@@ -39,6 +39,7 @@ func TestEval(t *testing.T) {
 		`none.isEmpty() || none.startsWith("x")`: true, `none.isEmpty() == false && none.startsWith("x")`: false,
 		`if(none.isEmpty(), "", none.startsWith("x"))`: "",
 		`state.startsWith("TO")`:                       true,
+		`state.lower()`:                                "todo",
 		`pr.replace("#", "/pull/")`:                    "o/r/pull/7",
 		`link("u" + "v", "w")`:                         Link{"uv", "w"},
 		`file.asLink()`:                                Link{Target: "items/a.md"},
@@ -70,7 +71,7 @@ func TestParseRefuses(t *testing.T) {
 	for src, want := range map[string]string{
 		`state < "a"`: "unknown operator", `next >= 2`: "unknown operator", `next - 1`: "unknown operator", `next * 2`: "unknown operator",
 		`state = "TODO"`: "unknown operator", `state & true`: "unknown operator", `state == 'TODO'`: "unknown operator", `/a/`: "unknown operator",
-		`now()`: "unknown function now()", `if(true, 1, now())`: "unknown function now()", `true || state.lower() == "a"`: "unknown function .lower()",
+		`now()`: "unknown function now()", `if(true, 1, now())`: "unknown function now()", `true || state.title() == "a"`: "unknown function .title()",
 		`file.name`: "unknown field .name", `state.length`: "unknown field .length", `this.file.name`: "no property", `null`: "unknown name",
 		`formula.a()`: "no property", `this`: "want", `"a`: "no end", `"a\"b"`: "escape", ``: "unexpected", `(state`: "want", `state state`: "unexpected",
 		`if(true, 1)`: "arguments", `link("a")`: "arguments", `state.isEmpty(1)`: "arguments", `state.startsWith()`: "arguments", `link("a" "b")`: "want",
@@ -85,7 +86,7 @@ func TestParseRefuses(t *testing.T) {
 func TestEvalRefuses(t *testing.T) {
 	t.Parallel()
 	for _, src := range []string{
-		`none.startsWith("x")`, `none.replace("a", "b")`, `next.startsWith("2")`, `"a" + none`, `"a" + next`, `state > 1`,
+		`none.startsWith("x")`, `none.replace("a", "b")`, `next.startsWith("2")`, `none.lower()`, `"a" + none`, `"a" + next`, `state > 1`,
 		`links == "a"`, `links == links`, `links.isEmpty()`, `blocked.isEmpty()`, `state == 1`, `closed == "2026-12-20"`, `state || true`, `!state`, `if(state, 1, 2)`,
 		`formula.none`, `file("Other.md")`, `state.relative()`, `state.inFolder("a")`, `state.mtime`, `state["a"]`, `link(none, "a")`,
 		`links.map(value + 1)`, `map["l"].join(", ")`, `state.map(value)`, `state.toString()`, `none["a"]`,

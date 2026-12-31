@@ -173,3 +173,35 @@ func TestProfileProperty(t *testing.T) {
 		t.Errorf("no file: %q, %v", out, err)
 	}
 }
+
+// The view filter is a property of its own: choosing it leaves the profile and the projects alone, and
+// the reverse, and it is never a project switched off.
+func TestViewProperty(t *testing.T) {
+	t.Parallel()
+	cur, err := SetProfile([]byte("---\nacme/api: false\n---\nnotes\n"), "off")
+	if err == nil {
+		cur, err = SetView(cur, "work")
+	}
+	if err == nil {
+		cur, err = SetProfile(cur, "home")
+	}
+	if err != nil || string(cur) != "---\nacme/api: false\nprofile: home\nview: work\n---\nnotes\n" {
+		t.Errorf("%v, file:\n%s", err, cur)
+	}
+	if got, err := ChosenView(cur); err != nil || got != "work" {
+		t.Errorf("reads as %q, %v", got, err)
+	}
+	src := []byte("---\nview: false\n---\n")
+	if inactive, err := InactiveProjects(src); err != nil || len(inactive) != 0 {
+		t.Errorf("inactive %v, %v", inactive, err)
+	}
+	if got, err := ChosenView(src); err != nil || got != "false" {
+		t.Errorf("reads as %q, %v", got, err)
+	}
+	if got, err := ChosenView([]byte("---\nview: 'work '\n---\n")); err != nil || got != "work " {
+		t.Errorf("not as Obsidian compares it: %q, %v", got, err)
+	}
+	if _, err := ChosenView([]byte("---\nview: [a]\n---\n")); err == nil || !strings.Contains(err.Error(), "view is not a text") {
+		t.Errorf("read a list: %v", err)
+	}
+}

@@ -5,7 +5,8 @@
 // `acked` keys, a ref's record id and branch, a checkout's branch (a rework's suffix aside), the
 // PR number of a `pr`, the texts of an environment at its cap, of one not prepared for the
 // project, and of a pool with no machine free, the needs an issue's labels add, the `WAITING`
-// summary prefixes, the `answer:` to a triage, and a refused dispatch's text. Names, plain types
+// summary prefixes, the `answer:` to a triage, a refused dispatch's text, and the choices beside
+// a profile and which projects one has. Names, plain types
 // and pure functions only: it imports nothing of worklog/ or bosun/, which cannot import each
 // other's internals (ADR 0015).
 package vocab

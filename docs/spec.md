@@ -143,7 +143,8 @@ workspace_root = "/home/you/quartermaster" # the directory there for its runs' c
 capabilities = ["linux", "x86_64", "nix", "host", "claude"]
 max = 3
 
-# Optional: sets of projects bosun may be told, from the dashboard, to work on first; none by default.
+# Optional: sets of projects bosun may be told, from the dashboard, to work on first, and the dashboard
+# to show alone; none by default.
 [profile.work]                  # a name of your own; `none` and `off` are choices beside the profiles
 projects = ["acme/*", "me/tool"] # owner/repo, or <owner>/*
 
@@ -498,7 +499,8 @@ for a repo that no table covers, which it names `"*/*"`: that is no table to loo
 loads such a config, so one project's mistake does not stop the others' work.
 
 A **profile** is `[profile.<name>]`, a list of `projects` that bosun works on first when the developer
-chooses it from the dashboard ([§4.6], [bosun](bosun.md#profiles)). A project may be in several, or in
+chooses it from the dashboard ([§4.6], [bosun](bosun.md#profiles)), and that the dashboard's views show alone
+when the developer chooses that, apart ([§4.6], the view filter). A project may be in several, or in
 none, and need not be declared here.
 
 A **machine** ([ADR 0033]) is `[machine.<name>]`, a place runs happen: `rex`, the label of the rex host that
@@ -1310,11 +1312,11 @@ off writes nothing and refuses its own commands, naming the key. `attention` is 
 - `Projects.md` is the store's, not a surface's: bosun and the view model read it. `projects_active`
   makes it, adds the projects it lacks and reads it whatever is on. bosun calls that each tick, and
   `worklog note active` is the same by hand. The `profile` tool reads and sets what bosun works on in it,
-  whatever is on too.
+  and the `view` tool the view filter, whatever is on too.
 
 **The view model** ([ADR 0031]). Which records a section has, what a row shows and what it offers
 is one pure function's answer (`viewmodel.Of`), from the records, the day, the projects switched off,
-the profile chosen and what bosun knows of the pulse. `attention` ([§6]) lists its rows that wait on the developer, and
+the profile and the view filter chosen, and what bosun knows of the pulse. `attention` ([§6]) lists its rows that wait on the developer, and
 the files below are Obsidian's rendering of it, whose formulas are a second copy of the rules. The
 sections are the views below, by the same names and in the same order: the page's, then the day's.
 A manual action whose box is ticked waits for nothing, though the sections have it until its record
@@ -1429,7 +1431,8 @@ The files:
     The views are live: a record shows its state of now, and one that changes again, or closes,
     leaves an earlier day's *Still moving* for the later day.
 
-  Every view leaves out the records of an inactive project (below). A view tells kinds apart by
+  Every view leaves out the records of an inactive project (below), and every one the page embeds those the
+  view filter hides (below), by the formula `in_view`, made from the config's profiles. A view tells kinds apart by
   the `kind` property ([§4.5]), never by a file name.
 - `Dashboard.md`: `cssclasses: [quartermaster-dashboard]` in its front matter, which scopes the
   snippet to it, the **pulse** block at its top (an empty `<!-- pulse --><!-- /pulse -->` pair
@@ -1441,7 +1444,9 @@ The files:
   the **pipeline** (agents running against the cap — `IN_PROGRESS` records with a `ws` and either no
   `phase` or a phase whose traits say an agent runs, `working` or `review`, the same rule bosun's
   caps use for fresh dispatches, [ADR 0028] — the agent queue's depth, PRs in review);
-  the **profile** in force, its line above the pipeline's, with a link for each other choice (below); what
+  the **profile** in force, its line above the pipeline's, with a link for each other choice (below);
+  the **view** filter in force, on the next line, with its links and how many rows of *Waiting on you* it
+  hides, when it hides any (no line with no profile configured, unless the property names one or cannot be read); what
   is **on you** (the rows of *Waiting on you*, then the quick and the deep counts); the **budgets**, one row of inline SVG donuts on a
   single callout line, one per window per configured account ([ADR 0020]): a grey track ring, a
   used arc coloured green when on pace, amber up to 20 points ahead and red beyond, an elapsed-time
@@ -1466,6 +1471,20 @@ The files:
   through the ▶s' Shell command ([§9.1]), and the page says the new choice at once; a vault without
   that command names the property to edit instead, and an edit by hand shows in the pulse from bosun's
   next tick. `worklog dash` has the key `p`.
+  And one, `view`, is the **view filter**, whose records the developer has the dashboard show: a
+  `[profile.<name>]` of the config, or `none`, every project, which a file without it means too. It is a
+  choice apart from `profile`: neither changes the other, and bosun never reads this one.
+  - With a profile chosen, the views the page embeds, *Waiting on you* included, show the records whose `repo`
+    is in it (`owner/repo` or `<owner>/*`, in any case) and those with no `repo`. Those of any other project,
+    one in no profile included, are hidden, and an inactive project's stay so.
+  - Not filtered: `attention`, the pulse's counts, verdict and budgets, and a day's *Landed*, *Opened* and
+    *Still moving*, in a note or in `worklog dash`.
+  - A name the config lacks, `off` among them, is read as `none`, and a value that cannot be read hides
+    nothing: both surfaces say so.
+  - It is switched as `profile` is: by the pulse's links, by the property, by the `view` tool, and by the key
+    `v` in `worklog dash`. Obsidian's views follow the property at once; after an edit by
+    hand, the pulse's line and its count follow from bosun's next tick. A change of the config's profiles
+    reaches them with the next `refresh`, which regenerates `in_view`.
 - `.obsidian/snippets/quartermaster-dashboard.css`: state colour accents and compact tables,
   scoped to the page's class. The developer enables it once in Obsidian (Settings, Appearance,
   CSS snippets).
@@ -1521,14 +1540,14 @@ verdict, and an account whose usage could not be read shows its name and why on 
 to the pane's width, with no bar (a kept reading whose last read failed shows that reason the same way). The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
 its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
-back, `p` switches the profile, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.
+back, `p` switches the profile, `v` the view filter, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.
 
 `a` invokes an action of the row, or of the record whose detail is open: the one it offers, or one
 chosen from a menu. The dashboard then runs what `viewmodel.Action.Command` gives, with the `worklog`
 it was started as, today's date, `--config` when the dashboard was given one, and always `--vault`
 with the repo it loaded (as absolute paths): `worklog send` ([§9.1]), or `worklog note transition`
-for an answer, or `worklog note profile` for the choice made in the menu that `p` opens, which starts
-on the one in force. A jump is a send too, whose process focuses the pane. A review and a ritual
+for an answer, or `worklog note profile` or `worklog note view` for the choice made in the menu that `p` or `v` opens,
+which starts on the one in force. A jump is a send too, whose process focuses the pane. A review and a ritual
 open a tab carrying the same `--config` and `--vault` flags, which the dashboard
 does not wait for.
 
@@ -1548,7 +1567,7 @@ does not wait for.
   once the records were read again. A record takes one
   action at a time, and the next only once the records were read after the last ended. No command has a
   time limit, and none is killed, which could leave half of what it does: `x`, on the record of one that
-  hangs, stops waiting for it, or for a switch of the profile when that record has none running. The record then takes another action, and how the first ends is still
+  hangs, stops waiting for it, or for a switch of the profile or the view when that record has none running. The record then takes another action, and how the first ends is still
   shown. The text of an
   answer that failed is there when the input is opened again, which says so, and names the question it
   was written for when the record asks another by then. Quitting closes the dashboard at once,
@@ -1681,6 +1700,7 @@ tool's fields.
 | `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear`, `jira` and `environment`, plus, for a project not listed, `default_accounts` (every non-reserved account, less those that cannot run in the default environment) and `default_environment` (the one `[projects] environment` names, absent for none), and `account_kinds` (each configured account name to its harness kind): `{default_accounts, default_environment?, account_kinds?, projects: [{repo, linear?: {team, project?}, jira?: {project, trusted_authors?}, accounts, environment?, elsewhere?, identity?: {name, gh_config_dir}}], followup_label?, needs_label_prefix?}`, `accounts` without those playpen cannot run on when a machine of its pool would give its runs that isolation, `environment` the one its runs would be claimed in (a name, or `+sandbox` or `+none` by its `isolation`) when every machine of its pool that can take them gives the same, else the one it names, if of a kind it accepts, `elsewhere` true when its pool has another machine than this one, `identity` the GitHub identity its work is done under, absent for the default one, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. `jira.trusted_authors` is the site's list (§3). bosun takes each project's Linear team or Jira project, its trusted authors, perimeter, environment and identity from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`) and `profile`. | — |
 | `profile` | What the developer chose that bosun works on, the `profile` property of `Projects.md` ([§4.6]): `{set?}`. Returns `{profile, projects, choices, unknown?, committed, skipped?}`: `profile` the choice in force, `projects` its list, `choices` every one there is, `unknown` a name the config lacks, for which `profile` is `none`. With `set` it writes the choice, and the pulse's line about it, in one commit, and refuses one not in `choices`; without, it writes nothing. bosun reads the choice only through this tool; an agent sets it only when the developer asks. | — |
+| `view` | Whose records the developer has the dashboard show, the `view` property of `Projects.md` ([§4.6]): `{set?}`. Returns `{view, projects, choices, unknown?, committed, skipped?}`, as `profile` does, with no `off` among `choices`. With `set` it writes the choice, and the pulse's line about it, in one commit, and refuses one not in `choices`; without, it writes nothing. It never changes `profile`, nor wakes bosun, which does not read it; an agent sets it only when the developer asks. | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?, unattended?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt, `unattended` true when no person chose the dispatch ([§9.2]). Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. A record of kind `triage` is dispatched in `session` mode only; one of kind `decision`, `action`, `ritual` or `event` is refused. | `task_dispatch` |
 | `workspace_open` | Open the rex workspace of a project that has none ([§9.2] step 4); the CLI verb is `workspace`: `{repo}`, `owner/repo`. Resolves the workspace as a send does and creates one only when there is none, at the checkout, labelled as a send would label it, without focus; it starts nothing in it, writes no record and needs no journal. Returns `{workspace, opened}`: the label, and whether this call created it. bosun opens a workspace a tick before it starts a triage agent there. | — |
@@ -1897,7 +1917,8 @@ no flags, or when the target vault matches the default config's (as plain `workl
 
 **The profile.** `profile_<choice>` in place of an id (none holds a `_`, §4.5) is a link of the pulse: it
 makes the choice, as the `profile` tool does ([§6]), after the checks of the date and the vault. A
-choice that is no `[profile.<name>]`, `none` or `off` is refused.
+choice that is no `[profile.<name>]`, `none` or `off` is refused. `view_<choice>` is the same for the view
+filter and the `view` tool, with no `off`.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a run the publisher
 stopped ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. There is one,

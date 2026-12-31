@@ -139,7 +139,7 @@ The wake is the file `wake` in the state directory. The worklog writes it
 (`[bosun] wake`, [spec §3](spec.md#3-configuration)) once a verb the developer ran by hand is
 done and has changed a record or published: `review`, `publish`, `claim`, `ritual`, a `send`
 from a ▶ button, and any `note` verb that changes a record or `Projects.md`, as
-switching the [profile](#profiles) does. bosun's own calls pass `--no-wake`,
+switching the [profile](#profiles) does, but for `note view`, which is nothing to bosun. bosun's own calls pass `--no-wake`,
 and the MCP server's tools, which are the agents', write none. A full tick clears the wake as it
 starts, under the pass lock, so one written while it runs is served by the next firing.
 
@@ -316,6 +316,10 @@ bosun: warning: the profile chosen, "work", is not in the worklog's config: read
 ```
 
 Nothing switches it by the clock.
+
+What the dashboard shows is another choice, the [view filter](spec.md#46-the-dashboard): the `view` property
+beside this one, a profile or `none`. bosun never reads it, and choosing it neither changes the profile
+bosun works on nor wakes bosun, so that it can work on one profile while the developer looks at another.
 
 ### Filter
 
