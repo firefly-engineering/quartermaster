@@ -395,7 +395,7 @@ func TestViewLine(t *testing.T) {
 	t.Parallel()
 	v := viewmodel.View{InForce: "work", Choices: []string{"home", "work", "none"}, Hidden: 2}
 	line := ViewLine(v, func(c string) string { return "x://" + c })
-	if want := "> **View** work, only its projects shown, 2 waiting on you hidden · switch to [home](x://home) · [none](x://none)"; line != want {
+	if want := "> **View** work, only its projects shown, 2 waiting rows hidden · switch to [home](x://home) · [none](x://none)"; line != want {
 		t.Errorf("got  %s\nwant %s", line, want)
 	}
 	plain := ViewLine(viewmodel.View{InForce: "none", Unknown: "old", Choices: []string{"none"}}, func(string) string { return "" })

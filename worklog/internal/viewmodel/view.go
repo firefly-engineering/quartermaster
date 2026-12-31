@@ -20,7 +20,7 @@ type View struct {
 	Unread  bool     // Projects.md could not be read for it
 	Unknown string   // the profile chosen that the config lacks, read as none; "" when it has it
 	Choices []string // the config's profiles, sorted, then none
-	Hidden  int      // the rows it keeps out of *Waiting on you*
+	Hidden  int      // the rows with a Why it keeps out of the page's sections, all of which Model.Waits has
 
 	projects []string // the profile's
 }
@@ -61,7 +61,7 @@ func (v View) Pulse() string {
 	if v.Hidden == 0 {
 		return v.String()
 	}
-	return fmt.Sprintf("%s, %d waiting on you hidden", v, v.Hidden)
+	return fmt.Sprintf("%s, %d waiting rows hidden", v, v.Hidden)
 }
 
 // Row is the filter as a row that offers each choice, as Profile.Row is bosun's profile.

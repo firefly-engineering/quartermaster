@@ -1445,9 +1445,9 @@ The files:
   `phase` or a phase whose traits say an agent runs, `working` or `review`, the same rule bosun's
   caps use for fresh dispatches, [ADR 0028] — the agent queue's depth, PRs in review);
   the **profile** in force, its line above the pipeline's, with a link for each other choice (below);
-  the **view** filter in force, on the next line, with its links and how many rows of *Waiting on you* it
-  hides, when it hides any (no line with no profile configured, unless the property names one or cannot be read); what
-  is **on you** (the rows of *Waiting on you*, then the quick and the deep counts); the **budgets**, one row of inline SVG donuts on a
+  the **view** filter in force, on the next line, with its links and how many rows that wait on
+  the developer it hides, when it hides any (no line with no profile configured, unless the property names
+  one or cannot be read); what is **on you** (the rows of *Waiting on you*, then the quick and the deep counts); the **budgets**, one row of inline SVG donuts on a
   single callout line, one per window per configured account ([ADR 0020]): a grey track ring, a
   used arc coloured green when on pace, amber up to 20 points ahead and red beyond, an elapsed-time
   tick across the ring, the used percentage in the centre, `<account> <window>` below, and a
@@ -1477,6 +1477,8 @@ The files:
   - With a profile chosen, the views the page embeds, *Waiting on you* included, show the records whose `repo`
     is in it (`owner/repo` or `<owner>/*`, in any case) and those with no `repo`. Those of any other project,
     one in no profile included, are hidden, and an inactive project's stay so.
+  - The pulse counts every hidden row that waits on the developer: one of *Waiting on you*, and a decision,
+    triage, manual action, ritual or event too. They are the rows `attention` still lists.
   - Not filtered: `attention`, the pulse's counts, verdict and budgets, and a day's *Landed*, *Opened* and
     *Still moving*, in a note or in `worklog dash`.
   - A name the config lacks, `off` among them, is read as `none`, and a value that cannot be read hides
@@ -1485,6 +1487,10 @@ The files:
     `v` in `worklog dash`. Obsidian's views follow the property at once; after an edit by
     hand, the pulse's line and its count follow from bosun's next tick. A change of the config's profiles
     reaches them with the next `refresh`, which regenerates `in_view`.
+  - A view of the base that the developer edited before it had the filter is kept as it is (below), so it still
+    shows every active project, whatever the pulse's line says is shown or hidden. To have it follow the filter, add
+    `formula.in_view == true` to its filters, or run `worklog dashboard --force`, which replaces every edit
+    of the dashboard's files, not that view's alone.
 - `.obsidian/snippets/quartermaster-dashboard.css`: state colour accents and compact tables,
   scoped to the page's class. The developer enables it once in Obsidian (Settings, Appearance,
   CSS snippets).

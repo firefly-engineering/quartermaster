@@ -759,5 +759,5 @@ func TestViewIsSwitched(t *testing.T) {
 	shows(t, m, "view api: done")
 
 	choose("profile: off\nview: api\n")
-	shows(t, m, "Profile: off", "View: api, only its projects shown, 2 waiting on you hidden", "== Waiting on you: 1 ==")
+	shows(t, m, "Profile: off", "View: api, only its projects shown, 2 waiting rows hidden", "== Waiting on you: 1 ==")
 }

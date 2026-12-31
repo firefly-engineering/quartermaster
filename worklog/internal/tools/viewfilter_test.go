@@ -71,7 +71,7 @@ func TestViewChoice(t *testing.T) {
 		t.Errorf("work: waiting %q", got)
 	}
 	line := "> **View** " + m.View.Pulse()
-	if m.View.Hidden == 0 || !strings.Contains(line, "waiting on you hidden") {
+	if m.View.Hidden == 0 || !strings.Contains(line, "waiting rows hidden") {
 		t.Errorf("hidden %d: %s", m.View.Hidden, line)
 	}
 	if page := vaultFiles(t, d)[dashboard.PageFile]; !strings.Contains(page, line) || !strings.Contains(page, "> **Profile** off") {

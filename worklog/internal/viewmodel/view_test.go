@@ -53,7 +53,8 @@ func TestViewOf(t *testing.T) {
 }
 
 // The page's sections have the filter's projects and the records with none. What it hides of what waits
-// is counted, and Waits, the pulse's counts, bosun's profile and a day's sections are as without it.
+// is counted, a decision as a question is, and Waits, the pulse's counts, bosun's profile and a day's
+// sections are as without it.
 func TestViewFilters(t *testing.T) {
 	t.Parallel()
 	asks := "state: WAITING\nkind: issue\nphase: question\ncreated: " + viewtest.Day + "\n"
@@ -81,7 +82,7 @@ func TestViewFilters(t *testing.T) {
 	if got := ids(all.Section(vm.SectionWaiting).Rows); !slices.Equal(got, []string{"in", "out", "bare"}) || all.View.Hidden != 0 {
 		t.Errorf("no filter: %q, %d hidden", got, all.View.Hidden)
 	}
-	if work.View.Hidden != 1 || !strings.Contains(work.View.Pulse(), "1 waiting on you hidden") {
+	if work.View.Hidden != 2 || !strings.Contains(work.View.Pulse(), "2 waiting rows hidden") {
 		t.Errorf("hidden %d: %s", work.View.Hidden, work.View.Pulse())
 	}
 	if !slices.Equal(ids(work.Waits), ids(all.Waits)) || len(work.Waits) != 4 {

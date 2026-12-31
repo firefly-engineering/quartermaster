@@ -63,9 +63,9 @@ also serves as a **view filter**, a separate choice.
 
 The **profile** whose **projects** alone the **dashboard**'s views show, beside the records of no project,
 or `none`, every project. The developer chooses it apart from the profile **bosun** works on, and neither
-choice changes the other: this one is about what is seen, and bosun never reads it. The **pulse** says what
-it hides of *Waiting on you*; the **journal**'s views and `attention` are not filtered. _Avoid_: bosun's
-`[filter]`, which narrows the issues it picks.
+choice changes the other: this one is about what is seen, and bosun never reads it. The **pulse** counts
+the rows it hides that wait on the developer; the **journal**'s views and `attention` are not filtered.
+_Avoid_: bosun's `[filter]`, which narrows the issues it picks.
 
 ## Part
 

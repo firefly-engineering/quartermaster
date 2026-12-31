@@ -180,7 +180,7 @@ func Of(in In) Model {
 		}
 		if m.View.Has(r.Repo) {
 			viewed = append(viewed, s)
-		} else if r.WaitsOnDeveloper() {
+		} else if s.row.Why != "" {
 			m.View.Hidden++
 		}
 	}
