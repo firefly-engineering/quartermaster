@@ -244,8 +244,10 @@ func TestPublishPastTheSignatureEndsTheHold(t *testing.T) {
 	if len(got.held) != 0 || !got.changed || r.HeldSince != "" || r.HoldOverdue || r.Gate != "" || r.Phase != record.PhaseAwaiting || r.Summary != releasedSummary {
 		t.Fatalf("a push that fails: held %+v, record %+v", got.held, r)
 	}
+	// Next second, so re-signing the commits does not recreate ones that already exist, which jj refuses.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	if got := e.v.settle(noPush); got.changed {
-		t.Error("the same failure wrote again")
+		t.Errorf("the same failure wrote again: applied %+v, skipped %+v", got.applied, got.skipped)
 	}
 }
 
