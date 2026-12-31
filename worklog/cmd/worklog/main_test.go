@@ -1947,3 +1947,40 @@ func TestJiraSitesKeepTheTokenOut(t *testing.T) {
 		t.Errorf("token %q, %v, at %s", token, err, sites["other"].URL)
 	}
 }
+
+// `config check` names a project that accepts a container on a machine that does not declare one, and passes one whose
+// machine does, for its need of nix.
+func TestConfigCheckContainer(t *testing.T) {
+	t.Parallel()
+	check := func(capabilities string) (int, string) {
+		return checkConfig(t, `[dashboard]
+surfaces = ["terminal"]
+[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[environment.ship]
+kind = "container"
+base = "github:o/images#agent"
+[machine.ash]
+capabilities = ["macos", "host"]
+[machine.shirka]
+rex = "shirka"
+workspace_root = "/work"
+capabilities = [`+capabilities+`]
+[projects."o/r"]
+environment = "ship"
+pool = ["shirka"]
+isolation = ["container"]
+needs = ["nix"]
+`)
+	}
+	if code, stderr := check(`"linux", "nix", "container", "claude"`); code != 0 || stderr != "" {
+		t.Errorf("declared: code %d, stderr:\n%s", code, stderr)
+	}
+	want := `worklog config check: projects."o/r": no machine of its pool can take it: shirka does not offer container` + "\n"
+	if code, stderr := check(`"linux", "nix", "host", "claude"`); code != 1 || stderr != want {
+		t.Errorf("not declared: code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+}

@@ -16,26 +16,26 @@ import (
 
 // The kinds of an environment (ADR 0032).
 const (
-	KindPlaypen = environment.KindPlaypen
-	KindVM      = environment.KindVM
-	KindHost    = environment.KindHost
+	KindPlaypen   = environment.KindPlaypen
+	KindVM        = environment.KindVM
+	KindContainer = environment.KindContainer
+	KindHost      = environment.KindHost
 )
 
 // Environment is an [environment.<name>] table (ADR 0032): a place a project's runs work in, which
 // the project or its owner names, else `[projects] environment` for them all. None by default.
 type Environment struct {
-	Kind string `toml:"kind"` // KindPlaypen, KindVM or KindHost
+	Kind string `toml:"kind"` // one of environment.Kinds
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring
 	// the environment to; 0 is no cap. It is deprecated: a machine's Max takes its place, and nothing
 	// reads it once a [machine] is this one.
 	Max int `toml:"max"`
-	// Command is the playpen executable, as Playpen.Command, which it is when "". KindPlaypen only.
+	// Command is the playpen executable, as Playpen.Command, which it is when "". For the kinds that playpen launches.
 	Command string `toml:"command"`
 
-	// The rest is KindVM's own (spec §3). Missing says which of them it lacks.
-
-	// Base is the NixOS configuration the guests are installed from, `<flake>#<name>`, made with
-	// this repo's lib.mkGuest.
+	// Base is what KindVM's guests are installed from, a NixOS configuration made with this repo's lib.mkGuest, or the
+	// image KindContainer's containers run, a package made with its lib.mkContainer: `<flake>#<name>`. Missing says
+	// which key the kind lacks, of this one and the rest, which are KindVM's own (spec §3).
 	Base string `toml:"base"`
 	// SSHKey is the private key the worklog reaches a guest with; its public half, SSHKey + ".pub",
 	// is installed in the base. SSHUser is the guest's user.
@@ -68,45 +68,44 @@ type Prepare struct {
 // DefaultKeepUnused is Prepare's.
 const DefaultKeepUnused = 24 * time.Hour
 
-// vmKey is a key that only KindVM has.
-type vmKey struct {
+// kindKey is a key that only an environment of one of kinds has.
+type kindKey struct {
 	name          string
 	set, required bool
+	kinds         []string
 }
 
-func (e Environment) vmKeys() []vmKey {
-	return []vmKey{{"base", e.Base != "", true}, {"ssh_key", e.SSHKey != "", true}, {"ssh_user", e.SSHUser != "", true},
-		{"memory_gb", e.MemoryGB != 0, true}, {"disk_gb", e.DiskGB != 0, false}, {"builders", e.Builders != nil, false}}
+func (e Environment) kindKeys() []kindKey {
+	vm, based := []string{KindVM}, []string{KindVM, KindContainer}
+	return []kindKey{{"base", e.Base != "", true, based}, {"ssh_key", e.SSHKey != "", true, vm}, {"ssh_user", e.SSHUser != "", true, vm},
+		{"memory_gb", e.MemoryGB != 0, true, vm}, {"disk_gb", e.DiskGB != 0, false, vm}, {"builders", e.Builders != nil, false, vm}}
 }
 
 // Missing is the keys e's kind needs and e does not set. It is no error of Load's: `config check`
 // and a dispatch refuse it, so one unfinished environment stops no other command.
 func (e Environment) Missing() []string {
 	var out []string
-	for _, k := range e.vmKeys() {
-		if e.Kind == KindVM && k.required && !k.set {
+	for _, k := range e.kindKeys() {
+		if slices.Contains(k.kinds, e.Kind) && k.required && !k.set {
 			out = append(out, k.name)
 		}
 	}
 	return out
 }
 
-// validateVM checks the keys of kind KindVM that e sets, and that no other kind sets one.
-func validateVM(at string, e Environment) error {
-	if e.Kind != KindVM {
-		for _, k := range e.vmKeys() {
-			if k.set {
-				return fmt.Errorf("%s.%s is for an environment of kind %q, not %q", at, k.name, KindVM, e.Kind)
-			}
+// validateKindKeys checks the keys of e that some kinds alone have: that e is of one of them, and what each says.
+func validateKindKeys(at string, e Environment) error {
+	for _, k := range e.kindKeys() {
+		if k.set && !slices.Contains(k.kinds, e.Kind) {
+			return fmt.Errorf("%s.%s is for an environment of kind \"%s\", not %q", at, k.name, strings.Join(k.kinds, `" or "`), e.Kind)
 		}
-		return nil
 	}
 	flake, name, _ := strings.Cut(e.Base, "#")
 	switch {
 	case e.Base != "" && (flake == "" || name == "" || strings.ContainsFunc(name, func(r rune) bool { return !nameRune(r) && r != '_' })):
-		return fmt.Errorf("%s.base %q: want <flake>#<name>, the name of one of the flake's nixosConfigurations", at, e.Base)
+		return fmt.Errorf("%s.base %q: want <flake>#<name>, the name of one of the flake's %s", at, e.Base, map[string]string{KindVM: "nixosConfigurations", KindContainer: "packages"}[e.Kind])
 	case e.Base != "" && !anywhere(flake):
-		return fmt.Errorf("%s.base %q: a flake on this machine is named by its absolute path, with no ~", at, e.Base)
+		return fmt.Errorf("%s.base %q: a flake on a disk is named by its absolute path, with no ~", at, e.Base)
 	case e.SSHUser != "" && !validHarnessName(e.SSHUser):
 		return fmt.Errorf("%s.ssh_user %q: want a login, [a-z][a-z0-9_-]*", at, e.SSHUser)
 	case e.MemoryGB < 0:
@@ -223,9 +222,10 @@ func (c Config) Boxable(harness string) bool {
 }
 
 // BoxableIn is Boxable for a run in an environment of kind: a vm's guest runs claude alone, as an
-// antigravity login outlives no hour and nothing in a guest renews it.
+// antigravity login outlives no hour and nothing in a guest renews it, and so does a container, as the wrapper that
+// starts antigravity on playpen's phantom names a program of the host.
 func (c Config) BoxableIn(kind, harness string) bool {
-	return c.Boxable(harness) && (kind != KindVM || c.Harness[harness].Kind == quota.KindClaude)
+	return c.Boxable(harness) && (kind != KindVM && kind != KindContainer || c.Harness[harness].Kind == quota.KindClaude)
 }
 
 // CanBox reports whether a run of repo on harness works inside a boundary, and can.
@@ -254,12 +254,15 @@ func (c Config) PlaypenCommand(name string) string {
 	return cmp.Or(c.Environment[name].Command, c.Playpen.Command)
 }
 
+// boundaries are the kinds of environment whose agent works inside a boundary.
+var boundaries = []string{KindPlaypen, KindVM, KindContainer}
+
 // RunAccounts is the accounts a fresh dispatch of repo may draw on, isolated as one of isolations: its
 // perimeter, less those that cannot run in a boundary that is one of them.
 func (c Config) RunAccounts(repo string, isolations []string) []string {
 	accounts := c.AccountsFor(repo)
 	for _, kind := range isolations {
-		if kind != KindPlaypen && kind != KindVM {
+		if !slices.Contains(boundaries, kind) {
 			continue
 		}
 		able := map[string]bool{}
@@ -308,14 +311,14 @@ func validateEnvironments(cfg Config) error {
 		switch {
 		case !validHarnessName(name):
 			return fmt.Errorf("%s: an environment name must match [a-z][a-z0-9_-]*", at)
-		case !slices.Contains([]string{KindPlaypen, KindVM, KindHost}, e.Kind):
-			return fmt.Errorf("%s.kind %q: want %q, %q or %q", at, e.Kind, KindPlaypen, KindVM, KindHost)
+		case !slices.Contains(environment.Kinds(), e.Kind):
+			return fmt.Errorf("%s.kind %q: want one of %s", at, e.Kind, strings.Join(environment.Kinds(), ", "))
 		case e.Max < 0:
 			return fmt.Errorf("%s.max is %d: want 0 (no cap) or more", at, e.Max)
-		case e.Command != "" && e.Kind != KindPlaypen:
-			return fmt.Errorf("%s.command is for a playpen environment, not one of kind %q", at, e.Kind)
+		case e.Command != "" && e.Kind != KindPlaypen && e.Kind != KindContainer:
+			return fmt.Errorf("%s.command is for an environment that playpen launches, not one of kind %q", at, e.Kind)
 		}
-		if err := validateVM(at, e); err != nil {
+		if err := validateKindKeys(at, e); err != nil {
 			return err
 		}
 	}
@@ -361,4 +364,4 @@ func deprecatedSandbox(cfg Config) string {
 }
 
 // errNotBoxed is why a harness's sandbox_* key has no use.
-var errNotBoxed = fmt.Errorf("is for a sandboxed harness: configure an [environment.<name>] of kind %q or %q, or set sandbox", KindPlaypen, KindVM)
+var errNotBoxed = fmt.Errorf("is for a sandboxed harness: configure an [environment.<name>] of kind %q, %q or %q, or set sandbox", KindPlaypen, KindVM, KindContainer)

@@ -93,6 +93,8 @@ func (c Config) CanGoElsewhere(harness, kind string) error {
 	switch {
 	case h.Kind == quota.KindAntigravity && kind == KindHost:
 		return fmt.Errorf("harness %s cannot run on another machine's bare host: one of kind %s gets its token from playpen's proxy, never from its environment", harness, h.Kind)
+	case h.Kind == quota.KindAntigravity && kind == KindContainer:
+		return fmt.Errorf("harness %s cannot run in a container: one of kind %s starts through a wrapper that names a program of the machine", harness, h.Kind)
 	case !boxedKind(h.Kind):
 		return fmt.Errorf("harness %s cannot run on another machine: one of kind %s cannot be handed a minted token", harness, h.Kind)
 	case noProgram(a.ModelMinter) || noProgram(a.GitHubMinter):
@@ -132,7 +134,7 @@ func (c Config) PlaypenOn(machine, name string) string {
 func (c Config) ByNameElsewhere() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(c.Machine)) {
-		if !c.Elsewhere(name) || !c.Declares(name, KindPlaypen) {
+		if !c.Elsewhere(name) || !c.launchesPlaypen(name) {
 			continue
 		}
 		if c.Machine[name].PlaypenCommand == "" {
@@ -146,6 +148,9 @@ func (c Config) ByNameElsewhere() []string {
 			for _, env := range slices.Sorted(maps.Keys(c.Environment)) {
 				warn("environment."+env+".command", env, c.Environment[env].Command)
 			}
+		}
+		if !c.Declares(name, KindPlaypen) {
+			continue // the harness of a container is its image's
 		}
 		for _, h := range c.Candidate(name).HarnessesIn(KindPlaypen) {
 			here := c.Harness[h].SandboxProgram()
@@ -161,13 +166,13 @@ func (c Config) ByNameElsewhere() []string {
 }
 
 // UnreadElsewhere is a warning for each harness table of a machine that starts no sandboxed launch of that
-// harness, and each playpen executable of one that offers no playpen, so that nothing reads it.
+// harness, and each playpen executable of one that offers neither a playpen nor a container, so that nothing reads it.
 func (c Config) UnreadElsewhere() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(c.Machine)) {
 		offers, none := c.Declares(name, KindPlaypen), fmt.Sprintf("machine.%s.capabilities has no %q", name, KindPlaypen)
-		if c.Machine[name].PlaypenCommand != "" && !offers {
-			out = append(out, fmt.Sprintf("machine.%s.playpen_command has no effect: %s", name, none))
+		if c.Machine[name].PlaypenCommand != "" && !c.launchesPlaypen(name) {
+			out = append(out, fmt.Sprintf("machine.%s.playpen_command has no effect: %s, nor %q", name, none, KindContainer))
 		}
 		for _, h := range slices.Sorted(maps.Keys(c.Machine[name].Harness)) {
 			var why string
@@ -187,8 +192,13 @@ func (c Config) UnreadElsewhere() []string {
 	return out
 }
 
+// launchesPlaypen reports whether playpen launches runs on the machine called name, in its own sandbox or in a container.
+func (c Config) launchesPlaypen(name string) bool {
+	return c.Declares(name, KindPlaypen) || c.Declares(name, KindContainer)
+}
+
 // BuiltElsewhere is the kinds of environment that another machine than this one can give a run.
-func BuiltElsewhere() []string { return []string{KindPlaypen, KindHost} }
+func BuiltElsewhere() []string { return []string{KindPlaypen, KindContainer, KindHost} }
 
 // Pool is the machines repo's runs may go to, in the project's order: this one alone, by its name or
 // "" for none, when the project lists none.
@@ -395,8 +405,10 @@ func validateMachines(cfg Config) error {
 		if err := oneOf(at+".isolation", "an isolation", p.Isolation, environment.Kinds()); err != nil {
 			return err
 		}
-		if slices.Contains(p.Isolation, KindVM) && cfg.Environment[p.Environment].Kind != KindVM {
-			return fmt.Errorf("%s.isolation: %q needs the project's environment to name one of that kind, whose guests it is", at, KindVM)
+		for _, kind := range []string{KindVM, KindContainer} {
+			if slices.Contains(p.Isolation, kind) && cfg.Environment[p.Environment].Kind != kind {
+				return fmt.Errorf("%s.isolation: %q needs the project's environment to name one of that kind, whose base its runs start from", at, kind)
+			}
 		}
 		if st := cfg.StagesFor(key); (st.Rework != nil || st.Review != nil) && cfg.bareHere(key) {
 			return fmt.Errorf("%s: its runs have stages, and its isolation lists %q, which this machine, in its pool, offers: a run on this machine's host publishes its own work and goes through none. "+

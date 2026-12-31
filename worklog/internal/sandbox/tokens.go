@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -224,7 +223,7 @@ func (b boundary) RenewTokens(ctx context.Context, c environment.Checkout, harne
 	if b.p.Local == "" {
 		return false, errNoState
 	}
-	if err := b.cfg.CanGoElsewhere(harness, config.KindPlaypen); err != nil {
+	if err := b.cfg.CanGoElsewhere(harness, b.kind()); err != nil {
 		return false, err
 	}
 	r, kept := b.run(environment.Run{Checkout: c, Harness: harness}), b.kept(c)

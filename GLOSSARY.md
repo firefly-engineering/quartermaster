@@ -154,7 +154,7 @@ whatever the run's environment.
 
 Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
 from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
-A **sandbox** is the environment of kind playpen; a virtual machine, a run's **guest**, and the host
+A **sandbox** is the environment of kind playpen; a virtual machine, a run's **guest**, a **container** and the host
 itself are the others. The config names environments, and a project or an owner picks one, or takes
 the default one, which holds for every project that picks none. An open run
 keeps the one it was claimed in, which its **record** holds.
@@ -191,6 +191,7 @@ some, and a project lists those it accepts, in order.
 What the **templates** of a `vm` **environment** are cloned from: a virtual machine installed once, from
 the image nix builds of the configured reference, or cloned from the base before it, then switched to that
 reference's whole configuration. It holds no project.
+A `container` environment's is the Docker image that its containers and **volumes** are made from.
 
 ## Template
 
@@ -201,7 +202,7 @@ event covers that wait too.
 
 ## Image
 
-What **runs** start from and bosun's ticks keep up: a **base**, a **template**, or a project's devshell on another **machine**. The
+What **runs** start from and bosun's ticks keep up: a **base**, a **template**, a **volume**, or a project's devshell on another **machine**. The
 **upkeep** has those made that are missing and that work waits for, and removes the bases and templates that nothing can use.
 
 ## Upkeep
@@ -210,6 +211,17 @@ What `worklog environment tend` does on each of bosun's ticks: it looks at the *
 waits for, says how those that run or failed stand, and removes the bases and templates that nothing can use. It waits for no
 preparation. _Avoid_: preparation, which is the separate process, `worklog environment prepare`, that makes one image, whether the
 upkeep or the developer started it.
+
+## Container
+
+One **run**'s Docker container, in which its agents work, but for its reviewer: started by playpen, which supervises it from outside, holds its tokens and is its only
+way out, and removed as the agent ends ([ADR 0037](docs/adr/0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md)). A later stage of the run gets another. The run's checkout is a directory
+of the **machine**, not the container's. Also the kind of **environment** that gives a run one.
+
+## Volume
+
+What the **containers** of one project have for their nix store: a Docker volume filled from the **base**, with the project's devshell in it, one per project and `flake.lock`, made as a **template** is, before the
+**run** that needs it. Runs of the project share it, each through a nix daemon of its own container, and it outlives them.
 
 ## Guest
 

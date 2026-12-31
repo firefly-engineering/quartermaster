@@ -74,6 +74,7 @@ func keeper(cfg config.Config, h host, d tools.Deps) upkeep.Keeper {
 		now = time.Now
 	}
 	return upkeep.Keeper{Config: cfg, VM: vmPaths(h, d.Host), Dir: dir, Now: now, OpenRunIn: d.OpenRunIn,
+		Contained: func(repo, name string) (environment.Preparer, error) { return prepares(d, repo, name, "") },
 		Elsewhere: func(repo, machine string) (environment.Preparer, error) { return preparer(cfg, d, repo, machine) },
 		Free: func() (uint64, error) {
 			free, err := freeBytes(cmp.Or(h.getenv("TART_HOME"), filepath.Join(h.home, ".tart")))
@@ -113,13 +114,13 @@ func freeBytes(path string) (uint64, error) {
 }
 
 // prepareVerb is `worklog environment prepare [--config <file>] [--from-scratch] <name> [<owner/repo>]` (spec
-// §9.2): it builds what the runs of the vm environment called name start from, its base and the
-// template of the project, or of every project the config lists that names it, and prints what it did.
+// §9.2): it builds what the runs of the vm or container environment called name start from on this machine, its base and the
+// template or volume of the project, or of every project the config lists that names it, and prints what it did.
 // A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
 // are not listed, and so is the default environment when it is that one. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
 // With `--from-scratch` neither is made from the one before it, and one that is there is made anew.
 //
-// With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen on that machine, another
+// With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen or a container on that machine, another
 // than this one, start from (prepareMachine).
 //
 // Either waits for a preparation that runs already on the machine. `--auto` is for the one that Tend starts
@@ -129,7 +130,7 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 	flags := flag.NewFlagSet("environment prepare", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	cfgFile := flags.String("config", "", "the config file, instead of the default one")
-	on := flags.String("machine", "", "the machine whose playpens to prepare for the project")
+	on := flags.String("machine", "", "the machine whose playpens and containers to prepare for the project")
 	auto := flags.Bool("auto", false, "a tick of bosun's started this: do nothing when another preparation runs")
 	scratch := flags.Bool("from-scratch", false, "make the base and the templates from nothing, whatever is there")
 	if err := flags.Parse(args); err != nil || flags.NArg() < 1 || flags.NArg() > 2 || *on != "" && (flags.NArg() != 1 || *scratch) || *auto && *scratch {
@@ -178,12 +179,9 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 		}
 		return 0
 	}
-	var v vm.VM
+	var prep preparation
 	if err == nil {
-		v, err = vm.New(cfg, name, vmPaths(h, hostTools(cfg, h)))
-	}
-	if *scratch {
-		v = v.FromScratch()
+		prep, err = prepareHere(cfg, h, name, *scratch)
 	}
 	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
 		// A run claimed there before its project moved still starts its later agents there.
@@ -197,7 +195,7 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 			if repo != "" {
 				fetch(repo)
 			}
-			err := v.Build(ctx, repo, say)
+			err := prep.build(ctx, repo, say)
 			if repo != "" || err != nil {
 				return err
 			}
@@ -205,7 +203,7 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
 				if in, _ := cfg.EnvironmentOf(r); in == name && ctx.Err() == nil {
 					fetch(r)
-					errs = append(errs, v.Template(ctx, r, say))
+					errs = append(errs, prep.project(ctx, r, say))
 				}
 			}
 			return errors.Join(append(errs, ctx.Err())...)
@@ -226,8 +224,37 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return 0
 }
 
-// prepareMachine builds the devshell of project repo on the machine called name, for its runs in a playpen
-// there. Which playpen follows from the project, as at a dispatch. A project whose new runs never go to one there is
+// preparation makes what the runs of an environment of this machine start from.
+type preparation struct {
+	build   func(ctx context.Context, repo string, say func(string)) error // the base, and what is project repo's, unless it is ""
+	project func(ctx context.Context, repo string, say func(string)) error // what is project repo's, its base being there
+}
+
+// prepareHere is how the environment called name, of kind vm or container, is prepared on this machine.
+func prepareHere(cfg config.Config, h host, name string, scratch bool) (preparation, error) {
+	if cfg.Environment[name].Kind != config.KindContainer {
+		v, err := vm.New(cfg, name, vmPaths(h, hostTools(cfg, h)))
+		if scratch {
+			v = v.FromScratch()
+		}
+		return preparation{build: v.Build, project: v.Template}, err
+	}
+	main := cfg.MainMachine()
+	switch {
+	case scratch:
+		return preparation{}, fmt.Errorf("environment %q is of kind %q: --from-scratch is for one of kind %q", name, config.KindContainer, config.KindVM)
+	case main != "" && !cfg.Declares(main, config.KindContainer):
+		return preparation{}, fmt.Errorf("machine %q, this one, does not declare %q: run `worklog environment prepare --machine <machine> <owner>/<repo>` for one that does", main, config.KindContainer)
+	}
+	p, err := prepares(deps(cfg, h), "", name, "")
+	if err != nil {
+		return preparation{}, err
+	}
+	return preparation{build: p.PrepareFor, project: p.PrepareFor}, nil // a volume is made with its base
+}
+
+// prepareMachine builds what the runs of project repo in a playpen or a container on the machine called name start
+// from: its devshell, or a volume. Which follows from the project, as at a dispatch. A project whose new runs never go to one there is
 // refused, unless an open run of it is in one.
 // fetch is told repo before its trunk is read.
 func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo string, fetch, say func(string)) error {
@@ -242,9 +269,9 @@ func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo s
 	}
 	d := deps(cfg, h)
 	isolations := cfg.Isolations(repo)
-	if !slices.Contains(cfg.Pool(repo), name) || isolations != nil && !slices.Contains(isolations, config.KindPlaypen) {
+	if !slices.Contains(cfg.Pool(repo), name) || isolations != nil && !slices.Contains(isolations, config.KindPlaypen) && !slices.Contains(isolations, config.KindContainer) {
 		if open, err := d.OpenRunOn(repo, name); !open {
-			return errors.Join(fmt.Errorf("no run of %s would use it: its runs go to no playpen on machine %q, and no open run of it is in one there", repo, name), err)
+			return errors.Join(fmt.Errorf("no run of %s would use it: its runs go to no playpen or container on machine %q, and no open run of it is in one there", repo, name), err)
 		}
 	}
 	p, err := preparer(cfg, d, repo, name)
@@ -257,15 +284,44 @@ func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo s
 	})
 }
 
-// preparer is what prepares the playpens of the machine called name, another than this one, for project repo.
+// preparer is what prepares the machine called name, another than this one, for project repo: for each kind of boundary
+// that its new runs may have there, and each container that an open one was claimed in. A refusal names the machine and
+// not which of them it wants (vocab.Unprepared), so all are prepared.
 func preparer(cfg config.Config, d tools.Deps, repo, name string) (environment.Preparer, error) {
-	env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: cfg.ClaimOf(repo, config.KindPlaypen), Machine: name})
+	accepted := cfg.Isolations(repo)
+	may := func(kind string) bool {
+		return cfg.Declares(name, kind) && (accepted == nil || slices.Contains(accepted, kind))
+	}
+	claims, err := d.OpenClaimsOn(repo, name)
+	if err != nil {
+		return nil, err
+	}
+	if own := cfg.ClaimOf(repo, config.KindContainer); environment.Named(own) && may(config.KindContainer) && !slices.Contains(claims, own) {
+		claims = append(claims, own)
+	}
+	if len(claims) == 0 || may(config.KindPlaypen) {
+		claims = append(claims, cfg.ClaimOf(repo, config.KindPlaypen))
+	}
+	var all environment.Preparers
+	for _, claimed := range claims {
+		p, err := prepares(d, repo, claimed, name)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, p)
+	}
+	return all, nil
+}
+
+// prepares is what prepares the environment that claimed stands for on machine, "" for this one, for project repo.
+func prepares(d tools.Deps, repo, claimed, machine string) (environment.Preparer, error) {
+	env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed, Machine: machine})
 	if err != nil {
 		return nil, err
 	}
 	p, ok := env.(environment.Preparer)
 	if !ok {
-		return nil, fmt.Errorf("the environment of %s on machine %q is not one to prepare", repo, name)
+		return nil, fmt.Errorf("the environment %q of %s is not one to prepare", claimed, repo)
 	}
 	return p, nil
 }

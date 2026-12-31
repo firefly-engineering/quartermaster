@@ -16,6 +16,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/container"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -58,7 +59,7 @@ const (
 )
 
 // awayRefusal starts the line a launch wrapper that refuses to start its agent writes.
-const awayRefusal = "worklog: refused: "
+const awayRefusal = container.Refusal
 
 // TrunkRef keeps, in a checkout on another machine, the commit it was made at: what of the run's history
 // this machine has for sure, whatever the agent fetches since.

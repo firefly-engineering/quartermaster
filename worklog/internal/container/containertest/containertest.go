@@ -1,0 +1,200 @@
+// Package containertest is a fake Docker, and the nix that builds its base image, for the tests of what runs in a
+// container: images, volumes and containers in memory, given to a machinetest.Fake as programs.
+package containertest
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
+)
+
+// Archive is the image that the fake's nix builds.
+const Archive = "/nix/store/aaa-image.tar.gz"
+
+// Docker is a daemon. Its fields are read and set between commands.
+type Docker struct {
+	Options  string   // `docker info`'s security options, as JSON
+	Down     bool     // it does not answer
+	Programs []string // what a prepared devshell has
+	Fails    string   // why entering a devshell fails, "" when it does not
+
+	mu         sync.Mutex
+	images     map[string]string // the id of each name
+	volumes    map[string]volume
+	containers map[string][]string // the labels and mounts of each
+	made       int
+	ran        []string
+}
+
+type volume struct{ created, label string }
+
+// New is a rootful daemon with nothing in it, whose devshells have what a run on claude needs.
+func New() *Docker {
+	return &Docker{Options: `["name=seccomp,profile=builtin","name=cgroupns"]`, Programs: []string{"claude", "git", "jj"},
+		images: map[string]string{}, volumes: map[string]volume{}, containers: map[string][]string{}}
+}
+
+// Run is the `docker` of a machinetest.Fake.
+func (d *Docker) Run(_ context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ran = append(d.ran, strings.Join(c.Args, " "))
+	if d.Down {
+		return nil, []byte("Cannot connect to the Docker daemon"), 1
+	}
+	out, err := d.do(c.Args)
+	if err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	return []byte(out), nil, 0
+}
+
+// Nix is the `nix` that builds the base.
+func (d *Docker) Nix(_ context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ran = append(d.ran, "nix "+strings.Join(c.Args, " "))
+	return []byte(Archive + "\n"), nil, 0
+}
+
+func (d *Docker) do(args []string) (string, error) {
+	last := args[len(args)-1]
+	switch verb := strings.Join(args[:min(2, len(args))], " "); {
+	case args[0] == "info":
+		return d.Options, nil
+	case verb == "image ls":
+		return d.images[last], nil
+	case args[0] == "load" && last == Archive:
+		d.images["agent:latest"] = "sha256:abc"
+		return "Loaded image: agent:latest\n", nil
+	case args[0] == "tag":
+		d.images[last] = d.images[args[1]]
+		return "", nil
+	case verb == "volume create":
+		d.volume(last, values(args, "--label")...)
+		return last, nil
+	case verb == "volume ls":
+		return d.list(values(args, "--filter")[0]), nil
+	case verb == "volume inspect":
+		if v, ok := d.volumes[last]; ok {
+			return v.created, nil
+		}
+	case verb == "volume rm":
+		for id, has := range d.containers {
+			if slices.ContainsFunc(has, func(h string) bool { return strings.Contains(h, last) }) {
+				return "", fmt.Errorf("volume is in use - [%s]", id)
+			}
+		}
+		if _, ok := d.volumes[last]; ok {
+			delete(d.volumes, last)
+			return last, nil
+		}
+	case args[0] == "ps":
+		return strings.Join(d.matching(values(args, "--filter")), "\n"), nil
+	case args[0] == "rm":
+		for _, id := range args[2:] {
+			delete(d.containers, id)
+		}
+		return "", nil
+	case args[0] == "run":
+		if d.Fails != "" {
+			return "", fmt.Errorf("%s", d.Fails)
+		}
+		return strings.Join(d.Programs, "\n") + "\n", nil
+	}
+	return "", fmt.Errorf("containertest: no such thing for docker %q", args)
+}
+
+// values are what follows each flag among args.
+func values(args []string, flag string) (out []string) {
+	for i, a := range args[:len(args)-1] {
+		if a == flag {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+func (d *Docker) volume(name string, labels ...string) {
+	d.made++
+	d.volumes[name] = volume{fmt.Sprint("created ", d.made), strings.Join(labels, " ")}
+}
+
+func (d *Docker) list(filter string) string {
+	var out []string
+	for name, v := range d.volumes {
+		part, isName := strings.CutPrefix(filter, "name=")
+		if isName && strings.Contains(name, part) || !isName && "label="+v.label == filter {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
+}
+
+// matching are the containers that have each of filters, label=<key>[=<value>] or volume=<path>.
+func (d *Docker) matching(filters []string) (ids []string) {
+	for id, has := range d.containers {
+		if !slices.ContainsFunc(filters, func(f string) bool {
+			return !slices.ContainsFunc(has, func(h string) bool { return h == f || strings.HasPrefix(h, f+"=") })
+		}) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// Volume makes a volume as Docker does for a mount of a name it does not have.
+func (d *Docker) Volume(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.volume(name)
+}
+
+// Start has a container called id, with has: label=<key>=<value> and volume=<path or name>.
+func (d *Docker) Start(id string, has ...string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.containers[id] = has
+}
+
+// Volumes are the names of the volumes, sorted.
+func (d *Docker) Volumes() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Sorted(maps.Keys(d.volumes))
+}
+
+// Containers are the ids of the containers, sorted.
+func (d *Docker) Containers() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Sorted(maps.Keys(d.containers))
+}
+
+// Ran are the command lines run so far that start with one of prefixes; nix's start with "nix ".
+func (d *Docker) Ran(prefixes ...string) (out []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, line := range d.ran {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(line, p) }) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// On puts d on m, a Linux machine, as programs with its files in dir, which is on m's PATH.
+func (d *Docker) On(ctx context.Context, m *machinetest.Fake, programs map[string]machinetest.Program, dir string) error {
+	programs["docker"], programs["nix"] = d.Run, d.Nix
+	m.Facts.System = "x86_64-linux"
+	m.Mkdir(dir)
+	return m.WriteFile(ctx, dir+"/docker", []byte("\x7fELF"), 0o755)
+}

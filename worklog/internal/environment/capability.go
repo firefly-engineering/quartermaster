@@ -15,13 +15,14 @@ const (
 	NeedNix = "nix"
 
 	// The kinds of an environment (ADR 0032): the isolations a machine offers.
-	KindPlaypen = "playpen" // playpen's sandbox
-	KindVM      = "vm"      // a virtual machine for each run
-	KindHost    = "host"    // no boundary: the agent runs as the developer
+	KindPlaypen   = "playpen"   // playpen's sandbox
+	KindVM        = "vm"        // a virtual machine for each run
+	KindContainer = "container" // a Docker container for each run, whose supervisor is playpen (ADR 0037)
+	KindHost      = "host"      // no boundary: the agent runs as the developer
 )
 
 // Kinds is every kind of environment.
-func Kinds() []string { return []string{KindPlaypen, KindVM, KindHost} }
+func Kinds() []string { return []string{KindPlaypen, KindVM, KindContainer, KindHost} }
 
 // Capabilities is every capability but the harnesses.
 func Capabilities() []string {

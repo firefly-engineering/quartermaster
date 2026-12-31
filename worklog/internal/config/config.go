@@ -639,7 +639,7 @@ type Harness struct {
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
 	// SandboxCommand is the program of a sandboxed launch (a worker's or a reviewer's), one word
-	// as Command is; empty means Program. Only with Sandbox or a playpen or vm environment. It and
+	// as Command is; empty means Program. Only with Sandbox or a playpen, vm or container environment. It and
 	// SandboxToolchain are of this machine: Config.Sandboxed has those of a launch on any.
 	SandboxCommand string `toml:"sandbox_command"`
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
@@ -657,10 +657,10 @@ type Harness struct {
 	Sandbox string `toml:"sandbox"`
 	// SandboxToolchain is absolute paths every policy generated for the harness grants read-only
 	// as toolchain roots, beside its program: for a launcher, as Homebrew's agy, whose real binary
-	// lives elsewhere. Only with Sandbox or a playpen or vm environment.
+	// lives elsewhere. Only with Sandbox or a playpen, vm or container environment.
 	SandboxToolchain []string `toml:"sandbox_toolchain"`
 	// SandboxArgs is arguments added only to a sandboxed launch of the harness (a worker's or a
-	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox or a playpen or vm environment.
+	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox or a playpen, vm or container environment.
 	SandboxArgs []string `toml:"sandbox_args"`
 }
 
@@ -854,7 +854,7 @@ type Project struct {
 	// none.
 	SandboxDevshell []string `toml:"sandbox_devshell"`
 	// Devenv says the project's own flake makes its devshell with devenv, which must be evaluated
-	// impurely: a vm's guest then does. Nil inherits the owner's, else is false (IsDevenv).
+	// impurely: a vm's guest and a container then do. Nil inherits the owner's, else is false (IsDevenv).
 	Devenv *bool `toml:"devenv"`
 	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
 	// the owner's `<owner>/*` table's, else the default one (Projects.Environment), else leaves it to

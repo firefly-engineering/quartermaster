@@ -195,7 +195,7 @@ capabilities = ["playpen", "claude"]
 	m := cfg.Machine["shirka"]
 	m.PlaypenCommand = "playpen"
 	cfg.Machine["shirka"] = m
-	if got := cfg.UnreadElsewhere(); !slices.Equal(got, []string{`machine.shirka.playpen_command has no effect: machine.shirka.capabilities has no "playpen"`}) {
+	if got := cfg.UnreadElsewhere(); !slices.Equal(got, []string{`machine.shirka.playpen_command has no effect: machine.shirka.capabilities has no "playpen", nor "container"`}) {
 		t.Errorf("unread: %q", got)
 	}
 }
@@ -235,7 +235,7 @@ func TestNoMachines(t *testing.T) {
 	if got := cfg.Pool("o/r"); !slices.Equal(got, []string{""}) || cfg.Machined("o/r") || cfg.Placed("o/r") {
 		t.Errorf("pool %q, machined %v, placed %v", got, cfg.Machined("o/r"), cfg.Placed("o/r"))
 	}
-	if got := cfg.Candidate("").Capabilities; !slices.Equal(got, []string{"nix", "playpen", "vm", "host", "claude", "pi"}) {
+	if got := cfg.Candidate("").Capabilities; !slices.Equal(got, []string{"nix", "playpen", "vm", "container", "host", "claude", "pi"}) {
 		t.Errorf("this machine has %q", got)
 	}
 }
@@ -309,7 +309,7 @@ signing_key = "key"
 func TestMachineErrors(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ body, want string }{
-		"unknown capability":                 {"[machine.x]\nrex = \"x\"\ncapabilities = [\"gpu\"]\n", `machine."x".capabilities: "gpu" is not a capability the worklog knows; want one of linux, macos, x86_64, aarch64, nix, playpen, vm, host, claude, pi`},
+		"unknown capability":                 {"[machine.x]\nrex = \"x\"\ncapabilities = [\"gpu\"]\n", `machine."x".capabilities: "gpu" is not a capability the worklog knows; want one of linux, macos, x86_64, aarch64, nix, playpen, vm, container, host, claude, pi`},
 		"a capability twice":                 {"[machine.x]\nrex = \"x\"\ncapabilities = [\"nix\", \"nix\"]\n", `"nix" is listed twice`},
 		"unknown key":                        {"[machine.x]\ncpus = 3\n", "cpus"},
 		"bad name":                           {"[machine.X]\nrex = \"x\"\n", "a machine name"},
@@ -317,13 +317,13 @@ func TestMachineErrors(t *testing.T) {
 		"one host twice":                     {"[machine.x]\nrex = \"shirka\"\n", `machine."shirka" is that host already`},
 		"a flag for a host":                  {"[machine.x]\nrex = \"-S\"\n", "want the label of a rex host"},
 		"negative max":                       {"[machine.x]\nrex = \"x\"\nmax = -1\n", "max is -1"},
-		"a cap of an unknown kind":           {"[machine.x]\nrex = \"x\"\nmax_by = { gpu = 1 }\n", `machine."x".max_by: "gpu" is not an isolation the worklog knows; want one of playpen, vm, host`},
+		"a cap of an unknown kind":           {"[machine.x]\nrex = \"x\"\nmax_by = { gpu = 1 }\n", `machine."x".max_by: "gpu" is not an isolation the worklog knows; want one of playpen, vm, container, host`},
 		"a negative cap of a kind":           {"[machine.x]\nrex = \"x\"\ncapabilities = [\"vm\"]\nmax_by = { vm = -1 }\n", `machine."x".max_by.vm is -1`},
 		"a cap of a kind not offered":        {"[machine.x]\nrex = \"x\"\ncapabilities = [\"host\"]\nmax_by = { vm = 1 }\n", `machine."x".max_by.vm: the machine does not offer vm`},
 		"a harness by its name":              {"[harness.linux]\nkind = \"omp\"\n", `"linux" is a capability of a machine already`},
 		"unknown machine":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"elm\"]\n", `projects."o/r".pool: "elm" names no [machine.elm] table`},
 		"a machine twice":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"ash\"]\n", `"ash" is listed twice`},
-		"unknown isolation":                  {"[projects.\"o/r\"]\nisolation = [\"box\"]\n", `projects."o/r".isolation: "box" is not an isolation the worklog knows; want one of playpen, vm, host`},
+		"unknown isolation":                  {"[projects.\"o/r\"]\nisolation = [\"box\"]\n", `projects."o/r".isolation: "box" is not an isolation the worklog knows; want one of playpen, vm, container, host`},
 		"no isolation":                       {"[projects.\"o/r\"]\nisolation = []\n", "isolation is empty"},
 		"a vm of no environment":             {"[projects.\"o/r\"]\nisolation = [\"vm\"]\nenvironment = \"box\"\n", `"vm" needs the project's environment`},
 		"stages, and the host":               {"[projects.\"o/r\"]\nisolation = [\"playpen\", \"host\"]\nstages = { review = {} }\n", `its isolation lists "host", which this machine, in its pool, offers`},

@@ -4,7 +4,8 @@
 # time. bosun's module also installs the timer for the platform being checked (launchd on darwin,
 # systemd on Linux) and refuses to be enabled without an interval. The example guest of a `vm`
 # environment evaluates, and has the installer the worklog builds, which reads the variables it sets; given a
-# public key, it lets that in, refuses passwords, and has jj and sudo with no password.
+# public key, it lets that in, refuses passwords, and has jj and sudo with no password. The example image of a
+# `container` environment evaluates, on every system, for the Linux of its architecture.
 {
   self,
   nixpkgs,
@@ -315,6 +316,12 @@ let
         "settings.PermitRootLogin = \"yes\";"
         "security.sudo.wheelNeedsPassword = false;"
       ];
+  # The example of docs/spec.md §3 for a `container`, against this flake.
+  containerImage =
+    ((import ../docs/examples/container/flake.nix).outputs {
+      quartermaster = self;
+      inherit nixpkgs;
+    }).packages."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-linux".agent;
   # Evaluated and not built: without its context, a path is text and no dependency.
   evaluated = drv: builtins.unsafeDiscardStringContext drv.drvPath;
 in
@@ -352,6 +359,9 @@ assert builtins.all (allowed: allowed) bootstrapAllows;
   guest = pkgs.runCommand "quartermaster-guest-check" { } ''
     echo ${evaluated installer} ${evaluated guest.system.build.toplevel} \
       ${evaluated keyedGuest.system.build.toplevel} ${toString readVariables} > "$out"
+  '';
+  container = pkgs.runCommand "quartermaster-container-check" { } ''
+    echo ${evaluated containerImage} > "$out"
   '';
   module = pkgs.runCommand "worklog-module-check" { } ''
     grep -qFx 'repo = "/vault"' ${config.xdg.configFile."quartermaster/worklog.toml".source}

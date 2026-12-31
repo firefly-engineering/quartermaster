@@ -74,6 +74,9 @@
       # The builder of a `vm` environment's guest, for the developer's own flake.
       lib.mkGuest = import ./nix/guest.nix { inherit devbox; };
 
+      # The builder of a `container` environment's image, likewise.
+      lib.mkContainer = import ./nix/container.nix;
+
       homeManagerModules.default = {
         imports = [
           (import ./nix/module.nix { inherit (self) packages; })

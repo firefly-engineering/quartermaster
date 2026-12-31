@@ -70,3 +70,9 @@ that in bosun would have to agree on what is current with the code that deletes.
   state directory of its own.
 - Nothing watches the free disk space: a preparation on a full disk fails, which its event says.
 - On another machine nothing is pruned but what a preparation already removed there.
+
+## Amendment: what containers start from is not pruned (2026-12-31)
+
+The base images and the volumes of a `container` environment are prepared as decided here, and are an exception to the deletion of what nothing can use.
+A preparation removes its project's volumes of other locks, and nothing removes the rest but the developer:
+[ADR 0037](0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md#consequences).
