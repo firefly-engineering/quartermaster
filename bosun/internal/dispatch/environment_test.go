@@ -102,6 +102,13 @@ func TestPreflightByEnvironment(t *testing.T) {
 	if !r.preflightHolds("o/b", tier, "", "") {
 		t.Error("a triage, which always works here, is not held")
 	}
+
+	// Nor is one that gets one of several environments here, which may be another than the failing one.
+	p.Elsewhere, p.EnvironmentPerRun = false, true
+	r.cfg.Projects["o/b"] = p
+	if r.runPreflightHolds("o/b", tier, vocab.Marker{}) || r.runPreflightHolds("o/b", tier, vocab.Marker{Ws: "/w", Machine: "ash"}) {
+		t.Error("a run is held for the failure of an environment that it may not use")
+	}
 }
 
 func busyMachines(id string) error {

@@ -299,3 +299,24 @@ The base and the templates are no longer the developer's to prepare and to delet
 
 `container`, for a project that needs nix on a Linux machine, where there is no Tart:
 [ADR 0037](0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md). Its checkout is a directory of the machine, as a playpen's is.
+
+## Amendment: an environment for each kind (2026-12-31)
+
+A project named one environment, and `vm` and `container` each need one of their kind, for its base. So a project could not
+have guests on a Mac and containers on a Linux machine from one pool, though its `isolation` lists what it accepts over unlike
+machines ([ADR 0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md)). As
+[#829](https://github.com/firefly-engineering/quartermaster/issues/829) settles it:
+
+- **`environment` takes a name or a list of names, at most one of each kind**, in a project, an owner's table and `[projects]`.
+  Each level replaces the one below it whole, as `pool` and `isolation` do.
+- **The kind a run is isolated as says which it works in.** With none of that kind, `playpen` is the default playpen and `host` no
+  environment, as before. With no `isolation`, a project accepts the kinds of its environments, in the list's order.
+- **A dispatch chooses among several** as it does over an `isolation`, when no machine is configured too.
+- **An open run is not touched**: its record holds the name of the one it was claimed in.
+- **bosun holds no run of such a project for a harness that fails its preflight**, once a machine is configured for it. Which environment a run gets
+  then follows from its machine and its issue's labels, which the worklog's dispatch alone settles. It checks that environment, and answers with a wait.
+  For the same reason a template that is missing holds back only the project's work of the same tier and labels, and not all of it.
+
+Not taken: a table by kind, `environment = { vm = "guest" }`, which says again what the `[environment.<name>]` table says and could
+disagree with it; a default environment for each kind, which would have two projects that want different `vm` environments
+override it; and two environments of one kind for one project, as a `vm` for each machine, which nobody needs yet.

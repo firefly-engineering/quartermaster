@@ -155,8 +155,8 @@ whatever the run's environment.
 Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
 from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
 A **sandbox** is the environment of kind playpen; a virtual machine, a run's **guest**, a **container** and the host
-itself are the others. The config names environments, and a project or an owner picks one, or takes
-the default one, which holds for every project that picks none. An open run
+itself are the others. The config names environments, and a project or an owner picks one, or one of each kind, or takes
+the default, which holds for every project that picks none. An open run
 keeps the one it was claimed in, which its **record** holds.
 _Avoid_: sandbox, for the general case.
 

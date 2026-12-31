@@ -403,9 +403,10 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 				r.keepFailedSkips(c)
 				continue
 			}
-			if r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)] {
-				if r.fresh[c.repo] == freshWaits {
-					r.awaitTemplate(c.repo, c.names()...)
+			waits := r.awaits(c.repo, r.machinesKey(c))
+			if waits != nil || r.environmentFull(c.repo) || r.busy[r.machinesKey(c)] {
+				if waits != nil {
+					waits.add(c.names()...)
 				}
 				r.keepFailedSkips(c)
 				continue
@@ -422,7 +423,11 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 			r.waitsOnEnvironment(c.repo, err)
 		case c.kind == implement && errors.Is(err, worklog.ErrNotReady): // a triage starts in no environment
 			left.giveBack(c)
-			r.waitsOnTemplate(c.repo, err, c.names()...)
+			waits := r.waitsOnTemplate(c.repo, err, c.names()...)
+			if r.waiting == nil {
+				r.waiting = map[string]*unready{}
+			}
+			r.waiting[r.machinesKey(c)] = waits
 		case errors.Is(err, worklog.ErrBusy):
 			left.giveBack(c)
 			if r.busy == nil {
@@ -470,10 +475,21 @@ func (r *run) waitsOnEnvironment(repo string, err error) {
 	}
 }
 
-// environmentHolds reports whether the worklog refused a dispatch of project repo this pass that any
-// other fresh one of it would be refused as: its environment is full, or not prepared for it.
-func (r *run) environmentHolds(repo string) bool {
-	return r.full[r.environmentKey(repo)] || r.fresh[repo] == freshWaits
+// environmentFull reports whether the worklog refused a dispatch into the environment of project repo's runs this
+// pass for want of room, as it would any other.
+func (r *run) environmentFull(repo string) bool { return r.full[r.environmentKey(repo)] }
+
+// awaits is what work of project repo waits to have prepared, as the worklog refused a dispatch this pass that any other
+// of that work would be refused as, nil for nothing. That is all of the project's; but of one whose runs each get one of several
+// environments, only that of the same key (machinesKey), "" for work that has none.
+func (r *run) awaits(repo, key string) *unready {
+	switch {
+	case r.cfg.Projects[repo].EnvironmentPerRun:
+		return r.waiting[key]
+	case r.fresh[repo] == freshWaits:
+		return r.unready[repo][0]
+	}
+	return nil
 }
 
 // freshState is what a pass learned of a project's work for a new agent in its environment, by which
@@ -497,20 +513,23 @@ func (r *run) reach(repo string, s freshState) {
 
 // waitsOnTemplate keeps that the environment of project repo's runs is not prepared for it, as the
 // worklog's refusal err says, naming the command, and says so once, with the warning that its trunk could not
-// be fetched, if any: nothing more of the project goes
+// be fetched, if any: nothing more of the work that awaits says goes
 // into it this pass, and the environment's other projects go on. The project's template event, which
-// settleTemplates raises, names each of items, what was refused, and what awaitTemplate adds.
-func (r *run) waitsOnTemplate(repo string, err error, items ...string) {
-	defer r.awaitTemplate(repo, items...)
-	if r.fresh[repo] == freshWaits {
-		return
-	}
+// settleTemplates raises, names each of items, what was refused, and what is added to the wait it returns.
+func (r *run) waitsOnTemplate(repo string, err error, items ...string) *unready {
 	r.reach(repo, freshWaits)
-	if r.unready == nil {
-		r.unready = map[string]*unready{}
+	u := r.refusedFor(repo, err)
+	if i := slices.IndexFunc(r.unready[repo], func(o *unready) bool { return o.what == u.what }); i >= 0 {
+		u = r.unready[repo][i]
+	} else {
+		if r.unready == nil {
+			r.unready = map[string][]*unready{}
+		}
+		r.unready[repo] = append(r.unready[repo], u)
+		r.sayTemplate(repo, err)
 	}
-	r.unready[repo] = r.refusedFor(repo, err)
-	r.sayTemplate(repo, err)
+	u.add(items...)
+	return u
 }
 
 // refusedFor is what must be prepared for project repo, as the worklog's refusal err says.
@@ -556,9 +575,8 @@ type unready struct {
 	items []string
 }
 
-// awaitTemplate keeps that items of project repo wait for its template too, which waitsOnTemplate knows is missing.
-func (r *run) awaitTemplate(repo string, items ...string) {
-	u := r.unready[repo]
+// add keeps that items wait for u too.
+func (u *unready) add(items ...string) {
 	for _, i := range items {
 		if !slices.Contains(u.items, i) {
 			u.items = append(u.items, i)
@@ -589,15 +607,18 @@ func (u unready) event() events.Event {
 // issues were listed, no work seen was held back untried and nothing failed. Of any other the pass
 // cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
 // alone knows what for: the run may have been claimed in another environment, of which a dispatch
-// into the project's present one proves nothing. An unblock in backoff had nothing to do at its last
+// into the project's present one proves nothing. Nor does a dispatch of a project whose runs each get one of several
+// environments: it may have gone into another than the event's, which then closes once what it names is there. An unblock in backoff had nothing to do at its last
 // check. The events of the projects the pass does not visit are the tick's to clear.
 func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
-			r.Events.Raise(r.unready[repo].event())
+			for _, u := range r.unready[repo] {
+				r.Events.Raise(u.event())
+			}
 		case events.AwaitsRefresh(r.day.Items, repo):
-		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil && r.pickFailed[repo] == "":
+		case st == freshStarts && !r.cfg.Projects[repo].EnvironmentPerRun, st == freshNone && r.looked[repo] && r.failed[repo] == nil && r.pickFailed[repo] == "":
 			r.Events.Clear(events.Template, repo)
 		}
 	}
@@ -769,8 +790,10 @@ type run struct {
 	full map[string]bool
 	// fresh is how far each project's work for a new agent got (settleTemplates).
 	fresh map[string]freshState
-	// unready is what each project at freshWaits waits for.
-	unready map[string]*unready
+	// unready is what each project at freshWaits waits for, in the order refused.
+	unready map[string][]*unready
+	// waiting is which of them the picks of a key wait for (machinesKey, awaits).
+	waiting map[string]*unready
 	// busy holds the work the worklog refused for want of a free machine (machinesKey), and saidBusy
 	// the projects the report has said it of.
 	busy, saidBusy map[string]bool

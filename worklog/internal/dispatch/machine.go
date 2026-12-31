@@ -50,7 +50,7 @@ type destination struct {
 // answer, and what they lack, is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
 // it is: its machine's Max alone is asked, not the cap of its isolation, and not even that when the publisher
 // sends it back. The machine of a project with no pool, when none is configured
-// to be this one, is this one, and the project's environment alone says the rest.
+// to be this one, is this one, and the project's environment alone says the rest, unless it names several.
 //
 // A record with a checkout left goes back to the machine that has it, in the pool still or not, or
 // nowhere: its agent needs that checkout, and no run moves between machines.
@@ -155,7 +155,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 		return out, nil
 	}
 	out.fits = func(harness string) error {
-		kind := kindOf(cfg, j.repo, harness)
+		kind := cfg.Place(j.repo, "").Kind(harness)
 		on, err := wants(cfg, d.Environment, j.repo, []string{kind})
 		if err != nil {
 			return err
@@ -367,24 +367,40 @@ func RunAccounts(cfg config.Config, envs environment.Environments, repo string) 
 }
 
 // RunEnvironment is the environment a fresh dispatch of the project or owner table repo would be claimed
-// in, as its record keeps it, when every machine of its pool that could take it gives the same; else the
-// one the project names, "" for none. An issue's own needs are not known here.
+// in, as its record keeps it, when every machine of its pool that could take it gives the same. Else it is the
+// one the project names, "" for none, or, of several, the one a run on this machine would get: what bosun
+// learns of environments is of this machine. An issue's own needs are not known here (EnvironmentPerRun).
 func RunEnvironment(cfg config.Config, envs environment.Environments, repo string) string {
-	named, _ := cfg.EnvironmentOf(repo)
+	names, named := cfg.EnvironmentsOf(repo), ""
+	if len(names) > 0 {
+		named = names[0]
+	}
 	want, err := wants(cfg, envs, repo, cfg.NewRuns(repo).Isolations)
 	if err != nil || len(want.Isolations) == 0 || !cfg.Placed(repo) {
 		return named
 	}
-	claims := map[string]bool{}
+	var claims []string
+	here := named
 	for _, m := range takers(cfg, repo, want) {
-		claims[cfg.ClaimOf(repo, m.isolation)] = true
-	}
-	if len(claims) == 1 {
-		for claim := range claims {
-			return claim
+		claim := cfg.ClaimOf(repo, m.isolation)
+		if !slices.Contains(claims, claim) {
+			claims = append(claims, claim)
+		}
+		if len(names) > 1 && !cfg.Elsewhere(m.Name) {
+			here = claim
 		}
 	}
-	return named
+	if len(claims) == 1 {
+		return claims[0]
+	}
+	return here
+}
+
+// EnvironmentPerRun reports whether each fresh dispatch of the project or owner table repo chooses among several
+// environments that it names, by what its issue's labels need and by the machine: RunEnvironment then speaks for no one
+// run. The dispatch looks at the machine that it chooses, and waits when the environment there fails its preflight.
+func EnvironmentPerRun(cfg config.Config, repo string) bool {
+	return cfg.Machined(repo) && len(cfg.EnvironmentsOf(repo)) > 1
 }
 
 // unplaceable is why no machine of the pool of the project or owner table repo could ever take its
@@ -392,7 +408,7 @@ func RunEnvironment(cfg config.Config, envs environment.Environments, repo strin
 func unplaceable(cfg config.Config, envs environment.Environments, repo, harness string) error {
 	isolations, on := cfg.Isolations(repo), ""
 	if isolations == nil {
-		isolations, on = []string{kindOf(cfg, repo, harness)}, "on harness "+harness+", "
+		isolations, on = []string{cfg.Place(repo, "").Kind(harness)}, "on harness "+harness+", "
 	}
 	want, err := wants(cfg, envs, repo, isolations)
 	if err != nil {

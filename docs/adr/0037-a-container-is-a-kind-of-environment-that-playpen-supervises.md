@@ -69,6 +69,5 @@ opens every destination but the machine itself: nix fetches from more places tha
 - **Nothing prunes a base image or a volume that no run can use**, an exception to [ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md), on this machine as on another. An old base image stays for good.
   A volume of the current lock and an older base stays until a preparation for another lock, and that of a project that no longer works in containers stays for good. Each
   holds a whole nix store. The developer removes them: `docker image rm`, `docker volume rm`.
-- **A project cannot use a `vm` on one machine and a `container` on another.** It names one environment, and `vm` and `container` in its `isolation` each need that one to be of
-  its kind, so a config that lists both is refused. Moving a project to containers on a Linux machine gives up its guests on the Mac, though
-  [ADR 0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md) has it list what it accepts over a pool of unlike machines. That takes an environment for each kind, which is not decided here.
+- **A project could not use a `vm` on one machine and a `container` on another** as first decided here, as it named one environment. It can since: it names one of each kind
+  ([ADR 0032, "an environment for each kind"](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md#amendment-an-environment-for-each-kind-2026-12-31)).

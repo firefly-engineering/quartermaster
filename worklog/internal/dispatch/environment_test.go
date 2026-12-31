@@ -61,7 +61,7 @@ func TestFreshDefaultEnvironment(t *testing.T) {
 	env := f.inEnvironment(t)
 	f.names(config.Environment{Kind: config.KindPlaypen})
 	f.d.Config.Account = minted
-	f.d.Config.Projects.Wildcards, f.d.Config.Projects.Environment = nil, "box"
+	f.d.Config.Projects.Wildcards, f.d.Config.Projects.Environment = nil, config.EnvironmentNames{"box"}
 	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestCheckDefaultEnvironment(t *testing.T) {
 	if errs := CheckEnvironments(cfg, nil); len(errs) != 0 {
 		t.Errorf("with no default: %v", errs)
 	}
-	cfg.Projects.Environment = "box"
+	cfg.Projects.Environment = config.EnvironmentNames{"box"}
 	if errs := CheckEnvironments(cfg, nil); len(errs) != 1 || !strings.Contains(errs[0].Error(), `no [projects] table covers ("*/*" here), in the default environment "box": `) {
 		t.Errorf("errors %v", errs)
 	}
@@ -102,7 +102,7 @@ func TestFreshHostEnvironment(t *testing.T) {
 	env := f.inEnvironment(t)
 	f.names(config.Environment{Kind: config.KindHost})
 	f.d.Config.Harness["glm"] = config.Harness{Kind: "claude", Sandbox: config.SandboxPlaypen, SandboxArgs: []string{"--boxed"}}
-	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box", Needs: []string{environment.NeedNix}}
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"box"}, Needs: []string{environment.NeedNix}}
 	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestFreshUnfitEnvironment(t *testing.T) {
 	}{
 		"nix in playpen": {func(f *fixture) {
 			f.names(config.Environment{Kind: config.KindPlaypen, Max: 1})
-			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box", Needs: []string{environment.NeedNix}}
+			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"box"}, Needs: []string{environment.NeedNix}}
 		}, `projects."o/r" needs nix, which its environment "box", of kind playpen, does not allow`},
 		"nix by the sandbox key": {func(f *fixture) {
 			f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Needs: []string{environment.NeedNix}}}

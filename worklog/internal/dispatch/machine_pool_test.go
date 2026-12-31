@@ -575,14 +575,14 @@ func TestPlaceChoosesUnderTheLocks(t *testing.T) {
 }
 
 // Where a project's runs would be claimed, for bosun: what every machine that can take them gives, else
-// the environment it names.
+// the environment it names, or, of several, that of a run on this one.
 func TestRunEnvironment(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.inEnvironment(t).SetAllows(environment.Allows{})
 	f.pooled(t)
 	cfg := f.d.Config
-	cfg.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+	cfg.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}}
 	cfg.Identity = map[string]identity.Identity{"work": {Name: "work"}}
 	both := []string{config.KindPlaypen, config.KindHost}
 	for name, c := range map[string]struct {
@@ -593,10 +593,16 @@ func TestRunEnvironment(t *testing.T) {
 		"playpen alone":       {config.Project{Isolation: both[:1]}, environment.BySandbox},
 		"the host alone":      {config.Project{Isolation: both[1:]}, environment.None},
 		"the host, for nix":   {config.Project{Isolation: both, Needs: []string{"nix"}}, environment.None},
-		"a named playpen":     {config.Project{Isolation: both[:1], Environment: "box"}, "box"},
+		"a named playpen":     {config.Project{Isolation: both[:1], Environment: config.EnvironmentNames{"box"}}, "box"},
 		"one or the other":    {config.Project{Isolation: both, Pool: []string{"shirka", "ash"}}, ""},
-		"no machine takes it": {config.Project{Isolation: both, Needs: []string{"aarch64"}, Environment: "box"}, "box"},
+		"no machine takes it": {config.Project{Isolation: both, Needs: []string{"aarch64"}, Environment: config.EnvironmentNames{"box"}}, "box"},
 		"an identity's":       {config.Project{Isolation: both, Pool: []string{"shirka", "ash"}, Identity: new("work")}, environment.BySandbox},
+		// shirka offers the host alone, and ash, this machine, both.
+		"several, here":         {config.Project{Environment: config.EnvironmentNames{"open", "box"}}, "open"},
+		"several, by isolation": {config.Project{Environment: config.EnvironmentNames{"open", "box"}, Isolation: both}, "box"},
+		"several, for nix":      {config.Project{Environment: config.EnvironmentNames{"box", "open"}, Needs: []string{"nix"}}, "open"},
+		"several, by machine":   {config.Project{Environment: config.EnvironmentNames{"box", "open"}, Pool: []string{"shirka", "ash"}}, "box"},
+		"several, not here":     {config.Project{Environment: config.EnvironmentNames{"box", "open"}, Pool: []string{"shirka"}}, "open"},
 	} {
 		cfg.Projects.Repos = map[string]config.Project{"o/r": c.p}
 		if got := RunEnvironment(cfg, f.d.Environment, "o/r"); got != c.want {

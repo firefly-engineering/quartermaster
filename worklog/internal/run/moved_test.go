@@ -25,9 +25,9 @@ func inConfig(t *testing.T, d *Deps, now string) {
 	t.Helper()
 	cfg := config.Config{Projects: d.Projects, Harness: map[string]config.Harness{"box": {Kind: "claude"}},
 		Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}}}
-	cfg.Projects.Wildcards = map[string]config.Project{"o": {Environment: now}}
+	cfg.Projects.Wildcards = map[string]config.Project{"o": {Environment: config.EnvironmentNames{now}}}
 	for repo, p := range cfg.Projects.Repos {
-		p.Environment = now
+		p.Environment = config.EnvironmentNames{now}
 		cfg.Projects.Repos[repo] = p
 	}
 	git, state := d.as("o/r").Git, t.TempDir()

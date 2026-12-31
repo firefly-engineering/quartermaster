@@ -895,6 +895,8 @@ type ProjectInfo struct {
 	Accounts []string // effective perimeter; nil when omitted (older worklog)
 	// Environment is the environment its runs work in (ADR 0032), named or by default; "" for none.
 	Environment string
+	// EnvironmentPerRun is whether each run gets one of several environments, which Environment then does not say.
+	EnvironmentPerRun bool
 	// Elsewhere is whether its runs may go to another machine than the worklog's (ADR 0033).
 	Elsewhere bool
 	// Identity is the GitHub identity its work is done under, its name and gh_config_dir alone; the zero
@@ -909,10 +911,12 @@ type ProjectConfigs struct {
 	DefaultAccounts []string // those of any project not listed; nil when omitted (older worklog)
 	// DefaultEnvironment is the environment the runs of any project not listed work in; "" for none.
 	DefaultEnvironment string
-	AccountKinds       map[string]string      // account name to harness kind; nil when omitted (older worklog)
-	Repos              map[string]ProjectInfo // by owner/repo
-	Wildcards          map[string]ProjectInfo // by owner, from `<owner>/*`
-	FollowupLabel      string                 // the label of filed follow-ups; "" from an older worklog
+	// DefaultEnvironmentPerRun is ProjectInfo.EnvironmentPerRun of any project not listed.
+	DefaultEnvironmentPerRun bool
+	AccountKinds             map[string]string      // account name to harness kind; nil when omitted (older worklog)
+	Repos                    map[string]ProjectInfo // by owner/repo
+	Wildcards                map[string]ProjectInfo // by owner, from `<owner>/*`
+	FollowupLabel            string                 // the label of filed follow-ups; "" from an older worklog
 	// NeedsLabelPrefix starts an issue's label that adds a need (vocab.Needs); "" for none.
 	NeedsLabelPrefix string
 }
@@ -958,6 +962,12 @@ func (p ProjectConfigs) AccountsFor(repo string) []string {
 // worklog has merged with its owner's, else its owner's `<owner>/*` one, else the default; "" for none.
 func (p ProjectConfigs) EnvironmentFor(repo string) string { return p.infoFor(repo).Environment }
 
+// EnvironmentPerRunFor returns whether each of repo's runs gets one of several environments, from the entry
+// EnvironmentFor reads.
+func (p ProjectConfigs) EnvironmentPerRunFor(repo string) bool {
+	return p.infoFor(repo).EnvironmentPerRun
+}
+
 // ElsewhereFor returns whether repo's runs may go to another machine, from the entry EnvironmentFor reads.
 func (p ProjectConfigs) ElsewhereFor(repo string) bool { return p.infoFor(repo).Elsewhere }
 
@@ -983,7 +993,7 @@ func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 	if w, ok := lookupFold(p.Wildcards, owner); ok {
 		return w
 	}
-	return ProjectInfo{Environment: p.DefaultEnvironment}
+	return ProjectInfo{Environment: p.DefaultEnvironment, EnvironmentPerRun: p.DefaultEnvironmentPerRun}
 }
 
 func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
@@ -1008,6 +1018,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	var v struct {
 		DefaultAccounts    []string          `json:"default_accounts"`
 		DefaultEnvironment string            `json:"default_environment"`
+		DefaultPerRun      bool              `json:"default_environment_per_run"`
 		AccountKinds       map[string]string `json:"account_kinds"`
 		Projects           []struct {
 			Repo        string   `json:"repo"`
@@ -1015,6 +1026,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 			Jira        *Jira    `json:"jira"`
 			Accounts    []string `json:"accounts"`
 			Environment string   `json:"environment"`
+			PerRun      bool     `json:"environment_per_run"`
 			Elsewhere   bool     `json:"elsewhere"`
 			Identity    *struct {
 				Name        string `json:"name"`
@@ -1028,16 +1040,17 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		return ProjectConfigs{}, fmt.Errorf("worklog note projects: %w", err)
 	}
 	pcs := ProjectConfigs{
-		DefaultAccounts:    v.DefaultAccounts,
-		DefaultEnvironment: v.DefaultEnvironment,
-		AccountKinds:       v.AccountKinds,
-		Repos:              map[string]ProjectInfo{},
-		Wildcards:          map[string]ProjectInfo{},
-		FollowupLabel:      v.FollowupLabel,
-		NeedsLabelPrefix:   v.NeedsLabelPrefix,
+		DefaultAccounts:          v.DefaultAccounts,
+		DefaultEnvironment:       v.DefaultEnvironment,
+		DefaultEnvironmentPerRun: v.DefaultPerRun,
+		AccountKinds:             v.AccountKinds,
+		Repos:                    map[string]ProjectInfo{},
+		Wildcards:                map[string]ProjectInfo{},
+		FollowupLabel:            v.FollowupLabel,
+		NeedsLabelPrefix:         v.NeedsLabelPrefix,
 	}
 	for _, p := range v.Projects {
-		info := ProjectInfo{Linear: p.Linear, Jira: p.Jira, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}
+		info := ProjectInfo{Linear: p.Linear, Jira: p.Jira, Accounts: p.Accounts, Environment: p.Environment, EnvironmentPerRun: p.PerRun, Elsewhere: p.Elsewhere}
 		if i := p.Identity; i != nil {
 			info.Identity = identity.Identity{Name: i.Name, GHConfigDir: i.GHConfigDir}
 		}

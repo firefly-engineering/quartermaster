@@ -75,7 +75,7 @@ func setup(t *testing.T) *fixture {
 	none := ""
 	cfg := config.Defaults()
 	cfg.Environment = map[string]config.Environment{"far": {Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8, Builders: &none}}
-	cfg.Projects = config.Projects{Root: filepath.Join(dir, "src"), Environment: "far"}
+	cfg.Projects = config.Projects{Root: filepath.Join(dir, "src"), Environment: config.EnvironmentNames{"far"}}
 	f.k = Keeper{Config: cfg, Dir: filepath.Join(dir, "upkeep"),
 		VM: vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
 			Bounds: vm.Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}},
@@ -466,7 +466,7 @@ func TestTendPrune(t *testing.T) {
 		t.Errorf("removed %s, want %q", text, old)
 	}
 	// A project that moved to no vm keeps its template while it has an open run there.
-	f.k.Config.Projects.Environment, f.open[repo] = "", true
+	f.k.Config.Projects.Environment, f.open[repo] = nil, true
 	tend(0, 0)
 	tend(25*time.Hour, 0)
 	f.open[repo] = false
@@ -478,6 +478,25 @@ func TestTendPrune(t *testing.T) {
 	tend(25*time.Hour, 1)
 	if got := f.Machines(); !slices.Equal(got, []string{"ash-devbox", "qm-vm-", "qm-vm-base-mine", "qm-vm-template-a-b-c-d"}) {
 		t.Errorf("machines %q, want the developer's alone", got)
+	}
+}
+
+// The template of a project that names a vm beside environments of other kinds is made, and kept while it does.
+func TestTendSeveralEnvironments(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.k.Config.Environment["ship"] = config.Environment{Kind: config.KindContainer, Base: "path:/g#agent"}
+	f.k.Config.Projects.Environment = config.EnvironmentNames{"ship", "far"}
+	f.ready(repo)
+	made := f.images("template")
+	for range 2 {
+		if out := f.tend([]string{repo}); len(out.Removed) != 0 {
+			t.Errorf("removed %q", out.Removed)
+		}
+		f.now = f.now.Add(48 * time.Hour)
+	}
+	if got := f.images("template"); len(made) != 1 || !slices.Equal(got, made) {
+		t.Errorf("templates %q, want %q", got, made)
 	}
 }
 

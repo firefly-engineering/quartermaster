@@ -301,7 +301,7 @@ func TestEnvironments(t *testing.T) {
 	t.Parallel()
 	c := New(func(_ context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "projects") {
-			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open","elsewhere":true},{"repo":"p/none","accounts":[]}]}`), nil
+			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open","environment_per_run":true,"elsewhere":true},{"repo":"p/none","accounts":[]}]}`), nil
 		}
 		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}],"machines":[{"machine":"shirka","failures":["nix: x"]}]}`), nil
 	}, "")
@@ -316,6 +316,9 @@ func TestEnvironments(t *testing.T) {
 	}
 	if !p.ElsewhereFor("o/open") || p.ElsewhereFor("o/r") {
 		t.Error("elsewhere is not the project's own")
+	}
+	if !p.EnvironmentPerRunFor("o/open") || p.EnvironmentPerRunFor("o/r") || p.EnvironmentPerRunFor("z/z") {
+		t.Error("whether each run gets one of several environments is not the project's own")
 	}
 	pre, machines, err := c.Preflight(t.Context())
 	if len(machines) != 1 || machines[0].Machine != "shirka" || len(machines[0].Failures) != 1 {
@@ -406,14 +409,14 @@ func TestDispatchIntoAnEnvironmentNotReady(t *testing.T) {
 func TestDefaultEnvironment(t *testing.T) {
 	t.Parallel()
 	c := New(func(context.Context, ...string) ([]byte, error) {
-		return []byte(`{"default_accounts":["claude"],"default_environment":"vault","projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"p/none","accounts":[]}]}`), nil
+		return []byte(`{"default_accounts":["claude"],"default_environment":"vault","default_environment_per_run":true,"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"p/none","accounts":[]}]}`), nil
 	}, "")
 	p, err := c.Projects(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for repo, want := range map[string]string{"z/z": "vault", "o/r": "box", "p/none": ""} {
-		if got := p.EnvironmentFor(repo); got != want {
+		if got := p.EnvironmentFor(repo); got != want || p.EnvironmentPerRunFor(repo) != (repo == "z/z") {
 			t.Errorf("%s: environment %q, want %q", repo, got, want)
 		}
 	}

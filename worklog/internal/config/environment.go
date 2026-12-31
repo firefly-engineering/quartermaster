@@ -23,7 +23,7 @@ const (
 )
 
 // Environment is an [environment.<name>] table (ADR 0032): a place a project's runs work in, which
-// the project or its owner names, else `[projects] environment` for them all. None by default.
+// the project or its owner names, else `[projects] environment` for them all, one of each kind at most. None by default.
 type Environment struct {
 	Kind string `toml:"kind"` // one of environment.Kinds
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring
@@ -129,20 +129,54 @@ func anywhere(ref string) bool {
 	return true
 }
 
-// EnvironmentOf is the environment repo's project or its owner names, else the default one, with its
-// name; "" when there is none, and each run's harness then says where it works (Boxed), or when it is of a kind the
-// project's `isolation` does not accept.
-func (c Config) EnvironmentOf(repo string) (string, Environment) {
-	p := c.Projects.Project(repo)
-	env := c.Environment[p.Environment]
-	if p.Isolation != nil && !slices.Contains(p.Isolation, env.Kind) {
-		return "", Environment{}
+// EnvironmentNames is the `environment` of a project, an owner or [projects]: a name, or a list of them, at most one of
+// each kind. Nil, which "" is too, names none.
+type EnvironmentNames []string
+
+// UnmarshalTOML reads a string or an array of strings.
+func (n *EnvironmentNames) UnmarshalTOML(v any) error {
+	if name, ok := v.(string); ok {
+		*n = nil
+		if name != "" {
+			*n = EnvironmentNames{name}
+		}
+		return nil
 	}
-	return p.Environment, env
+	list, ok := v.([]any)
+	if !ok {
+		return fmt.Errorf("environment: want a name or an array of names, not %T", v)
+	}
+	*n = make(EnvironmentNames, len(list)) // not nil when empty, for validateNames to refuse it
+	for i, x := range list {
+		if (*n)[i], ok = x.(string); !ok {
+			return fmt.Errorf("environment: want an array of names, not an element of type %T", x)
+		}
+	}
+	return nil
+}
+
+// EnvironmentsOf is the environments that repo's project or its owner names, else the default ones, in their
+// order, less those of a kind the project's `isolation` does not accept. With none, each run's harness says where it works
+// (Boxed), or its isolation does (ClaimOf).
+func (c Config) EnvironmentsOf(repo string) []string {
+	p := c.Projects.Project(repo)
+	return slices.DeleteFunc(slices.Clone(p.Environment), func(name string) bool {
+		return p.Isolation != nil && !slices.Contains(p.Isolation, c.Environment[name].Kind)
+	})
+}
+
+// EnvironmentFor is the one of EnvironmentsOf that is of kind, "" for none.
+func (c Config) EnvironmentFor(repo, kind string) string {
+	for _, name := range c.EnvironmentsOf(repo) {
+		if c.Environment[name].Kind == kind {
+			return name
+		}
+	}
+	return ""
 }
 
 // Boxed reports whether a fresh dispatch of repo on harness works inside a boundary: the
-// environment of its project (EnvironmentOf) decides, whatever the harness's sandbox says, and with none
+// environment of its project (Place) decides, whatever the harness's sandbox says, and with none
 // that key does.
 func (c Config) Boxed(repo, harness string) bool { return c.Place(repo, "").Boxed(harness) }
 
@@ -156,14 +190,14 @@ type Place struct {
 
 // Place is where a run of repo works. claimed, what its record keeps (record.AgentRun.Environment),
 // decides, whatever the configuration says since. With "", for a run not claimed yet or a record from
-// before the key, the project's environment does, or the first isolation it accepts. Nothing else
+// before the key, the first isolation the project accepts does, its environment's with none listed. Nothing else
 // chooses between the two; which isolation a new run gets, package placement does.
 func (c Config) Place(repo, claimed string) Place {
 	if claimed == "" {
-		if isolation := c.Projects.Project(repo).Isolation; len(isolation) > 0 {
-			claimed = c.ClaimOf(repo, isolation[0])
-		} else {
-			claimed, _ = c.EnvironmentOf(repo)
+		if isolations := c.Isolations(repo); len(isolations) > 0 {
+			claimed = c.ClaimOf(repo, isolations[0])
+		} else if named := c.EnvironmentsOf(repo); len(named) > 0 {
+			claimed = named[0] // one that is not configured
 		}
 	}
 	return Place{Name: claimed, cfg: c}
@@ -322,10 +356,8 @@ func validateEnvironments(cfg Config) error {
 			return err
 		}
 	}
-	if name := cfg.Projects.Environment; name != "" {
-		if _, ok := cfg.Environment[name]; !ok {
-			return fmt.Errorf("projects.environment: %q names no [environment.%s] table", name, name)
-		}
+	if err := validateNames(cfg, "projects", cfg.Projects.Environment); err != nil {
+		return err
 	}
 	for _, key := range cfg.Projects.Keys() {
 		p := cfg.Projects.Project(key)
@@ -333,16 +365,39 @@ func validateEnvironments(cfg Config) error {
 		if err := oneOf(at+".needs", "a capability", p.Needs, cfg.Capabilities()); err != nil {
 			return err
 		}
-		if p.Environment == "" {
+		if err := validateNames(cfg, at, p.Environment); err != nil {
+			return err
+		}
+		// Of several, the host is no fault where no run gets this machine's: validateMachines says the same of an isolation.
+		host := cfg.EnvironmentFor(key, KindHost)
+		if p.Isolation != nil || host == "" || cfg.NewRuns(key).Bounded || len(p.Environment) > 1 && !cfg.bareHere(key) {
 			continue
 		}
-		e, ok := cfg.Environment[p.Environment]
-		if !ok {
-			return fmt.Errorf("%s.environment: %q names no [environment.%s] table", at, p.Environment, p.Environment)
+		if st := cfg.StagesFor(key); st.Rework != nil || st.Review != nil {
+			return fmt.Errorf("%s: its runs have stages, which only a run inside a boundary goes through, and its environment %q is the host: set stages = {} (and no publish.review, its deprecated form) or another environment", at, host)
 		}
-		if st := cfg.StagesFor(key); p.Isolation == nil && e.Kind == KindHost && !cfg.NewRuns(key).Bounded && (st.Rework != nil || st.Review != nil) {
-			return fmt.Errorf("%s: its runs have stages, which only a run inside a boundary goes through, and its environment %q is the host: set stages = {} (and no publish.review, its deprecated form) or another environment", at, p.Environment)
+	}
+	return nil
+}
+
+// validateNames checks names, the `environment` of the table at key at: each configured, and no two of one kind,
+// as the kind a run gets says which of them it works in.
+func validateNames(cfg Config, at string, names EnvironmentNames) error {
+	if names != nil && len(names) == 0 {
+		return fmt.Errorf("%s.environment is empty: name an environment, or leave the key out", at)
+	}
+	of := map[string]string{} // by kind
+	for i, name := range names {
+		e, ok := cfg.Environment[name]
+		switch other := of[e.Kind]; {
+		case !ok:
+			return fmt.Errorf("%s.environment: %q names no [environment.%s] table", at, name, name)
+		case slices.Contains(names[:i], name):
+			return fmt.Errorf("%s.environment: %q is listed twice", at, name)
+		case other != "":
+			return fmt.Errorf("%s.environment: %q and %q are both of kind %q: name one of each kind at most", at, other, name, e.Kind)
 		}
+		of[e.Kind] = name
 	}
 	return nil
 }

@@ -118,11 +118,10 @@ func subdirectories(dir string) (names []string) {
 
 // serves is the vm environment that new runs of repo work in on this machine, "" for none.
 func (t *tending) serves(repo string) string {
-	name, env := t.Config.EnvironmentOf(repo)
-	if env.Kind != config.KindVM || !slices.ContainsFunc(t.Config.Pool(repo), func(m string) bool { return !t.Config.Elsewhere(m) }) {
+	if !slices.ContainsFunc(t.Config.Pool(repo), func(m string) bool { return !t.Config.Elsewhere(m) }) {
 		return ""
 	}
-	return name
+	return t.Config.EnvironmentFor(repo, config.KindVM)
 }
 
 // mine is what is wanted of this machine's vms, with the bases it is made from. looked is false when Tart was not asked, or could

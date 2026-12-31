@@ -68,7 +68,7 @@ environment = "far"
 		{"p/far", "far", 0, true, true, true, "", true},
 		{"x/y", "", 0, false, false, false, "", false},
 	} {
-		name, _ := cfg.EnvironmentOf(c.repo)
+		name := strings.Join(cfg.EnvironmentsOf(c.repo), " ")
 		if n := len(cfg.Projects.Project(c.repo).Needs); name != c.name || n != c.needs {
 			t.Errorf("%s: environment %q, %d needs", c.repo, name, n)
 		}
@@ -132,7 +132,7 @@ isolation = ["playpen"]
 		{"p/both", "box", environment.None},
 		{"p/boxed", "box", "box"},
 	} {
-		if name, _ := cfg.EnvironmentOf(c.repo); name != c.name {
+		if name := strings.Join(cfg.EnvironmentsOf(c.repo), " "); name != c.name {
 			t.Errorf("%s: environment %q, want %q", c.repo, name, c.name)
 		}
 		// pi sets sandbox, which the default wins over as a named one does.
@@ -175,6 +175,21 @@ func TestEnvironmentErrors(t *testing.T) {
 		"no such table":           {boxes + "[projects.\"o/r\"]\nenvironment = \"nope\"\n", `projects."o/r".environment: "nope" names no`},
 		"no such default":         {boxes + "[projects]\nenvironment = \"nope\"\n", `projects.environment: "nope" names no [environment.nope] table`},
 		"default not a string":    {boxes + "[projects.environment]\nkind = \"host\"\n", "projects.environment"},
+		"an empty list":           {boxes + "[projects.\"o/r\"]\nenvironment = []\n", `projects."o/r".environment is empty`},
+		"an empty list, over its owner's": {boxes + "[projects.\"o/*\"]\nenvironment = \"box\"\n[projects.\"o/r\"]\nenvironment = []\n",
+			`projects."o/r".environment is empty`},
+		"an empty default":        {boxes + "[projects]\nenvironment = []\n", `projects.environment is empty`},
+		"no such table in a list": {boxes + "[projects.\"o/*\"]\nenvironment = [\"box\", \"nope\"]\n", `projects."o/*".environment: "nope" names no`},
+		"a repeat":                {boxes + "[projects]\nenvironment = [\"box\", \"box\"]\n", `projects.environment: "box" is listed twice`},
+		"two of one kind": {boxes + "[environment.crate]\nkind = \"playpen\"\n[projects.\"o/r\"]\nenvironment = [\"box\", \"open\", \"crate\"]\n",
+			`projects."o/r".environment: "box" and "crate" are both of kind "playpen"`},
+		"an isolation of no listed kind": {boxes + "[projects.\"o/r\"]\nenvironment = [\"box\", \"far\"]\nisolation = [\"container\", \"vm\"]\n",
+			`projects."o/r".isolation: "container" needs`},
+		"a list of no strings": {boxes + "[projects.\"o/r\"]\nenvironment = [1]\n", "environment"},
+		"stages on a host of a list": {boxes + "[projects.\"o/r\"]\nenvironment = [\"box\", \"open\"]\nstages = { review = { rounds = 2 } }\n",
+			`projects."o/r": its runs have stages`},
+		"no channel a listed playpen can run": {strings.Replace(boxes, `github_minter = ["mint"]`, "", 1) +
+			"[projects.\"o/r\"]\nenvironment = [\"open\", \"box\"]\n", `its environment "box" can run`},
 		"stages on the default host": {boxes + "[projects]\nenvironment = \"open\"\n[projects.\"o/*\"]\nstages = { review = { rounds = 2 } }\n",
 			`projects."o/*": its runs have stages`},
 		"no channel the default can run": {strings.Replace(boxes, `github_minter = ["mint"]`, "", 1) +
@@ -275,7 +290,7 @@ func TestPlace(t *testing.T) {
 		Account:     map[string]Account{"claude": {ModelMinter: []string{"m"}, GitHubMinter: []string{"m"}}},
 		Harness:     map[string]Harness{"claude": {Kind: "claude"}, "keyed": {Kind: "claude", Sandbox: SandboxPlaypen}},
 		Environment: map[string]Environment{"box": {Kind: KindPlaypen}, "open": {Kind: KindHost}},
-		Projects:    Projects{Repos: map[string]Project{"o/box": {Environment: "box"}, "o/open": {Environment: "open"}}},
+		Projects:    Projects{Repos: map[string]Project{"o/box": {Environment: EnvironmentNames{"box"}}, "o/open": {Environment: EnvironmentNames{"open"}}}},
 	}
 	for _, c := range []struct {
 		repo, claimed         string
@@ -353,5 +368,69 @@ needs = ["nix"]
 	}
 	if _, err := Load(Options{Home: home, Config: write(t, strings.Replace(body, `environment = "ship"`, "", 1))}); err == nil || !strings.Contains(err.Error(), `"container" needs the project's environment`) {
 		t.Errorf("accepting a container with no environment of the kind: %v", err)
+	}
+}
+
+// A project names one environment of each kind, and a run isolated as a kind is claimed in that one. Each level
+// replaces the one it overrides whole, and an `isolation` leaves out the environments of other kinds.
+func TestEnvironmentForEachKind(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, boxes+`[environment.ship]
+kind = "container"
+[projects]
+environment = ["far", "ship"]
+[projects."o/*"]
+environment = ["box", "far"]
+[projects."o/r"]
+environment = ["ship", "far"]
+[projects."p/r"]
+isolation = ["container", "vm", "playpen"]
+[projects."p/one"]
+isolation = ["vm"]
+[projects."p/name"]
+environment = "ship"
+[projects."p/unset"]
+environment = ""
+[projects."q/away"]
+environment = ["box", "open"]
+pool = ["shirka"]
+stages = { review = { rounds = 2 } }
+[machine.shirka]
+rex = "shirka"
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		repo                    string
+		names, isolations       string
+		playpen, vm, ship, host string // what a run isolated as each is claimed in
+		first                   string // where one not claimed yet works, when nothing else decides
+		placed                  bool
+	}{
+		{"x/y", "far ship", "vm container", "+sandbox", "far", "ship", "+none", "far", true},
+		{AnyRepo, "far ship", "vm container", "+sandbox", "far", "ship", "+none", "far", true},
+		{"o/other", "box far", "playpen vm", "box", "far", "+sandbox", "+none", "box", true},
+		{"o/r", "ship far", "container vm", "+sandbox", "far", "ship", "+none", "ship", true},
+		{"p/r", "far ship", "container vm playpen", "+sandbox", "far", "ship", "+none", "ship", true},
+		{"p/one", "far", "vm", "+sandbox", "far", "+sandbox", "+none", "far", true},
+		{"p/name", "ship", "container", "+sandbox", "+sandbox", "ship", "+none", "ship", false},
+		{"p/unset", "far ship", "vm container", "+sandbox", "far", "ship", "+none", "far", true},
+		{"q/away", "box open", "playpen host", "box", "+sandbox", "+sandbox", "open", "box", true},
+	} {
+		if got := strings.Join(cfg.EnvironmentsOf(c.repo), " "); got != c.names {
+			t.Errorf("%s: environments %q, want %q", c.repo, got, c.names)
+		}
+		if got := strings.Join(cfg.Isolations(c.repo), " "); got != c.isolations {
+			t.Errorf("%s: isolations %q, want %q", c.repo, got, c.isolations)
+		}
+		for kind, want := range map[string]string{KindPlaypen: c.playpen, KindVM: c.vm, KindContainer: c.ship, KindHost: c.host} {
+			if got := cfg.ClaimOf(c.repo, kind); got != want {
+				t.Errorf("%s: a run in a %s is claimed in %q, want %q", c.repo, kind, got, want)
+			}
+		}
+		if got := cfg.Place(c.repo, "").Name; got != c.first || cfg.Placed(c.repo) != c.placed {
+			t.Errorf("%s: works in %q, placed %v", c.repo, got, cfg.Placed(c.repo))
+		}
 	}
 }

@@ -213,17 +213,20 @@ func (c Config) Pool(repo string) []string {
 // caps then hold. Otherwise every run works on this machine, and an environment's own max caps it.
 func (c Config) Machined(repo string) bool { return c.Pool(repo)[0] != "" }
 
-// Isolations is the kinds of environment repo accepts, in order: its `isolation`, else that of the
-// environment it names. Nil leaves it to each run's harness.
+// Isolations is the kinds of environment repo accepts, in order: its `isolation`, else those of the
+// environments it names. Nil leaves it to each run's harness.
 func (c Config) Isolations(repo string) []string {
 	p := c.Projects.Project(repo)
 	if p.Isolation != nil {
 		return p.Isolation
 	}
-	if e, ok := c.Environment[p.Environment]; ok {
-		return []string{e.Kind}
+	var kinds []string
+	for _, name := range p.Environment {
+		if e, ok := c.Environment[name]; ok {
+			kinds = append(kinds, e.Kind)
+		}
 	}
-	return nil
+	return kinds
 }
 
 // NewRuns is what a new run of a project may get: the one place that knows that a project with a GitHub
@@ -269,9 +272,10 @@ func (n NewRuns) On(kind, harness string) bool {
 func (n NewRuns) None() bool { return n.Isolations != nil && len(n.Isolations) == 0 }
 
 // Placed reports whether a new run of repo is given its machine and isolation by package placement:
-// with neither machines nor an `isolation`, its environment or its harness alone says where it works.
+// with neither machines, an `isolation` nor several environments, its environment or its harness alone says where it works.
 func (c Config) Placed(repo string) bool {
-	return c.Machined(repo) || c.Projects.Project(repo).Isolation != nil
+	p := c.Projects.Project(repo)
+	return c.Machined(repo) || p.Isolation != nil || len(p.Environment) > 1
 }
 
 // Candidate is the machine called name as package placement takes it, with nothing running and
@@ -317,10 +321,10 @@ func (c Config) bareElsewhere(repo string) bool {
 	return slices.Contains(c.NewRuns(repo).Isolations, KindHost) && !c.bareHere(repo)
 }
 
-// ClaimOf is what a run of repo isolated as kind is claimed in: the environment its project names
-// when it is of that kind, else the default playpen, or none for the host.
+// ClaimOf is what a run of repo isolated as kind is claimed in: the environment of that kind its project
+// names (EnvironmentFor), else the default playpen, or none for the host.
 func (c Config) ClaimOf(repo, kind string) string {
-	if name, _ := c.EnvironmentOf(repo); name != "" && c.Environment[name].Kind == kind {
+	if name := c.EnvironmentFor(repo, kind); name != "" {
 		return name
 	}
 	if kind == KindHost {
@@ -406,7 +410,7 @@ func validateMachines(cfg Config) error {
 			return err
 		}
 		for _, kind := range []string{KindVM, KindContainer} {
-			if slices.Contains(p.Isolation, kind) && cfg.Environment[p.Environment].Kind != kind {
+			if slices.Contains(p.Isolation, kind) && cfg.EnvironmentFor(key, kind) == "" {
 				return fmt.Errorf("%s.isolation: %q needs the project's environment to name one of that kind, whose base its runs start from", at, kind)
 			}
 		}

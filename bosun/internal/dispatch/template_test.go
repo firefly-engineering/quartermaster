@@ -156,6 +156,46 @@ func TestTemplateWaitOfAnUnblockOnItsMachine(t *testing.T) {
 	}
 }
 
+// TestTemplateWaitOfOneOfSeveral: of a project whose runs each get one of several environments, what one of them lacks holds
+// back the work that would get it alone, each that is missing is asked for, and a dispatch into one closes no event of another.
+func TestTemplateWaitOfOneOfSeveral(t *testing.T) {
+	t.Parallel()
+	there := vocab.Unprepared{Machine: "shirka", Repo: "o/a"}
+	away := func(id string) error { return fmt.Errorf("%s: %w: %s", id, worklog.ErrNotReady, there.Run("")) }
+	cfg := boxed(ghCfg(3, "o/a"), "o/a")
+	cfg.NeedsLabelPrefix = "needs:"
+	p := cfg.Projects["o/a"]
+	p.EnvironmentPerRun = true
+	cfg.Projects["o/a"] = p
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1, "needs:macos"))
+	f.Add(ready("o/a", 2, "needs:macos"))
+	f.Add(ready("o/a", 3, "needs:linux"))
+	n := &notes{failDisp: map[string]error{"a-1": notReady("a-1", "o/a"), "a-3": away("a-3")}}
+	rec, out := events.New(nil), &strings.Builder{}
+	if err := (Pass{Notes: n, GitHub: f, Out: out, Events: rec}).Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := []events.Wait{{For: vocab.Unprepared{Environment: "box", Repo: "o/a"}, Items: "o/a#1, o/a#2"}, {For: there, Items: "o/a#3"}}
+	if got := rec.Waits(); !slices.Equal(got, want) || strings.Contains(out.String(), "dispatched") {
+		t.Errorf("waits %+v, want %+v, out:\n%s", got, want, out)
+	}
+
+	delete(n.failDisp, "a-3")
+	s, out := newSink(), &strings.Builder{}
+	if err := (Pass{Notes: n, GitHub: f, Out: out, Events: s}).Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "dispatched ^a-3 in o/a") || !strings.HasPrefix(s.raised["template o/a"], "work in o/a waits (o/a#1, o/a#2): ") {
+		t.Errorf("raised %q, out:\n%s", s.raised, out)
+	}
+	f, s = trackertest.New(t), newSink()
+	f.Add(ready("o/a", 4, "needs:linux"))
+	if err := (Pass{Notes: &notes{}, GitHub: f, Out: &strings.Builder{}, Events: s}).Run(t.Context(), cfg); err != nil || s.cleared["template o/a"] {
+		t.Errorf("err %v, cleared %v, want the event of the other environment kept", err, s.cleared)
+	}
+}
+
 // TestTemplateWaitIsNoStaleSkip: however long it lasts, no stale event is raised for the issue.
 func TestTemplateWaitIsNoStaleSkip(t *testing.T) {
 	t.Parallel()

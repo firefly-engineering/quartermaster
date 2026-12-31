@@ -1594,7 +1594,7 @@ func (f *fixture) names(env config.Environment) {
 	h.Sandbox = ""
 	f.d.Config.Harness["glm"] = h
 	f.d.Config.Environment = map[string]config.Environment{"box": env}
-	f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: "box"}}
+	f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: config.EnvironmentNames{"box"}}}
 }
 
 func testFreshSandboxed(t *testing.T, by func(*fixture)) {

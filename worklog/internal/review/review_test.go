@@ -261,7 +261,7 @@ func TestCommentsToSandboxedWorker(t *testing.T) {
 			if tc.named {
 				f.v.Config.Harness["box"] = config.Harness{Kind: "claude"}
 				f.v.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
-				f.v.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: "box"}}
+				f.v.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: config.EnvironmentNames{"box"}}}
 			}
 			if !tc.alive {
 				f.rex.Edit(func(s *rextest.State) { s.Sessions = nil; s.Workspace("wZ", "r") })

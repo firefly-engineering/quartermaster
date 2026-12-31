@@ -183,11 +183,11 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		prep, err = prepareHere(cfg, h, name, *scratch)
 	}
-	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
+	if in := cfg.EnvironmentsOf(repo); err == nil && repo != "" && !slices.Contains(in, name) {
 		// A run claimed there before its project moved still starts its later agents there.
 		open, listErr := deps(cfg, h).OpenRunIn(repo, name)
 		if !open {
-			err = errors.Join(fmt.Errorf("no run of %s would use it: its environment is %q, not %q, and no open run of it was claimed there", repo, in, name), listErr)
+			err = errors.Join(fmt.Errorf("no run of %s would use it: its environment is %q, not %q, and no open run of it was claimed there", repo, strings.Join(in, ", "), name), listErr)
 		}
 	}
 	if err == nil {
@@ -201,18 +201,18 @@ func prepareVerb(args []string, stdout, stderr io.Writer, h host) int {
 			}
 			var errs []error // one project's failure stops no other's template
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-				if in, _ := cfg.EnvironmentOf(r); in == name && ctx.Err() == nil {
+				if slices.Contains(cfg.EnvironmentsOf(r), name) && ctx.Err() == nil {
 					fetch(r)
 					errs = append(errs, prep.project(ctx, r, say))
 				}
 			}
 			return errors.Join(append(errs, ctx.Err())...)
 		})
-		if in, _ := cfg.EnvironmentOf(config.AnyRepo); repo == "" && in == name {
-			say(fmt.Sprintf("projects.environment is %s: a project that takes it with no table of its own is not prepared: run `worklog environment prepare %s <owner>/<repo>` for each", name, name))
+		if repo == "" && slices.Contains(cfg.EnvironmentsOf(config.AnyRepo), name) {
+			say(fmt.Sprintf("projects.environment names %s: a project that takes it with no table of its own is not prepared: run `worklog environment prepare %s <owner>/<repo>` for each", name, name))
 		}
 		for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
-			if repo == "" && cfg.Projects.Wildcards[owner].Environment == name {
+			if repo == "" && slices.Contains(cfg.Projects.Wildcards[owner].Environment, name) {
 				say(fmt.Sprintf("projects.%q names it too: a project of %s with no table of its own is not prepared: run `worklog environment prepare %s %s/<repo>` for each", owner+"/*", owner, name, owner))
 			}
 		}

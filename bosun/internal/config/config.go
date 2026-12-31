@@ -87,6 +87,9 @@ type Project struct {
 	// (ADR 0032), "" for none. It is not a bosun.toml key: the tick sets it from `worklog note
 	// projects` through [Config.ResolveEnvironments].
 	Environment string `toml:"-"`
+	// EnvironmentPerRun is whether each run gets one of several environments, so that Environment speaks for no
+	// one run. It is not a bosun.toml key: the tick sets it as it does Environment.
+	EnvironmentPerRun bool `toml:"-"`
 	// Elsewhere is whether the project's runs may go to another machine than the worklog's (ADR 0033). It
 	// is not a bosun.toml key: the tick sets it as it does Environment.
 	Elsewhere bool `toml:"-"`
@@ -226,11 +229,11 @@ func (c *Config) ResolveAccounts(accountsFor func(repo string) []string) {
 }
 
 // ResolveEnvironments sets each project's environment from environmentOf, which returns the name of
-// the one repo's runs work in (from `worklog note projects`), "" for none, and whether they may go to
-// another machine, which elsewhere returns.
-func (c *Config) ResolveEnvironments(environmentOf func(repo string) string, elsewhere func(repo string) bool) {
+// the one repo's runs work in (from `worklog note projects`), "" for none, whether each run gets one of several,
+// which perRun returns, and whether they may go to another machine, which elsewhere does.
+func (c *Config) ResolveEnvironments(environmentOf func(repo string) string, perRun, elsewhere func(repo string) bool) {
 	for repo, pr := range c.Projects {
-		pr.Environment, pr.Elsewhere = environmentOf(repo), elsewhere(repo)
+		pr.Environment, pr.EnvironmentPerRun, pr.Elsewhere = environmentOf(repo), perRun(repo), elsewhere(repo)
 		c.Projects[repo] = pr
 	}
 }

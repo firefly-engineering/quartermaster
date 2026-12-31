@@ -41,10 +41,10 @@ func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
 }
 
 // runPreflightHolds is preflightHolds for a run, whose record's marker is m, the zero one for none, but holds
-// nothing that the worklog places itself on one of several machines: its dispatch checks each, passes over one
-// that fails, and answers with a wait when none is left. A checkout on this machine with no name is not placed.
+// nothing that the worklog places itself on one of several machines, or in one of several environments: its dispatch
+// checks each machine and the environment the run gets there, passes over one that fails, and answers with a wait when none is left. A checkout on this machine with no name is not placed.
 func (r *run) runPreflightHolds(repo, tier string, m vocab.Marker) bool {
-	if r.cfg.Projects[repo].Elsewhere && (m.Ws == "" || m.Machine != "") {
+	if p := r.cfg.Projects[repo]; (p.Elsewhere || p.EnvironmentPerRun) && (m.Ws == "" || m.Machine != "") {
 		return false
 	}
 	return r.preflightHolds(repo, tier, m.Model, m.Harness)
