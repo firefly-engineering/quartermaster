@@ -176,6 +176,9 @@ type Launch struct {
 	// Whole is true when Argv takes no more arguments, the harness's being in what it runs, and starts
 	// one agent: another try needs a launch of its own.
 	Whole bool
+	// Fresh is true when an environment that keeps its checkout itself (Allows.OffHost) made a new
+	// checkout rather than going on with an earlier agent's work.
+	Fresh bool
 	// Started is to be called once the agent has reported its first status and its run is claimed, or its
 	// launch is given up: until then the environment may hold back another launch, and Rest and Sweep leave
 	// the run alone. A rework's is called before its record names its checkout. Calling it

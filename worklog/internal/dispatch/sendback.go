@@ -50,6 +50,7 @@ func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string, com
 type back struct {
 	instruction string
 	files       map[string][]byte // launch.files
+	told        bool              // the developer's review comments and answers form are in instruction already
 	review      *runlog.DevReview // the review it is sent back by, nil for none
 	// refresh is set for a run the publisher sends back on its own: it makes the record the claim reads
 	// the one to claim (ConflictRun.Refresh, then the move to a state that can be). summary is the claim's.
@@ -124,8 +125,8 @@ func unjudged(rec *record.Record) bool {
 
 // refusalText is what publish.RefusalFile says: the publisher's reason, which names one file at most,
 // then what the developer was asked about and it leaves out, so the agent is not refused again for it.
-// The files are quoted, by their own names. What the summary adds of an earlier review is left out: the
-// agent is given neither its comments nor how to answer them here.
+// The files are quoted, by their own names. What the summary adds of an earlier review is left out:
+// that file names what stopped the run, and any unanswered comments go in the prompt instead.
 func refusalText(rec *record.Record) string {
 	var text strings.Builder
 	f := rec.Refusal
@@ -156,7 +157,7 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 		return nil, err
 	}
 	// With nothing blocking, AskedFile is removed: an earlier response's may still be there.
-	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(refusalText(rec)), publish.AskedFile: blocking}}
+	b := &back{told: told != "", files: map[string][]byte{publish.RefusalFile: []byte(refusalText(rec)), publish.AskedFile: blocking}}
 	var text strings.Builder
 	if told != "" {
 		fmt.Fprintf(&text, "This work was done already, in this checkout. %s\n\nWhy it needed my review before it is published is in `%s`: undo nothing for that alone, only where a comment asks for it. ",
@@ -165,20 +166,42 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 	} else {
 		fmt.Fprintf(&text, "This work was done already, in this checkout, and the publisher refused it: why is in `%s`. ", publish.RefusalFile)
 	}
+	hasOpen := len(rec.DevReview.Open()) > 0
 	switch {
 	case blocking != nil:
 		fmt.Fprintf(&text, "The recommendations of its reviewer that must be fixed before it is published are in `%s`: change the code as each one asks. ", publish.AskedFile)
-		if told != "" {
+		switch {
+		case told != "":
 			text.WriteString("My comments above take precedence over that file: where one contradicts a recommendation, do as the comment says. ")
+		case hasOpen:
+			text.WriteString("My review comments below take precedence over that file: where one contradicts a recommendation, do as the comment says. ")
 		}
 	case told != "": // the comments are what to do
 	case unjudged(rec):
-		text.WriteString("Nothing was found wrong with it: its review did not finish, so the work was not judged. " +
-			"Check your commits against the ticket and report them again, unchanged if they stand. ")
+		if hasOpen {
+			text.WriteString("Its review did not finish, so the work was not judged. " +
+				"Address my review comments below, check your commits against the ticket, and report them again. ")
+		} else {
+			text.WriteString("Nothing was found wrong with it: its review did not finish, so the work was not judged. " +
+				"Check your commits against the ticket and report them again, unchanged if they stand. ")
+		}
 	default:
 		text.WriteString("Change the work so that it is not refused again. ")
 	}
 	text.WriteString(keepToBookmarks)
 	b.instruction = text.String()
 	return b, nil
+}
+
+// unansweredComments is what a later worker continuing an unpublished run is told of the
+// developer's review comments that still have no answer, keeping each comment's number on the
+// record, with how to answer them in its report. "" when rv is nil or every comment is answered.
+func unansweredComments(rv *runlog.DevReview) string {
+	open := rv.OpenNumbered()
+	if len(open) == 0 {
+		return ""
+	}
+	const lead = "The reviewed work is already in this checkout; continue from it, do not start over. " +
+		"My earlier review of it has comments that have not been answered yet. Address them"
+	return publish.OpenComments(lead, open) + "\n" + publish.AnswersFormat()
 }

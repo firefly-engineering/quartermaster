@@ -247,15 +247,29 @@ func (r *DevReview) Equal(o *DevReview) bool {
 	return r.Base == o.Base && r.Head == o.Head && slices.Equal(r.Comments, o.Comments)
 }
 
-// Open are the comments with no answer, none for nil.
-func (r *DevReview) Open() (open []DevComment) {
+// NumberedComment is a DevComment with its 1-based number on a DevReview.
+type NumberedComment struct {
+	Number int
+	DevComment
+}
+
+// OpenNumbered are the comments with no answer, each with its 1-based number on r; none for nil.
+func (r *DevReview) OpenNumbered() (open []NumberedComment) {
 	if r == nil {
 		return nil
 	}
-	for _, c := range r.Comments {
+	for i, c := range r.Comments {
 		if c.Answer == "" {
-			open = append(open, c)
+			open = append(open, NumberedComment{Number: i + 1, DevComment: c})
 		}
+	}
+	return open
+}
+
+// Open are the comments with no answer, none for nil.
+func (r *DevReview) Open() (open []DevComment) {
+	for _, c := range r.OpenNumbered() {
+		open = append(open, c.DevComment)
 	}
 	return open
 }

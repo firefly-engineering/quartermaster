@@ -140,7 +140,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
 		}
 	}
-	line := environment.Launch{Dir: r.Path, Warnings: warnings, UnseenHint: unseenHint, Started: sync.OnceValue(func() (warnings []string) {
+	line := environment.Launch{Dir: r.Path, Fresh: made, Warnings: warnings, UnseenHint: unseenHint, Started: sync.OnceValue(func() (warnings []string) {
 		defer release()
 		if givenUp {
 			return nil
