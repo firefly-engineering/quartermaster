@@ -5,7 +5,7 @@ only a publish fetched there. After a merge on GitHub, a project with no publish
 older trunk ([#808](https://github.com/firefly-engineering/quartermaster/issues/808)). The issue asked whether a
 tick should fetch, how often, and with which identity:
 
-- **At the point of use.** A `fresh` dispatch and `worklog environment prepare` fetch before they read trunk.
+- **At the point of use.** A `fresh` dispatch and `worklog environment prepare`, when run by hand, fetch before they read trunk.
   No step of bosun's tick does, and there is no interval to set.
 - **Only when asked**: `[dispatch] fetch_trunk`, off by default.
 - **With the project's GitHub identity**, as a publish. It asks nobody anything, and gives up after a minute.
@@ -49,6 +49,7 @@ fetch does not move the working copy.
   a minute each, one after another under bosun's pass lock ([bosun.md](../bosun.md#caps)).
 - Who turns the key on and dispatches unsandboxed runs on top of unpushed work in the main checkout loses that
   starting point.
-- A changed `flake.lock` is noticed at the next dispatch, which is then refused until its template is made. Nothing
-  makes one by itself.
+- A changed `flake.lock` is noticed at the next dispatch, which is then refused until its template is made. bosun's
+  next tick has it made, from trunk as that dispatch fetched it and with no fetch of its own
+  ([ADR 0036](0036-bosun-prepares-what-runs-start-from-and-prunes-it.md), which amends this), unless `[prepare] auto` is off.
 - Amends [ADR 0004](0004-dispatch-isolates-in-a-jj-workspace.md): where a new checkout starts.

@@ -138,6 +138,14 @@ func (v VM) Make(ctx context.Context, repo string, say func(line string)) error 
 	return err
 }
 
+// Before is the image that the one Image names would be made from while s has it not, "" for none: the one before it.
+func (v VM) Before(s Stock, repo string) (string, error) {
+	name, _, err := v.before(s.all, func(name string, _ image) bool {
+		return repo == "" && strings.HasPrefix(name, basePrefix) || repo != "" && s.Of(name, repo)
+	})
+	return name, err
+}
+
 // Last is the template of repo in s that was made last, "" for none. Once trunk's flake.lock or the base has changed no
 // run starts from it (templateReady), but it stays until the one for them is made.
 func (s Stock) Last(repo string) (name string) {

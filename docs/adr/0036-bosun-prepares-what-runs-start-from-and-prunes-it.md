@@ -19,7 +19,8 @@ This reverses that ([#806](https://github.com/firefly-engineering/quartermaster/
 - **A failure is tried again after bosun's `[backoff]`**, kept for the image that failed: another base or `flake.lock` is
   another image, tried at once.
 - **An outdated template starts no run.** The work waits for the new one, and that wait is what has it made. The project's
-  last template is kept until then, however long no work comes.
+  last template is kept until then, however long no work comes, and so is the environment's last base: the next is made from it
+  ([ADR 0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
 - **An image that nothing can use is deleted after a time**, unless a guest is its clone.
 - **The dashboard says why work waits**: the project's `template` event names the issues and runs that do, and how the
   preparation stands. It asks nothing of the developer meanwhile, an exception to
@@ -59,7 +60,7 @@ that in bosun would have to agree on what is current with the code that deletes.
 - The first work of a project after such a change, or after a change of the base, waits for a preparation.
 - With `auto` on, a base that is not there no longer fails the preflight, which would hold the work before it asks for its
   template: nothing would then say that it waits, or have the base made.
-- A project that no work comes to keeps one outdated template on the disk. A base goes once no environment has it.
+- A project that no work comes to keeps one outdated template on the disk, and an environment that none comes to one outdated base. Other bases go once no environment has them.
 - `auto` is on by default, and only bosun acts on it, though the worklog is used alone too
   ([ADR 0015](0015-bosun-dispatches-and-merges-on-a-timer.md)). With it on, the end of a guest deletes no template, so with no bosun only a
   preparation by hand does. Who runs none sets it to false, as the spec and the preflight's warning say.

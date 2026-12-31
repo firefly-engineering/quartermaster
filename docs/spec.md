@@ -3209,8 +3209,8 @@ is not and why, and what it removed. With `[prepare] auto` off it answers `{"off
 - **An outdated template starts no run**: one of another `flake.lock` than trunk's, or of another base than the environment's. The work is refused as with none ([§3]), which is
   what has the new one made, and starts on the first tick after that. The project's outdated template stays meanwhile, though no work may come for a
   long time (*What it removes*). A guest already cloned from it goes on.
-- **What it removes.** A base that no `vm` environment has, and a template whose project no longer works in one here, with no open run claimed there,
-  or whose project has its current one made. While that is not made, the last template made for the project is kept, however old, and the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
+- **What it removes.** A base that no `vm` environment has, nor makes its next one from while that is not there, and a template whose project no longer works in one here, with no open run claimed there,
+  or whose project has its current one made. While that is not made, the last template made for the project is kept, however old, as is the one the next is made from, and the time of those before it goes on. Each goes once it has been so for `keep_unused`, unless a guest is cloned from it. When it cannot tell, as with an environment whose
   table is not complete or `projects.root` not there, it removes nothing and says so. It knows its own images by the whole form of their names, and touches no other.
 
 What runs, what failed and since when an image is unused are files under `upkeep/` in the worklog's state directory, as are the logs of the preparations, `upkeep/logs/`.

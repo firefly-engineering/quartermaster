@@ -355,7 +355,7 @@ func (t *tending) prune(ctx context.Context) {
 	}
 }
 
-// unused is the images that no run can start from any more, with no guest: a base that no environment has, and a template
+// unused is the images that no run can start from any more, with no guest: a base that no environment has, nor makes its next one from, and a template
 // whose project no longer works in a vm here, or has its current one made, or a later one. An err is that this cannot be told.
 func (t *tending) unused(ctx context.Context) ([]string, error) {
 	bases := map[string]bool{}
@@ -364,11 +364,19 @@ func (t *tending) unused(ctx context.Context) ([]string, error) {
 		if t.Config.Environment[name].Kind != config.KindVM {
 			continue
 		}
-		base, _, err := t.image(ctx, vocab.Unprepared{Environment: name}, &t.stock)
+		u := vocab.Unprepared{Environment: name}
+		base, ready, err := t.image(ctx, u, &t.stock)
 		if err != nil {
 			return nil, err // it may be the environment of any image
 		}
 		bases[base], vms = true, append(vms, name)
+		if !ready {
+			from, err := t.before(u, t.stock)
+			if err != nil {
+				return nil, err
+			}
+			bases[from] = true
+		}
 	}
 	var out []string
 	for _, name := range t.stock.Images() {
@@ -390,7 +398,7 @@ func (t *tending) unused(ctx context.Context) ([]string, error) {
 }
 
 // used reports whether the template called name is kept for the runs of repo in one of the environments vms: it is the
-// current one, or the last one made, which stays until that is there, however long no work asks for it. An older one is of
+// current one, or, until that is there, the last one made or the one it is made from, however long no work asks for it. An older one is of
 // no use meanwhile either, so its time goes on. What cannot be told is used.
 func (t *tending) used(ctx context.Context, name, repo string, vms []string) bool {
 	for _, env := range vms {
@@ -399,11 +407,15 @@ func (t *tending) used(ctx context.Context, name, repo string, vms []string) boo
 				continue
 			}
 		}
-		current, ready, err := t.image(ctx, vocab.Unprepared{Environment: env, Repo: repo}, &t.stock)
+		u := vocab.Unprepared{Environment: env, Repo: repo}
+		current, ready, err := t.image(ctx, u, &t.stock)
 		if err != nil || current == name {
 			return true
 		}
-		if !ready && t.stock.Last(repo) == name {
+		if ready {
+			continue
+		}
+		if from, err := t.before(u, t.stock); err != nil || from == name || t.stock.Last(repo) == name {
 			return true
 		}
 	}

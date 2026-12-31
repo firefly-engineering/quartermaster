@@ -228,7 +228,8 @@ func TestTendOnDemand(t *testing.T) {
 }
 
 // Nothing is prepared for a project that no work waits in, whether its template is missing or outdated. The outdated one
-// starts no run, so that the work that comes has the new one made, and stays until that is there, however long that takes.
+// starts no run, so that the work that comes has the new one made, and stays until that is there, however long that takes. So
+// does the base that the environment's new one is made from.
 func TestTendOnlyOnDemand(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -254,7 +255,7 @@ func TestTendOnlyOnDemand(t *testing.T) {
 		old := f.images("template")[0]
 		bases := f.images("base")
 		change()
-		for range 3 { // the base before goes, as no environment has it
+		for range 3 {
 			f.tend([]string{repo})
 			f.now = f.now.Add(48 * time.Hour)
 		}
@@ -262,13 +263,23 @@ func TestTendOnlyOnDemand(t *testing.T) {
 		if got := f.images("template"); !slices.Equal(got, []string{old}) {
 			t.Errorf("%s: templates %q, want the outdated %q alone", name, got, old)
 		}
-		if got := f.images("base"); name == "lock" && !slices.Equal(got, bases) || name == "base" && len(got) != 0 {
-			t.Errorf("%s: bases %q", name, got)
+		if got := f.images("base"); !slices.Equal(got, bases) {
+			t.Errorf("%s: bases %q, want %q", name, got, bases)
 		}
 		if _, err := f.run(repo); err == nil {
 			t.Fatalf("%s: a run started from the outdated template", name)
 		}
+		f.said = nil
 		f.ready(repo)
+		unused := []string{old}
+		if name == "base" {
+			unused = append(bases, old)
+		}
+		for _, from := range unused {
+			if !strings.Contains(strings.Join(f.said, "\n"), " made from "+from+" ") {
+				t.Errorf("%s: said %q, want one made from %s", name, f.said, from)
+			}
+		}
 		v, err := f.run(repo)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -278,8 +289,14 @@ func TestTendOnlyOnDemand(t *testing.T) {
 		}
 		f.tend([]string{repo})
 		f.now = f.now.Add(25 * time.Hour)
-		if out := f.tend([]string{repo}); len(out.Removed) != 1 || !strings.Contains(out.Removed[0], old) {
-			t.Errorf("%s: removed %q, want %s", name, out.Removed, old)
+		out := f.tend([]string{repo})
+		if len(out.Removed) != len(unused) {
+			t.Fatalf("%s: removed %q, want %s", name, out.Removed, unused)
+		}
+		for i, gone := range unused {
+			if !strings.Contains(out.Removed[i], gone) {
+				t.Errorf("%s: removed %q, want %s", name, out.Removed, unused)
+			}
 		}
 	}
 }

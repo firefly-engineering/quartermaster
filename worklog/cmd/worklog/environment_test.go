@@ -332,17 +332,19 @@ repo = `+strconv.Quote(vault)+"\n")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "guest", "o/r")
 	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "--from-scratch", "o/r")
+	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--auto", "--from-scratch", "guest", "o/r")
 }
 
 // With fetch_trunk, a preparation fetches the default branch of each project before it reads its trunk, and a
-// fetch that fails is a warning; without, it fetches nothing.
+// fetch that fails is a warning; without, it fetches nothing, and nor does one that a tick started.
 func TestEnvironmentPrepareFetches(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct{ keys, git, args, lock, stderr string }{
-		"one":     {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "new", ""},
-		"all":     {"[dispatch]\nfetch_trunk = true\n", "", "", "new", ""},
-		"failing": {"[dispatch]\nfetch_trunk = true\n", "echo no route >&2; exit 1", "o/r", "old", "warning: o/r: its trunk is as last fetched: "},
-		"off":     {"", "", "o/r", "old", ""},
+		"one":      {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "new", ""},
+		"all":      {"[dispatch]\nfetch_trunk = true\n", "", "", "new", ""},
+		"failing":  {"[dispatch]\nfetch_trunk = true\n", "echo no route >&2; exit 1", "o/r", "old", "warning: o/r: its trunk is as last fetched: "},
+		"off":      {"", "", "o/r", "old", ""},
+		"a tick's": {"[dispatch]\nfetch_trunk = true\n", "", "o/r", "old", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -366,6 +368,10 @@ esac
 				t.Fatal(err)
 			}
 			args := []string{"environment", "prepare", "--config", cfg, "guest"}
+			if name == "a tick's" {
+				args = slices.Insert(args, 2, "--auto")
+				runHost(t, h, 0, args...) // the base, which goes first
+			}
 			if tt.args != "" {
 				args = append(args, tt.args)
 			}

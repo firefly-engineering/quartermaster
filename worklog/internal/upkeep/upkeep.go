@@ -142,6 +142,15 @@ func (k Keeper) image(ctx context.Context, u vocab.Unprepared, stock *vm.Stock) 
 	return v.Image(ctx, *stock, u.Repo)
 }
 
+// before is the image in stock that u, one of this machine's that is not ready, would be made from, "" for none.
+func (k Keeper) before(u vocab.Unprepared, stock vm.Stock) (string, error) {
+	v, err := vm.New(k.Config, u.Environment, k.VM)
+	if err != nil {
+		return "", err
+	}
+	return v.Before(stock, u.Repo)
+}
+
 func (k Keeper) prepare(ctx context.Context, u vocab.Unprepared, say func(string)) error {
 	if u.Machine != "" {
 		p, err := k.Elsewhere(u.Repo, u.Machine)
