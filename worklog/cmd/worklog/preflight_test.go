@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 )
 
 // TestPreflightWarningExitsZero: a harness whose program is a script is printed as a warning and
@@ -134,4 +136,56 @@ func TestPreflightIdentity(t *testing.T) {
 	if code, out := check(""); code != 0 || out != "" {
 		t.Errorf("no project names it: code %d, %q", code, out)
 	}
+}
+
+// Another machine's warnings are printed under its name and fail nothing, and a script there that is sure to run what is
+// not granted fails it.
+func TestPreflightMachineWarning(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	bin, work := t.TempDir(), t.TempDir()
+	wrapper := filepath.Join(bin, "claude")
+	for _, name := range []string{"claude", "nix", "playpen", "mint"} {
+		if err := exectest.WriteScript(filepath.Join(bin, name), "exit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) { s.Home, s.Path = t.TempDir(), bin+":"+os.Getenv("PATH") })
+	h.lookPath = func(name string) (string, error) {
+		if name == "rex" {
+			return rx.Bin, nil
+		}
+		return "", errors.New("not found")
+	}
+	h.environ = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+	h.getenv = func(name string) string {
+		return map[string]string{"XDG_STATE_HOME": filepath.Join(h.home, "state")}[name]
+	}
+	cfg := filepath.Join(h.cwd, "worklog.toml")
+	if err := os.WriteFile(cfg, []byte(`[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.shirka]
+rex = "shirka"
+workspace_root = "`+work+`"
+capabilities = ["nix", "playpen", "claude"]
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := func(code int, want string) {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if got := run([]string{"preflight", "--config", cfg}, &out, &errb, h); got != code || out.String() != want {
+			t.Errorf("code %d, stdout %q, stderr %q; want %d, %q", got, out.String(), errb.String(), code, want)
+		}
+	}
+	const key = "the harness's sandbox_toolchain for machine shirka"
+	check(0, "warning: machine shirka: harness claude: program "+wrapper+" is a script: what it runs must lie under "+key+", or the launch is refused\n")
+	if err := exectest.WriteExecutable(wrapper, []byte("#!/opt/none/bash\nexit 0\n")); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "machine shirka: claude: harness claude: program "+wrapper+" is a script that runs /opt/none/bash, which the launch does not grant: name it in "+key+"\n")
 }

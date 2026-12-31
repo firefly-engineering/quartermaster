@@ -78,7 +78,9 @@ func TestPreflight(t *testing.T) {
 		{"an absent sandbox_command", sandboxed("claude", "/no/claude"), env, "glm", []string{"harness glm: program /no/claude does not exist"}, nil},
 		{"not executable", cfg(plain, "mint"), env, "glm", []string{"harness glm: program " + plain + " is not an executable file"}, nil},
 	} {
-		got, warns := Preflight(c.cfg, "playpen", c.env, c.harness)
+		b := boundary{cfg: c.cfg, command: "playpen", p: Playpen{Dir: "/state", Agents: "/agents", Host: hosttools.Tools{Env: c.env}}}
+		ready := b.Preflight(t.Context(), c.harness)[0]
+		got, warns := ready.Failures, ready.Warnings
 		if !slices.Equal(got, c.want) || !slices.Equal(warns, c.warns) {
 			t.Errorf("%s: got %q and %q, want %q and %q", c.name, got, warns, c.want, c.warns)
 		}

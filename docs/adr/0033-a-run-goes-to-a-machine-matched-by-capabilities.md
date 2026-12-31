@@ -225,6 +225,20 @@ developer with a Mac and a Linux machine could not start a playpen on the second
   command of this one up by its name, and a bare name as it is.
 - **A bare host there is not covered.** It types `command`, as before.
 
+## Amendment: a program in the nix store is granted its closure (2026-12-31)
+
+On a NixOS machine the harness by its name is a wrapper in the store, whose interpreter and target are other store paths, so the program's own
+path was not enough to start it ([#833](https://github.com/firefly-engineering/quartermaster/issues/833)).
+
+- **The machine's own nix says what a store path needs**, once for each, and the answer is kept there. It is no list of the
+  developer's, which each update of the harness would break. It holds on this machine too.
+- **A machine that cannot say is not held back for that**: one that declares no `nix`, or whose store does not answer, gets the policy it
+  had, and a warning.
+- **A script there that runs what is not granted fails the machine**, so its runs go elsewhere. Only its interpreter and a
+  shell's last `exec` of a literal path are read. The cost: with the closure unknown, an interpreter that a project's devshell or playpen's own
+  floor would have granted fails the machine too, until `sandbox_toolchain` names it. On this machine it stays a warning,
+  as failing would hold work that runs today.
+
 ## Amendment: a machine may cap one kind of isolation (2026-12-31)
 
 "Each machine has a cap" left one number for all its runs, while what a machine runs short of may be one kind's: each

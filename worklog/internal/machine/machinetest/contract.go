@@ -238,13 +238,16 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 			t.Errorf("directories in %s: %q, %v; want %q", path, got, err, want)
 		}
 	}
-	for path, want := range map[string]string{in + "/to-dir/tool": in + "/bin/tool", in: in} {
+	for path, want := range map[string]string{in + "/to-dir/tool": in + "/bin/tool", in: in, in + "/file": in + "/file", in + "/to-file": in + "/file",
+		in + "/bin2/linked": in + "/bin2/tool"} {
 		if got, err := machine.RealPath(ctx, m, path); err != nil || got != want {
 			t.Errorf("%s is really %q, %v; want %q", path, got, err, want)
 		}
 	}
-	if got, err := machine.RealPath(ctx, m, in+"/none"); err == nil || got != "" {
-		t.Errorf("a missing directory is really %q, %v", got, err)
+	for _, name := range []string{"none", "to-none", "file/x"} {
+		if got, err := machine.RealPath(ctx, m, in+"/"+name); !errors.Is(err, fs.ErrNotExist) || got != "" {
+			t.Errorf("%s, where nothing is, is really %q, %v", name, got, err)
+		}
 	}
 
 	// Neither a directory of the name, nor a file that is not executable, nor a relative directory.

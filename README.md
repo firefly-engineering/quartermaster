@@ -212,7 +212,8 @@ the default (`[projects] environment`), or, with neither, a harness with the dep
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
 
 - the harness's program, `sandbox_command` when set, else `command`. It may be a wrapper script, such as Homebrew's for `agy`, only if what
-  the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch. On another
+  the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch. One in the nix store needs no
+  such list: it is granted its closure. On another
   machine it is what `[machine.<name>.harness.<harness>]` says, else that program's name on the `PATH` there;
 - `nix`, which builds the project's devshell closure;
 - playpen (the environment's `command`, else `playpen.command`; on another machine `[machine.<name>] playpen_command`, else that command, an
@@ -221,7 +222,8 @@ the default (`[projects] environment`), or, with neither, a harness with the dep
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it
 with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. With a `vm` or a `container` environment configured, it checks the same for a reviewer in the default playpen. A program that is
-a script gets a `warning:` line, which fails nothing: the check does not read what it runs. It only reads files, so it checks no login, no minter's output and no network. A `fresh` dispatch
+a script gets a `warning:` line, which fails nothing, unless it is in the nix store and its closure is known. On another machine, a
+script whose interpreter, or the program it ends by running, is not granted is a failure. The check only reads files, and asks nix for the closure of a program in its store, so it checks no login, no minter's output and no network. A `fresh` dispatch
 runs the same check before it makes a checkout, and bosun runs it at the start of every tick
 ([preflight](docs/bosun.md#preflight)).
 

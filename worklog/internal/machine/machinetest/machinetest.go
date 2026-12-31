@@ -196,8 +196,8 @@ func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr [
 			}
 		}
 	case machine.RealPathScript:
-		if !f.isDir(args[0]) {
-			return nil, []byte(args[0] + ": no such directory"), 1
+		if _, there := f.files[f.real(args[0], true)]; !there {
+			return nil, nil, machine.ExitMissing
 		}
 		stdout = []byte(f.real(args[0], true) + "\n")
 	case machine.LookPathScript:

@@ -29,6 +29,8 @@ type MachinePreflight struct {
 	Broken error
 	// Missing is each capability it declares that is not there, a harness's name among them, to why.
 	Missing map[string]string
+	// Warnings are what may get a launch there refused, one line each: nothing is held back for them.
+	Warnings []string
 }
 
 // Failures is what fails, one line each.
@@ -105,7 +107,8 @@ func PreflightIdentity(who identity.Identity, env []string) string {
 // PreflightMachine checks the configured machine called name, which is m, nil for this one, whose programs
 // are looked for with host's environment: that its rex server answers, that what it declares is there, and
 // the directory for its checkouts. A harness that another machine declares must be one that can be started
-// there too, with the minters of its account here, in each isolation the machine declares that it can start in. It starts no agent and changes nothing.
+// there too, with the minters of its account here, in each isolation the machine declares that it can start in. It starts no agent, and changes nothing but to keep
+// what a nix store said a program needs.
 func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.Environments, host hosttools.Tools, name string, m machine.Machine) MachinePreflight {
 	if cfg.Elsewhere(name) {
 		return preflightAway(ctx, cfg, envs, name, m, "", nil)
@@ -210,7 +213,7 @@ func (p *MachinePreflight) grounded(ctx context.Context, envs environment.Enviro
 	return len(lacks) == 0
 }
 
-// start adds to p those of harnesses that cannot be started in the environment of a run placed as at.
+// start adds to p those of harnesses that cannot be started in the environment of a run placed as at, and what it warns of.
 func (p *MachinePreflight) start(ctx context.Context, envs environment.Environments, at environment.Placed, harnesses []string) {
 	if envs == nil || len(harnesses) == 0 {
 		return
@@ -221,6 +224,11 @@ func (p *MachinePreflight) start(ctx context.Context, envs environment.Environme
 		return
 	}
 	for i, r := range env.Preflight(ctx, harnesses...) {
+		for _, line := range r.Warnings {
+			if !slices.Contains(p.Warnings, line) { // of another isolation
+				p.Warnings = append(p.Warnings, line)
+			}
+		}
 		if len(r.Failures) > 0 {
 			p.Missing[harnesses[i]] = strings.Join(r.Failures, "; ")
 		}

@@ -34,6 +34,7 @@ type MachinePreflight struct {
 	Machine    string   `json:"machine"`
 	Unanswered bool     `json:"unanswered,omitempty" jsonschema:"its rex server does not answer, which is its one failure: nothing else was looked at"`
 	Failures   []string `json:"failures,omitempty" jsonschema:"one line each: its rex server, its workspace_root, or a capability it declares, by name, and why it is not there; absent when nothing is missing"`
+	Warnings   []string `json:"warnings,omitempty" jsonschema:"one line each, of another machine than this one, naming the harness and what may get its launch there refused; nothing is held back for it"`
 }
 
 // HarnessPreflight is what one harness's sandboxed launch lacks, and what may stop it.
@@ -78,7 +79,7 @@ func PreflightMachines(ctx context.Context, cfg config.Config, envs environment.
 	for i, name := range names {
 		wg.Go(func() {
 			p := dispatch.PreflightMachine(ctx, cfg, envs, host, name, machines[name])
-			out[i] = MachinePreflight{Machine: name, Unanswered: p.Silent != nil, Failures: p.Failures()}
+			out[i] = MachinePreflight{Machine: name, Unanswered: p.Silent != nil, Failures: p.Failures(), Warnings: p.Warnings}
 		})
 	}
 	wg.Wait()

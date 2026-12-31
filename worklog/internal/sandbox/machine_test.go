@@ -896,6 +896,11 @@ type shells struct {
 	fail  func(ctx context.Context, verb string) bool
 
 	refuse func(line string) bool
+
+	// needs is what path-info lists for a store path that is not store, "" a store that does not answer, and asked each
+	// of those queries.
+	needs map[string]string
+	asked []string
 }
 
 func (s *shells) nix(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
@@ -908,6 +913,13 @@ func (s *shells) nix(ctx context.Context, c machine.Command) (stdout, stderr []b
 	}
 	switch c.Args[0] {
 	case "path-info":
+		if list, ok := s.needs[c.Args[len(c.Args)-1]]; ok {
+			s.asked = append(s.asked, c.Args[len(c.Args)-1])
+			if list == "" {
+				return nil, []byte("cannot connect to the daemon"), 1
+			}
+			return []byte(list), nil, 0
+		}
 		return []byte(s.store + "\n"), nil, 0
 	case "print-dev-env":
 		s.ran = append(s.ran, line)

@@ -494,11 +494,11 @@ closed by the first tick whose check passes or, for a harness still configured, 
 A program that is a `#!` script is a warning, not a failure: it raises no event and holds
 nothing, and the tick prints it at most once a day per harness (`preflight-warned.json` in the
 state directory keeps the day). playpen launches a wrapper script, such as Homebrew's for `agy`,
-when what it runs lies under the harness's `sandbox_toolchain`, and refuses the launch otherwise;
-the script is not read to find out which.
+when what it runs lies under the harness's `sandbox_toolchain`, and refuses the launch otherwise.
+A script in the nix store is granted what it needs ([spec §3](spec.md#3-configuration)) and is no warning, unless nix could not say what that is.
 
 Each configured machine ([spec §3](spec.md#3-configuration)) is checked in the same call, for what its table declares. One that
-lacks something raises a `machine-preflight-<machine>` event, closed by the first tick that finds nothing missing or
+lacks something, or whose harness there is a script that runs what its launch does not grant, raises a `machine-preflight-<machine>` event, closed by the first tick that finds nothing missing or
 the machine gone from the config; while it does not answer, that event stays as it is, and the
 [refresh](#commands) raises the one of its silence. bosun holds no work for a machine: the worklog's
 dispatch looks at each machine of the project's pool again and passes over one that lacks what the run needs, and with

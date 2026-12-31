@@ -320,15 +320,28 @@ func MkdirIn(ctx context.Context, m Machine, root string, perm fs.FileMode, name
 	return command.Failure("making "+filepath.Join(append([]string{root}, names...)...), nil, err)
 }
 
-// RealPathScript is the script of the sh that RealPath runs, given the path.
-const RealPathScript = `cd -P -- "$1" && pwd -P`
+// RealPathScript is the script of the sh that RealPath runs, given the path. A link that is not to a directory is
+// followed by hand, as few systems have a program for it in common.
+var RealPathScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin; p=$1 n=0
+while [ ! -d "$p" ]; do
+	if [ ! -L "$p" ]; then
+		if [ ! -e "$p" ]; then exit %d; fi
+		d=$(cd -P -- "${p%%/*}/" && pwd -P) && printf '%%s\n' "${d%%/}/${p##*/}"; exit
+	fi
+	n=$((n+1)); if [ $n -gt 40 ]; then echo 'too many links' >&2; exit 1; fi
+	t=$(readlink "$p"); case $t in (/*) p=$t ;; (*) p=${p%%/*}/$t ;; esac
+done
+cd -P -- "$p" && pwd -P`, ExitMissing)
 
-// RealPath is the path of the directory path on m with no link in it.
+// RealPath is the path of the file or directory path on m with no link in it, an fs.ErrNotExist for none.
 func RealPath(ctx context.Context, m Machine, path string) (string, error) {
 	if err := absolute(path); err != nil {
 		return "", err
 	}
 	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", RealPathScript, "sh", path}})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && exit.Code == ExitMissing {
+		return "", &fs.PathError{Op: "resolve", Path: path, Err: fs.ErrNotExist}
+	}
 	return strings.TrimSuffix(string(out), "\n"), command.Failure("resolving "+path, nil, err)
 }
 
