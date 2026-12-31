@@ -194,6 +194,10 @@ func TestRemoteRexFails(t *testing.T) {
 		if exit := (*command.ExitError)(nil); err == nil || errors.As(err, &exit) || !strings.Contains(err.Error(), "machine studio: ") || !strings.Contains(err.Error(), "no server") {
 			t.Errorf("%s: %v", call, err)
 		}
+		// Before the copy, nothing was run.
+		if silent := errors.Is(err, machine.ErrNotReachable); silent != (call != "cp" && call != "run") {
+			t.Errorf("%s: not reachable is %t: %v", call, silent, err)
+		}
 		if said := err != nil && strings.Contains(err.Error(), "is left on studio"); said != (call == "run") {
 			t.Errorf("%s: %v", call, err)
 		}
@@ -516,17 +520,34 @@ func TestRemoteTabClosed(t *testing.T) {
 	}
 }
 
+// bound is a context whose deadline passes when the test says, so that a slow start is never past it.
+type bound struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (b bound) Done() <-chan struct{} { return b.passed }
+
+func (b bound) Err() error {
+	select {
+	case <-b.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // A command that outlives its bound is stopped, holds up no other meanwhile, and leaves the tab.
 func TestRemoteOutlivesItsBound(t *testing.T) {
 	t.Parallel()
 	f, m, _ := studio(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
+	ctx := bound{t.Context(), make(chan struct{})}
 	done := hang(ctx, t, m)
 	echo(t, m, "beside it", 0)
-	if ctx.Err() == nil && len(tabs(f)) != 2 {
+	if len(tabs(f)) != 2 {
 		t.Errorf("panes %q, want the one that stays and the one that hangs", tabs(f))
 	}
+	close(ctx.passed)
 	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
@@ -536,6 +557,29 @@ func TestRemoteOutlivesItsBound(t *testing.T) {
 	echo(t, m, "after it", 0)
 	if tabCalls(f) != 1 {
 		t.Errorf("%d calls made or closed a tab, want the first alone", tabCalls(f))
+	}
+}
+
+// A command rex refuses a pane for, as in a full window, fails with rex's reason and is not tried again
+// while the tab is there.
+func TestRemoteNoPane(t *testing.T) {
+	t.Parallel()
+	f, m, _ := studio(t)
+	echo(t, m, "first", 0)
+	f.ClearCalls()
+	f.Edit(func(s *rextest.State) { s.Fail = map[string]string{"run": "too many panes"} })
+	_, err := m.Run(t.Context(), machine.Command{Program: "test"})
+	if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "too many panes") {
+		t.Errorf("%v", err)
+	}
+	runs := 0
+	for _, c := range f.Calls() {
+		if strings.HasPrefix(c, "-S studio run ") {
+			runs++
+		}
+	}
+	if runs != 2 || tabCalls(f) != 0 { // the command, and removing its directory
+		t.Errorf("%d runs, want 2, in calls %q", runs, f.Calls())
 	}
 }
 

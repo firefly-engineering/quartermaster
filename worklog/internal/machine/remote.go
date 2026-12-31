@@ -43,10 +43,13 @@ import (
 // are panes at once. Whoever finds no such pane makes it, so closing the tab ends the commands in it, as
 // failures of the machine, and nothing else. A runner kept in the tab, fed through a spool directory,
 // would need no pane per command, but would have to be polled by rex cp, watched, and replaced with each
-// version of the worklog.
+// version of the worklog. That is why panes were chosen, and not a measurement: the cost per command of
+// neither has been measured. By count, a command is six calls of rex, one more than with a tab of its own:
+// the look for the pane.
 //
 // The machine needs sh, env, head, cat, mv, mkdir and rm, and a rex server that offers copies (no
-// --no-fs).
+// --no-fs). That server's --max-panes, 64 a window unless set, bounds the commands at once there, of all
+// processes together: one less than it, for the pane that stays. One more fails with rex's error.
 func Remote(c rex.Client, host, temp, lock string, leftBehind func(error)) Machine {
 	return remote{host: host, client: c.On(host), temp: temp, lock: lock, leftBehind: leftBehind}
 }
@@ -273,17 +276,24 @@ func shellName(s string) bool {
 // quick calls that make the tab commands run in.
 const AnswerWait = 10 * time.Second
 
-// runBeside runs argv beside the pane at pane, and beside a new one, then put there, when that one was
-// closed since it was found: argv has not run then.
+// runBeside runs argv beside the pane at pane, and beside the one there is now, then put there, when that
+// one was closed since it was found: argv has not run then. A rex that made no pane does not say why, so
+// the pane is looked for again, and the failure stands when it is still there.
 func (r remote) runBeside(ctx context.Context, pane *string, argv []string) error {
 	err := r.client.RunWait(ctx, *pane, argv)
-	if rex.Code(err) != rex.PaneNotFound {
+	if !errors.Is(err, rex.ErrNoPane) {
 		return err
 	}
-	if *pane, err = r.pane(ctx); err != nil {
+	now, lookErr := r.pane(ctx)
+	if lookErr != nil {
+		// Not wrapped: as ErrNotReachable it would say that nothing ran, which a rex cut off does not show.
+		return fmt.Errorf("%w; and looking for the tab again: %v", err, lookErr)
+	}
+	if now == *pane {
 		return err
 	}
-	return r.client.RunWait(ctx, *pane, argv)
+	*pane = now
+	return r.client.RunWait(ctx, now, argv)
 }
 
 // pane is the pane that keeps the tab named Tab open, made with its tab, and its session, when there is
@@ -332,11 +342,12 @@ func unanswered(err error) error {
 	return fmt.Errorf("%w: %w", ErrNotReachable, err)
 }
 
-// unmade is err, for which pane could not be labelled, once it is closed: nobody would find it again.
+// unmade is err, for which pane or its tab could not be labelled, as unanswered has it, once pane is
+// closed: nobody would find it again.
 func (r remote) unmade(ctx context.Context, pane string, err error) error {
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), AnswerWait)
 	defer cancel()
-	return errors.Join(err, r.client.PaneClose(closing, pane))
+	return errors.Join(unanswered(err), r.client.PaneClose(closing, pane))
 }
 
 // find is the pane labelled Tab in a session named Session, and that session, or the first such session

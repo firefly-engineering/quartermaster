@@ -2351,7 +2351,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        once. The tab is found again by the label of that pane, by every process and after a restart, and made when there is none, under a lock of
        this machine. Closing it by hand is safe: the commands in it fail, as those of a machine that stops answering do, and the next one makes it
        again. A command, its environment and its input are copied there as files, and never typed or put on a command line. One given up on has its pane closed,
-       which ends it.
+       which ends it. The `--max-panes` of the rex server there, 64 a window by default, bounds how many run at once.
      - **The checkout** is always a clone of its own, whatever the project's `sandbox_checkout`. A git bundle of
        trunk's history, and nothing else of the project's store, is made here, copied there and fetched into a new
        repository, whose `origin` is the same HTTPS URL as a sandboxed clone's, with any user or password taken out of

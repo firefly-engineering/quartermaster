@@ -423,7 +423,7 @@ func (f *Fake) start(c call, args []string) ([]byte, error) {
 	s := &f.state
 	beside := s.Block(c.session + "/" + c.target)
 	if beside == nil {
-		return nil, &rex.ExitError{Args: args, Code: rex.ExitNotFound, Stderr: []byte("Error: no block " + c.target + "\n")}
+		return nil, &rex.ExitError{Args: args, Code: 1, Stderr: []byte("Error: no block " + c.target + "\n")}
 	}
 	if s.Home == "" {
 		return nil, errors.New("rextest: run on a server with no Home")
@@ -768,7 +768,7 @@ func parse(args []string) (call, error) {
 			break
 		}
 		switch a := rest[i]; a {
-		case "-s", "-b", "-c":
+		case "-s", "-b", "-c", "--ratio":
 			if i+1 == len(rest) {
 				return call{}, bad
 			}
