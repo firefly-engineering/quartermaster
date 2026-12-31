@@ -6,7 +6,8 @@ devshell on another machine ([ADR 0033](0033-a-run-goes-to-a-machine-matched-by-
 `flake.lock` then held a project's work until somebody typed a command, and old bases were theirs to delete.
 This reverses that ([#806](https://github.com/firefly-engineering/quartermaster/issues/806)):
 
-- **Each of bosun's ticks has what work waits for prepared**, with no command by the developer. Nothing is prepared before
+- **Each of bosun's ticks has what work waits for prepared**, with no command by the developer, whether the config dispatches
+  or only merges: `refresh` starts reworks, responses and rebases in either. Nothing is prepared before
   some work waits for it.
 - **The worklog decides and does; bosun asks and tells.** The tick calls `worklog environment tend` once, after its
   passes. It answers at once with what runs, what waits, what failed and what it removed, and bosun makes its output and its
@@ -21,7 +22,8 @@ This reverses that ([#806](https://github.com/firefly-engineering/quartermaster/
   last template is kept until then, however long no work comes.
 - **An image that nothing can use is deleted after a time**, unless a guest is its clone.
 - **The dashboard says why work waits**: the project's `template` event names the issues and runs that do, and how the
-  preparation stands.
+  preparation stands. It asks nothing of the developer meanwhile, an exception to
+  [ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md), which this amends.
 - **`[prepare] auto = false` turns all of it off**, and leaves what ADR 0032 decided.
 
 ## Why
@@ -38,7 +40,8 @@ that in bosun would have to agree on what is current with the code that deletes.
 - **Prepare in the dispatch that needs it.** Rejected for the same reason, and because two dispatches would make two.
 - **A service that watches trunk.** Rejected: bosun's timer is there already, and one more process is one more to install.
 - **Prepare ahead of any work**, as trunk's `flake.lock` or the base changes, with a floor of free disk space under which
-  that stops. Rejected by the maintainer on 2026-12-31: it makes images that no run may ever start from, and the wait it saves is
+  that stops. Rejected by the maintainer on 2026-12-31
+  ([on the ticket](https://github.com/firefly-engineering/quartermaster/issues/806#issuecomment-8258017992)): it makes images that no run may ever start from, and the wait it saves is
   short enough once the dashboard says what it is for.
 - **Let the last template serve until the new one is there.** Rejected with it: work that starts from the old one waits for
   nothing, so nothing would have the new one made, and a project would stay on an old base for good.
@@ -54,7 +57,9 @@ that in bosun would have to agree on what is current with the code that deletes.
 - With `auto` on, a base that is not there no longer fails the preflight, which would hold the work before it asks for its
   template: nothing would then say that it waits, or have the base made.
 - A project that no work comes to keeps one outdated template on the disk. A base goes once no environment has it.
-- With `auto` on, the end of a guest deletes no template. With no bosun, only a preparation by hand does.
+- `auto` is on by default, and only bosun acts on it, though the worklog is used alone too
+  ([ADR 0015](0015-bosun-dispatches-and-merges-on-a-timer.md)). With it on, the end of a guest deletes no template, so with no bosun only a
+  preparation by hand does. Who runs none sets it to false, as the spec and the preflight's warning say.
 - The base's and the templates' names say that quartermaster made them. An image with any other name is never touched.
 - An image that a config not read here uses, as one given by `--config`, looks unused. Give such a config a
   state directory of its own.

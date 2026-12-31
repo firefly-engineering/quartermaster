@@ -5,6 +5,9 @@
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
 //
+// A project's template missing is the exception: while bosun has it prepared, the event asks nothing of the developer, and
+// says why the project's work is late and how the preparation stands (ADR 0035).
+//
 // The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, and
 // [Sink.Clear] for one they checked and found gone. A pass reports nothing for a condition it
 // could not check, and the item stays as it is. The [Recorder] collects the reports and, at the

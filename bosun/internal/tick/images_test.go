@@ -156,9 +156,15 @@ func TestTickTendFails(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 	f.calls.want(t, raisedOf, "worklog pulse ")
-	// A config that dispatches nothing has nothing prepared.
-	f = setup(t, mergeTOML("o/m"))
-	f.repo("o/m", `[]`)
+}
+
+// With an auto_merge table alone, the refresh still starts the later stages of runs: what one waits for is prepared.
+func TestTickPreparesWithMergePassAlone(t *testing.T) {
+	t.Parallel()
+	f := setup(t, mergeTOML("o/web"))
+	f.repo("o/web", `[]`)
+	f.wl.on("refresh ", `{"applied":[],"waits":[{"item":"web-2","repo":"o/web","environment":"far"}]}`)
+	f.wl.on("environment tend ", `{"images":[{`+theWork+`,"state":"started","since":"2026-12-19T12:00:00Z"}]}`)
 	f.mustRun()
-	f.calls.lack(t, tend)
+	f.calls.want(t, tend+`{"demand":[{`+theWork+`}],"projects":["o/web"]`, "work in o/web waits (^web-2): environment far is not prepared for it, it is being prepared since 2026-12-19 12:00 UTC")
 }

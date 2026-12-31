@@ -59,7 +59,8 @@ func (e Environment) Disk() int { return cmp.Or(e.DiskGB, DefaultDiskGB) }
 // Prepare is the [prepare] table (ADR 0035): the images of the vm environments and the devshells on other
 // machines, prepared and removed by bosun's ticks. The preparations by hand do not depend on it.
 type Prepare struct {
-	Auto bool `toml:"auto"` // false leaves all of it to the developer
+	// Auto false leaves all of it to the developer, as one who runs no bosun wants: nothing else acts on true.
+	Auto bool `toml:"auto"`
 	// KeepUnused is how long an image stays once nothing can use it.
 	KeepUnused Duration `toml:"keep_unused"`
 }

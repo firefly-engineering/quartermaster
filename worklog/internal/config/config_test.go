@@ -288,11 +288,6 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"unknown key", "colour"},
 		},
 		{
-			name: "a floor of free disk space, which there is none of",
-			file: "[prepare]\nmin_free_gb = 50\n",
-			want: []string{"unknown key", "min_free_gb"},
-		},
-		{
 			name: "an image kept for no time",
 			file: "[prepare]\nkeep_unused = \"0s\"\n",
 			want: []string{"must be positive"},

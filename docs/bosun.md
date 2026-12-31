@@ -863,9 +863,9 @@ skip as well. A run that **no** machine of the pool could ever take is a failure
 
 ### Images
 
-After its passes, a tick of a config with a `dispatch` table calls `worklog environment tend` once
+After its passes, a tick of a config with a `dispatch` or an `auto_merge` table calls `worklog environment tend` once
 ([spec §9.2](spec.md), [ADR 0035](adr/0035-bosun-prepares-what-runs-start-from-and-prunes-it.md)), which prepares what work waits for, the bases and templates of the `vm`
-environments and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. bosun gives it what waits, the projects it dispatches for, switched
+environments and the devshells on other machines, and removes the images that nothing uses. Nothing is prepared before work waits for it. With `auto_merge` alone, what waits is the reworks, responses and rebases that `refresh` starts. bosun gives it what waits, the projects it works on, switched
 off or not, by which it tells whose a template is, and the [`[backoff]`](#backoff) to try failures again by. No preparation runs in the tick, or under
 its pass lock: one goes on beside the ticks, and wakes bosun as it ends when [the wake](#the-wake) is set up, so the work that waited is dispatched then.
 
@@ -1736,7 +1736,8 @@ full details including reset time on hover, or a grey `?` ring when unknown), an
 
 What bosun meets in a tick that only the developer can settle is written as records of kind
 `event`, so `attention` lists it ([ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md)).
-bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as before.
+bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as before. The `template` event is an exception while bosun has
+what is missing [prepared](#images): it asks nothing of you, and says why the project's work is late.
 
 | Kind | Item id | When it holds | Title (what it says and what you can do) |
 |---|---|---|---|

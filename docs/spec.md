@@ -136,7 +136,7 @@ kind = "host"
 
 # Optional: what runs start from is prepared by bosun's ticks once work waits for it (ADR 0035).
 # [prepare]
-# auto = true                   # false leaves it to you: `worklog environment prepare`
+# auto = true                   # false leaves it to you: `worklog environment prepare`; do so when you run no bosun
 # keep_unused = "24h"           # how long an image stays once nothing can use it
 
 # Optional: the machines runs may go to (ADR 0033); none by default, and every run works on this one.
@@ -473,6 +473,8 @@ waits for its publisher, is up with no place, as is a first implementation's whi
 
 `[prepare]`, optional, is how what runs start from is kept up with nobody asking ([§9.2], [ADR 0035]). `auto` (true by default)
 has bosun's ticks prepare it once work waits for it and remove what nothing uses; false leaves both to the developer, and the other key does nothing.
+Set it to false when you run no bosun: nothing else acts on true, so nothing would be prepared by itself, and the old templates that the end of a guest
+deletes with it off would stay until a preparation by hand.
 `keep_unused` (`"24h"`), a
 positive Go duration, is how long an image that nothing can use stays.
 

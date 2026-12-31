@@ -3,12 +3,10 @@ package tick
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -16,20 +14,17 @@ import (
 // tendImages has the worklog prepare what this tick's work waits for, and remove what no run can start from (ADR 0035,
 // docs/bosun.md, "Images"). What waits is the template events: those the passes raised, and the open ones of which they learned
 // nothing. It waits for no preparation: those that run are said, one line each, and the event of each project that waits says
-// so, on every tick while they do. A config with no dispatch table starts no run, and has nothing prepared.
+// so, on every tick while they do. A config with an auto_merge table alone has its work prepared too, as the refresh starts
+// reworks, responses and rebases; one with no pass has nothing to do.
 func (r *run) tendImages(ctx context.Context) error {
-	dispatches := func(p config.Project) bool { return p.Dispatch != nil }
-	if !slices.ContainsFunc(slices.Collect(maps.Values(r.cfg.Projects)), dispatches) {
-		if hasPass(r.cfg) { // else the tick has nothing to do, and calls nothing
-			r.ev.SettleAll(events.PrepareBase)
-		}
+	if !hasPass(r.cfg) {
 		return nil
 	}
 	wl, err := r.worklog()
 	if err != nil {
 		return nil // the passes said it
 	}
-	in := vocab.Tend{Projects: slices.Concat(projectsWith(r.cfg.Projects, dispatches), projectsWith(r.off, dispatches))}
+	in := vocab.Tend{Projects: slices.Concat(projectsWith(r.cfg.Projects, worksOn), projectsWith(r.off, worksOn))}
 	in.RetryBase, in.RetryMax = r.cfg.Backoff.Durations()
 	waits := map[vocab.Unprepared]events.Wait{}
 	for _, e := range r.ev.Raised(events.Template) {

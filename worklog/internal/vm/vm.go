@@ -216,7 +216,7 @@ func (v VM) lacks(ctx context.Context) (failures, warnings []string) {
 		return failures, nil
 	}
 	if v.cfg.Prepare.Auto {
-		warnings = []string{fmt.Sprintf("its base %s is not installed: bosun's ticks prepare it, or run `worklog environment prepare %s`", base, v.name)}
+		warnings = []string{fmt.Sprintf("its base %s is not installed: bosun's ticks prepare it once work waits for it, or run `worklog environment prepare %s`; with no bosun, set `[prepare] auto = false`", base, v.name)}
 	} else {
 		failures = append(failures, fmt.Sprintf("its base %s is not installed: run `worklog environment prepare %s`", base, v.name))
 	}
