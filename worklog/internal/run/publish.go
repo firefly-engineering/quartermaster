@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // The publisher (spec §9.2, ADR 0025) publishes a sandboxed run's reported changes from outside
@@ -91,11 +92,16 @@ func (d under) publish(ctx context.Context, o *outcome, rec *record.Record, memb
 	var gone *notWrittenError
 	switch {
 	case errors.As(err, &refusal):
-		o.moves(note.Waiting, record.StoppedPrefix(refusal.Gate)+" "+refusal.Error())
+		summary := record.StoppedPrefix(refusal.Gate) + " " + refusal.Error()
 		o.phase, o.publish, o.gate = record.PhaseRefused, PublishRefused, refusal.Gate
 		if o.refusal == nil { // refused before the gates judged it, or after
 			o.refusal = publish.Run{}.Refused(*refusal, publish.Facts{}, config.Publish{})
 		}
+		if rec.DevReview != nil && runlog.Forceable(refusal.Gate) {
+			o.refusal.Reviewed = rec.DevReview.Since(o.refusal.Head)
+			summary += ". " + viewmodel.Again(o.refusal.Reviewed)
+		}
+		o.moves(note.Waiting, summary)
 		return ""
 	case errors.As(err, &gone):
 		o.stale = true

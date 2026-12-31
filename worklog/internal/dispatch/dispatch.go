@@ -647,6 +647,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				r.Environment, r.Machine = place.Claim(a.Harness), at.machine
 				r.ReviewOwed = owed
 				r.ConflictRound = conflicts
+				if j.back != nil && j.back.review != nil {
+					r.DevReview = j.back.review
+				}
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended

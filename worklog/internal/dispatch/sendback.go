@@ -8,6 +8,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // SendBack dispatches record id, whose run the publisher refused, again: `fresh`, in the same
@@ -18,12 +20,14 @@ import (
 // the run was claimed in. The claim keeps that, and
 // the recommendations as the record's earlier ones. A run whose checkout is gone is refused.
 func (d Dispatcher) SendBack(ctx context.Context, date, id string) (Result, error) {
-	return d.SendBackTold(ctx, date, id, "")
+	return d.SendBackTold(ctx, date, id, "", nil)
 }
 
 // SendBackTold is SendBack with told, what the developer asks of the run once they reviewed it: that is
 // then what its agent is to do, and what stopped the run only says why it was reviewed. "" is SendBack.
-func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string) (Result, error) {
+// comments are those told lists, in its order: the claim writes them on the record, for the run's report
+// to answer.
+func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string, comments []runlog.DevComment) (Result, error) {
 	return d.dispatch(ctx, date, Fresh, "", func(s *record.Store) (job, error) {
 		j, err := d.itemJob(s, id, Fresh)
 		if err != nil {
@@ -32,7 +36,12 @@ func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string) (Re
 		if len(j.rec.Choices()) == 0 {
 			return job{}, fmt.Errorf("%s is no run the publisher stopped (it is %s, phase %q): there is nothing to send back", id, j.rec.State, j.rec.Phase)
 		}
-		j.back, err = sentBack(j.rec, told)
+		if j.back, err = sentBack(j.rec, told); err == nil && len(comments) > 0 {
+			j.back.review = &runlog.DevReview{Comments: comments}
+			if f := j.rec.Refusal; f != nil {
+				j.back.review.Base, j.back.review.Head = f.Base, f.Head
+			}
+		}
 		return j, err
 	})
 }
@@ -41,6 +50,7 @@ func (d Dispatcher) SendBackTold(ctx context.Context, date, id, told string) (Re
 type back struct {
 	instruction string
 	files       map[string][]byte // launch.files
+	review      *runlog.DevReview // the review it is sent back by, nil for none
 	// refresh is set for a run the publisher sends back on its own: it makes the record the claim reads
 	// the one to claim (ConflictRun.Refresh, then the move to a state that can be). summary is the claim's.
 	refresh func(*record.Record) error
@@ -114,14 +124,15 @@ func unjudged(rec *record.Record) bool {
 
 // refusalText is what publish.RefusalFile says: the publisher's reason, which names one file at most,
 // then what the developer was asked about and it leaves out, so the agent is not refused again for it.
-// The files are quoted, by their own names.
+// The files are quoted, by their own names. What the summary adds of an earlier review is left out: the
+// agent is given neither its comments nor how to answer them here.
 func refusalText(rec *record.Record) string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s\n", rec.Reason())
 	f := rec.Refusal
 	if f == nil {
-		return text.String()
+		return rec.Reason() + "\n"
 	}
+	fmt.Fprintf(&text, "%s\n", strings.TrimSuffix(rec.Reason(), ". "+viewmodel.Again(f.Reviewed)))
 	if len(f.Paths) > 0 {
 		fmt.Fprintf(&text, "\nFiles this run changed and may not, %d in all:\n", f.Count)
 		for _, c := range f.Paths {
@@ -150,6 +161,7 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 	if told != "" {
 		fmt.Fprintf(&text, "This work was done already, in this checkout. %s\n\nWhy it needed my review before it is published is in `%s`: undo nothing for that alone, only where a comment asks for it. ",
 			strings.TrimSpace(told), publish.RefusalFile)
+		text.WriteString(publish.AnswersFormat() + " ")
 	} else {
 		fmt.Fprintf(&text, "This work was done already, in this checkout, and the publisher refused it: why is in `%s`. ", publish.RefusalFile)
 	}

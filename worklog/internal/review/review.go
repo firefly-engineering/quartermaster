@@ -35,6 +35,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -44,8 +45,9 @@ const tool = "review"
 // Redispatcher starts a fresh agent on a record: dispatch.Dispatcher.
 type Redispatcher interface {
 	DispatchTold(ctx context.Context, date, id string, instruction func(sandboxed bool) string) (dispatch.Result, error)
-	// SendBackTold dispatches a stopped run again, with what the developer asks of it.
-	SendBackTold(ctx context.Context, date, id, told string) (dispatch.Result, error)
+	// SendBackTold dispatches a stopped run again, with what the developer asks of it, and keeps the
+	// comments told lists on its record.
+	SendBackTold(ctx context.Context, date, id, told string, comments []runlog.DevComment) (dispatch.Result, error)
 }
 
 // Reviewer runs one review. The caller resolves every field.
@@ -235,21 +237,32 @@ func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 // list writes the comments to b, each with where it is.
 func list(b *strings.Builder, comments []Comment) {
 	for i, c := range comments {
-		path := publish.Printable(c.Path) // a name the worker chose
 		fmt.Fprintf(b, "\n%d. ", i+1)
 		if c.Type != "" && c.Type != "none" {
 			b.WriteString("[" + c.Type + "] ")
 		}
-		switch {
-		case c.Path != "" && c.StartLine > 0 && c.EndLine > c.StartLine:
-			fmt.Fprintf(b, "%s:%d-%d: ", path, c.StartLine, c.EndLine)
-		case c.Path != "" && c.StartLine > 0:
-			fmt.Fprintf(b, "%s:%d: ", path, c.StartLine)
-		case c.Path != "":
-			b.WriteString(path + ": ")
+		if at := c.at(); at != "" {
+			b.WriteString(at + ": ")
 		}
 		b.WriteString(strings.TrimSpace(c.Content) + "\n")
 	}
+}
+
+// at is where c is, `file:line` or `file:first-last`, "" for one on the whole change.
+func (c Comment) at() string {
+	path := publish.Printable(c.Path) // a name the worker chose
+	switch {
+	case c.Path != "" && c.StartLine > 0 && c.EndLine > c.StartLine:
+		return fmt.Sprintf("%s:%d-%d", path, c.StartLine, c.EndLine)
+	case c.Path != "" && c.StartLine > 0:
+		return fmt.Sprintf("%s:%d", path, c.StartLine)
+	}
+	return path
+}
+
+// kept is c as the record keeps it.
+func (c Comment) kept() runlog.DevComment {
+	return runlog.DevComment{At: c.at(), Text: strings.TrimSpace(c.Content)}
 }
 
 // sendBack hands the comments to r's worker, and returns r to IN_PROGRESS. An unsandboxed worker
@@ -365,17 +378,24 @@ func (v Reviewer) merge(ctx context.Context, pr PR) (Result, error) {
 
 // yes asks question, and reports whether the answer is `y`.
 func (v Reviewer) yes(question string) (bool, error) {
-	if _, err := fmt.Fprintf(v.Out, "%s [y/N] ", question); err != nil {
-		return false, err
+	answer, err := v.answer(question + " [y/N] ")
+	return answer == "y", err
+}
+
+// answer prints prompt and is the line typed after it, in lower case, "" with no one to answer. What is
+// typed past the line is lost, unless In is a *bufio.Reader.
+func (v Reviewer) answer(prompt string) (string, error) {
+	if _, err := fmt.Fprint(v.Out, prompt); err != nil {
+		return "", err
 	}
 	if v.In == nil {
-		return false, nil
+		return "", nil
 	}
 	line, err := bufio.NewReader(v.In).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
+		return "", err
 	}
-	return strings.ToLower(strings.TrimSpace(line)) == "y", nil
+	return strings.ToLower(strings.TrimSpace(line)), nil
 }
 
 // numbers lists the PRs of s, bottom first, as #1, #2.

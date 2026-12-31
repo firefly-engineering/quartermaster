@@ -145,7 +145,9 @@ type Refusal struct {
 	Of    string        `yaml:"of,omitempty"` // OfFiles or OfLines
 	// Reason is what is wrong, in plain text with no gate's name, where no other field says it.
 	Reason string `yaml:"reason,omitempty"`
-	Also   `yaml:",inline"`
+	// Reviewed is, for a run stopped again since the developer reviewed it, what became of that.
+	Reviewed Reviewed `yaml:"reviewed,omitempty"`
+	Also     `yaml:",inline"`
 	// Base and Head are the commits the refused changes lie between: the run's fork point with trunk,
 	// and its top change. "" when it was refused before they were known.
 	Base string `yaml:"base,omitempty"`
@@ -196,7 +198,79 @@ func (r *Refusal) Equal(o *Refusal) bool {
 		return r == o
 	}
 	return slices.Equal(r.Paths, o.Paths) && r.Count == o.Count && r.Limit == o.Limit && r.Of == o.Of &&
-		r.Reason == o.Reason && r.Also == o.Also && r.Base == o.Base && r.Head == o.Head
+		r.Reason == o.Reason && r.Reviewed == o.Reviewed && r.Also == o.Also && r.Base == o.Base && r.Head == o.Head
+}
+
+// DevReview is the developer's last review of a run before it was published, one that left comments and
+// so sent the run back. It is no approval.
+type DevReview struct {
+	// Base and Head are the commits the change they read lies between, as Refusal's.
+	Base     string       `yaml:"base,omitempty"`
+	Head     string       `yaml:"head,omitempty"`
+	Comments []DevComment `yaml:"comments"`
+}
+
+// DevComment is one comment of a DevReview, numbered by its place in it, from 1.
+type DevComment struct {
+	At     string `yaml:"at,omitempty"` // where it is, `file:line`; "" for one on the whole change
+	Text   string `yaml:"text"`
+	Answer string `yaml:"answer,omitempty"` // the worker's, plain text; "" when it gave none
+}
+
+// String is c on one line, with its answer, or that it has none.
+func (c DevComment) String() string {
+	s := c.Text
+	if c.At != "" {
+		s = c.At + ": " + s
+	}
+	if c.Answer == "" {
+		return s + " [not answered]"
+	}
+	return s + " [answer: " + c.Answer + "]"
+}
+
+// Clone is a deep copy, nil for nil.
+func (r *DevReview) Clone() *DevReview {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.Comments = slices.Clone(r.Comments)
+	return &c
+}
+
+// Equal reports whether r and o say the same.
+func (r *DevReview) Equal(o *DevReview) bool {
+	if r == nil || o == nil {
+		return r == o
+	}
+	return r.Base == o.Base && r.Head == o.Head && slices.Equal(r.Comments, o.Comments)
+}
+
+// Open are the comments with no answer, none for nil.
+func (r *DevReview) Open() (open []DevComment) {
+	if r == nil {
+		return nil
+	}
+	for _, c := range r.Comments {
+		if c.Answer == "" {
+			open = append(open, c)
+		}
+	}
+	return open
+}
+
+// Since is what became of r for a run whose top commit is head now.
+func (r *DevReview) Since(head string) Reviewed {
+	return Reviewed{Comments: len(r.Comments), Changed: head != r.Head, Unanswered: len(r.Open())}
+}
+
+// Reviewed is what became of the developer's last review of a run by its next stop. The zero value is no
+// review: one that left no comment sent nothing back.
+type Reviewed struct {
+	Comments   int  `yaml:"comments"`
+	Changed    bool `yaml:"changed"` // the run's top commit is another
+	Unanswered int  `yaml:"unanswered"`
 }
 
 // ForceGates are the gates `worklog publish --force` passes.

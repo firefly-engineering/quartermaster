@@ -78,6 +78,10 @@ type AgentRun struct {
 	ConflictRound int
 	// Decisions are those the run put to a model (ADR 0030), in the order asked.
 	Decisions []runlog.Decision
+	// DevReview is the developer's last review of the run's changes before they were published, with the
+	// answers of its worker, nil for none. A claim keeps it until the run is published, as the run it
+	// starts goes on with those changes.
+	DevReview *runlog.DevReview
 	// Gate is what stops the run, and the reason its summary was written for: the gate that refused
 	// one in PhaseRefused, why the report of one in PhaseRefusedReport was refused, or what the
 	// publish of one that awaits the publisher was last held for. ReviewerStopped is why the reviewer
@@ -210,16 +214,23 @@ func (a *AgentRun) endDropping() {
 	a.Report = ""        // any report in the checkout is the next run's
 	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
 	a.ConflictRound = 0
+	a.DevReview = nil
 	a.Decisions = nil // the next run asks anew (ADR 0030)
 	a.Blocked, a.Unattended = false, false
 }
 
 // endKeeping is endDropping, but for what the PR's body says of the run: its recommendations move
-// to Earlier, and a rework that has an outcome stays.
+// to Earlier, and a rework that has an outcome stays. So does the developer's review of a run not
+// published yet, whose changes the next one goes on with.
 func (a *AgentRun) endKeeping() {
 	earlier, rework := slices.Concat(a.Earlier, a.Recommendations), a.Rework
 	settled := a.reworkSettled()
+	review := a.DevReview
+	if a.Phase == PhasePublished {
+		review = nil
+	}
 	a.endDropping()
+	a.DevReview = review
 	a.Earlier = earlier[max(0, len(earlier)-maxEarlier):]
 	if settled {
 		a.Rework = rework
@@ -264,6 +275,9 @@ func (a *AgentRun) restore(was *AgentRun) {
 func (a *AgentRun) moved(closes bool) {
 	if a.AwaitsPublisher() || closes && a.Phase == PhasePublished {
 		return
+	}
+	if a.Phase == PhasePublished {
+		a.DevReview = nil // the next claim no longer knows that it was published
 	}
 	a.Phase = ""
 }
@@ -379,6 +393,7 @@ func (a *AgentRun) clone() AgentRun {
 	c.Earlier = slices.Clone(a.Earlier)
 	c.Decisions = slices.Clone(a.Decisions)
 	c.Refusal = a.Refusal.Clone()
+	c.DevReview = a.DevReview.Clone()
 	if a.Rework != nil {
 		rw := *a.Rework
 		c.Rework = &rw
@@ -436,6 +451,7 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 		{KeyEarlier, &a.Earlier, "a list of recommendations"},
 		{KeyDecisions, &a.Decisions, "a list of the run's decisions"},
 		{KeyRefusal, &a.Refusal, "a mapping of the refusal"},
+		{KeyDevReview, &a.DevReview, "a mapping of the developer's review"},
 	} {
 		if v := value(m, k.key); v != nil && !isNull(v) {
 			if err := v.Decode(k.into); err != nil {

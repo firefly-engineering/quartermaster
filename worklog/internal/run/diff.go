@@ -44,10 +44,8 @@ func (all Deps) toRead(ctx context.Context, rec *record.Record) (stoppedRun, err
 	if f == nil {
 		return stoppedRun{}, fmt.Errorf("its record is from before it kept which commits were stopped: `worklog publish %s` judges it again, and it can be reviewed then", rec.ID)
 	}
-	for _, id := range []string{f.Base, f.Head} {
-		if _, err := hex.DecodeString(id); err != nil || id == "" {
-			return stoppedRun{}, fmt.Errorf("the refusal names no commit: %q", id)
-		}
+	if err := commitIDs(f.Base, f.Head); err != nil {
+		return stoppedRun{}, fmt.Errorf("the refusal %w", err)
 	}
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	project := d.Projects.Project(owner + "/" + name).Path
@@ -68,6 +66,16 @@ func (all Deps) toRead(ctx context.Context, rec *record.Record) (stoppedRun, err
 		return stoppedRun{}, errors.New("the run's checkout is gone")
 	}
 	return stoppedRun{under: d, project: project, name: run, work: work, store: store, base: f.Base, top: f.Head}, nil
+}
+
+// commitIDs is an error when one of ids, which a record names and git is given, is no commit id.
+func commitIDs(ids ...string) error {
+	for _, id := range ids {
+		if _, err := hex.DecodeString(id); err != nil || id == "" {
+			return fmt.Errorf("names no commit: %q", id)
+		}
+	}
+	return nil
 }
 
 // into makes gitDir a bare repository that has the run's commits, wherever the run is.

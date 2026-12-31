@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // A run refused for its reviewer's blocking recommendations goes back, in the same checkout, to a
@@ -103,6 +104,21 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	}
 }
 
+// What the summary says of an earlier review is not in what a plain send back is told: it is given neither
+// the comments nor how to answer them.
+func TestSentBackLeavesTheReviewOut(t *testing.T) {
+	t.Parallel()
+	was := runlog.Reviewed{Comments: 2, Unanswered: 1}
+	b, err := sentBack(&record.Record{Summary: record.ToReviewPrefix + " deny: .github/x. " + viewmodel.Again(was),
+		AgentRun: record.AgentRun{Phase: record.PhaseRefused, Gate: publish.GateDeny, Refusal: &runlog.Refusal{Reviewed: was}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b.files[publish.RefusalFile]); got != "deny: .github/x\n" {
+		t.Errorf("told %q", got)
+	}
+}
+
 // A run the developer reviewed is told their comments, and not to undo what stopped it for that alone.
 func TestSentBackWithComments(t *testing.T) {
 	t.Parallel()
@@ -112,7 +128,7 @@ func TestSentBackWithComments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.instruction, "1. a.go:3: Handle nil.") || !strings.Contains(b.instruction, "undo nothing for that alone") ||
-		strings.Contains(b.instruction, "not refused again") || strings.Contains(b.instruction, ".github/x") || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" {
+		!strings.Contains(b.instruction, publish.AnswersFormat()) || strings.Contains(b.instruction, "not refused again") || strings.Contains(b.instruction, ".github/x") || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" {
 		t.Errorf("%+v", b)
 	}
 }
@@ -418,5 +434,37 @@ func TestSendBackConflictBatch(t *testing.T) {
 	}
 	if m := f.rec(t, "r-11"); m.State != note.InProgress || m.Batch != "batch" || m.Pane != "" {
 		t.Errorf("member %+v", m)
+	}
+}
+
+// The claim of a run sent back by a review keeps its comments and the commits they were about, and a send
+// back with none after it leaves them.
+func TestSendBackToldKeepsTheReview(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Summary = note.Waiting, record.ToReviewPrefix+" deny: .github/x"
+			r.Refuse(publish.GateDeny, "", &runlog.Refusal{Count: 1, Base: "12", Head: "34"})
+		})
+	}
+	stop()
+	want := &runlog.DevReview{Base: "12", Head: "34", Comments: []runlog.DevComment{{At: "a.go:3", Text: "Why?"}}}
+	if _, err := f.d.SendBackTold(context.Background(), date, "r-11", "1. a.go:3: Why?", want.Comments); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.rec(t, "r-11").DevReview; !got.Equal(want) {
+		t.Errorf("kept %+v", got)
+	}
+	stop()
+	if _, err := f.d.SendBack(context.Background(), date, "r-11"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.rec(t, "r-11").DevReview; !got.Equal(want) {
+		t.Errorf("after a plain send back %+v", got)
 	}
 }

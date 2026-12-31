@@ -447,6 +447,10 @@ func (d under) judge(ctx context.Context, rec *record.Record, members []*record.
 	if r.reason == "" {
 		res.Settled = true
 		o.takeReport(r.rep)
+		if o.answered = publish.ApplyAnswers(rec.DevReview, r.rep.Answers); o.answered != nil {
+			rec = rec.Clone()
+			rec.DevReview = o.answered
+		}
 		if rec.Stage == record.StageRespond && r.rep.State == publish.ReportInReview {
 			items, err := publish.ApplyResponses(rec.Recommendations, rec.ReviewRound, r.rep.Responses)
 			if err == nil { // readReport checked them

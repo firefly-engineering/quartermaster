@@ -11,13 +11,18 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // ReviewCopy is a repository to read a stopped run's whole change in, with a git viewer.
 type ReviewCopy struct {
 	Dir   string // the viewer's working directory
 	Range string // the run's commits, from trunk to its top, as git names a range
-	close func() error
+	// Since is, for a run the developer reviewed before (record.AgentRun.DevReview), the range of what its
+	// change became since, "" when that is nothing. SinceErr is why it could not be had.
+	Since    string
+	SinceErr error
+	close    func() error
 }
 
 // Close removes the copy.
@@ -101,5 +106,57 @@ func (all Deps) ReviewCopy(ctx context.Context, rec *record.Record) (c ReviewCop
 	if strings.TrimSpace(string(out)) == "0" {
 		return c, errors.New("the run has no commit to review")
 	}
+	if rec.DevReview != nil {
+		c.Since, c.SinceErr = d.since(ctx, gitDir, rec.DevReview)
+	}
 	return c, nil
+}
+
+// since is the range, in the copy at gitDir, of what the run's change became since rv read it, "" when it
+// is the same. A worker may have rewritten its commits, so no range of theirs says that: it is a commit made
+// here, the run's top tree on what was read. Of a run rebased since, what was read is first brought onto
+// its new base, so that trunk's own changes are not shown as the run's.
+func (r stoppedRun) since(ctx context.Context, gitDir string, rv *runlog.DevReview) (string, error) {
+	if rv.Head == r.top {
+		return "", nil
+	}
+	if err := commitIDs(rv.Base, rv.Head); err != nil {
+		return "", fmt.Errorf("the last review %w", err)
+	}
+	git := func(args ...string) (string, error) {
+		out, err := r.Git(ctx, append([]string{"--git-dir", gitDir}, args...)...)
+		return strings.TrimSpace(string(out)), err
+	}
+	// commit makes a commit that is the same at each review, as a viewer may keep comments by its id.
+	commit := func(tree, parent, message string) (string, error) {
+		const by = "quartermaster <quartermaster@localhost> 0 +0000"
+		file := filepath.Join(gitDir, "quartermaster-commit")
+		text := fmt.Sprintf("tree %s\nparent %s\nauthor %s\ncommitter %s\n\n%s\n", tree, parent, by, by, message)
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			return "", err
+		}
+		return git("hash-object", "-t", "commit", "-w", file)
+	}
+	before := rv.Head
+	was, err := git("rev-parse", "--verify", "--quiet", before+"^{tree}")
+	if err != nil {
+		return "", fmt.Errorf("the commits of the last review are gone: %w", err)
+	}
+	if rv.Base != r.base {
+		if was, err = git("merge-tree", "--write-tree", "--merge-base="+rv.Base, r.base, rv.Head); err != nil {
+			return "", fmt.Errorf("the run was rebased since, and what was reviewed does not go onto its new base: %s", firstLine(err.Error()))
+		}
+		if before, err = commit(was, r.base, "The change as it was reviewed, on its new base"); err != nil {
+			return "", err
+		}
+	}
+	now, err := git("rev-parse", "--verify", "--quiet", r.top+"^{tree}")
+	if err != nil || now == was {
+		return "", err
+	}
+	after, err := commit(now, before, "What changed since the last review")
+	if err != nil {
+		return "", err
+	}
+	return before + ".." + after, nil
 }

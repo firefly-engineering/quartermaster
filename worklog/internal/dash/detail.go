@@ -120,6 +120,13 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 		add(plain, clean(r.Summary))
 	}
 
+	if rv := r.DevReview; rv != nil {
+		section(fmt.Sprintf("Comments of your last review: %d", len(rv.Comments)))
+		for i, c := range rv.Comments {
+			add(plain, fmt.Sprintf("%d. %s", i+1, clean(c.String())))
+		}
+	}
+
 	var open, settled []runlog.ReviewItem
 	for _, i := range r.Recommendations {
 		if i.OpenBlocking(r.ReviewRound) {
