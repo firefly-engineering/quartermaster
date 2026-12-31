@@ -163,6 +163,22 @@ func (w Want) Fit(m Machine) (isolation, unfit string) {
 	return "", fmt.Sprintf("%s %s", m, strings.Join(why, ", and "))
 }
 
+// Could is the isolations that some run could get on m, whatever runs there: Fit's, for any labels and harnesses beside
+// what w needs. None but a need of the project's leaves a boundary for the bare host.
+func (w Want) Could(m Machine) []string {
+	var out []string
+	bounded := false
+	for _, kind := range w.Isolations {
+		if !slices.Contains(m.Capabilities, kind) || kind == environment.KindHost && bounded ||
+			len(environment.Lacks(w.Needs, m.Capabilities, kind, w.Allows[kind])) > 0 {
+			continue
+		}
+		out = append(out, kind)
+		bounded = bounded || kind != environment.KindHost
+	}
+	return out
+}
+
 // fails is why a run that m would give isolation cannot go there for now, as m's preflight failed; "" when
 // it can. A boundary that is not there is not left for another isolation: it was declared, and is to be
 // repaired.

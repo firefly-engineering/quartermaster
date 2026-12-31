@@ -493,7 +493,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			waits.add("^" + it.ID)
 			continue // its environment is not prepared for the project
 		}
-		if r.environmentFull(repo) {
+		if r.environmentFull(repo, "") {
 			continue
 		}
 		r.takeSlot(left, repo, it.ID)
@@ -518,7 +518,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			if errors.Is(err, worklog.ErrFull) {
 				r.giveSlot(left, repo)
-				r.waitsOnEnvironment(repo, err)
+				r.waitsOnEnvironment(repo, "", err)
 				continue
 			}
 			if errors.Is(err, worklog.ErrNotReady) {

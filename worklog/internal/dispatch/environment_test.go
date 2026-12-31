@@ -255,6 +255,9 @@ func TestFreshEnvironmentCap(t *testing.T) {
 		!strings.Contains(err.Error(), `environment "box" is at its cap (2/2): ^r-1, ^r-2`) {
 		t.Fatalf("err %v, want the cap", err)
 	}
+	if name, ok := vocab.FullEnvironmentIn(err.Error()); !ok || name != "box" {
+		t.Errorf("bosun reads environment %q, %v in: %v", name, ok, err)
+	}
 	if f.started() || f.records(t) != before || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
 		t.Errorf("something was made; rex writes %q", f.rex.Writes())
 	}

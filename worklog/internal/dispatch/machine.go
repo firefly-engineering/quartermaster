@@ -396,11 +396,22 @@ func RunEnvironment(cfg config.Config, envs environment.Environments, repo strin
 	return here
 }
 
-// EnvironmentPerRun reports whether each fresh dispatch of the project or owner table repo chooses among several
-// environments that it names, by what its issue's labels need and by the machine: RunEnvironment then speaks for no one
-// run. The dispatch looks at the machine that it chooses, and waits when the environment there fails its preflight.
-func EnvironmentPerRun(cfg config.Config, repo string) bool {
-	return cfg.Machined(repo) && len(cfg.EnvironmentsOf(repo)) > 1
+// EnvironmentPerRun reports whether the fresh dispatches of the project or owner table repo may be claimed in different
+// environments, by the machine, the issue's labels and the tier: RunEnvironment then speaks for no one run. That takes no
+// list of environments: beside a named vm, `isolation` may accept the default playpen. The dispatch looks at the
+// environment that it chooses, and waits when that fails its preflight. With no machine configured it does not, so this is false.
+func EnvironmentPerRun(cfg config.Config, envs environment.Environments, repo string) bool {
+	want, err := wants(cfg, envs, repo, cfg.NewRuns(repo).Isolations)
+	if err != nil || !cfg.Machined(repo) {
+		return false
+	}
+	claims := map[string]bool{}
+	for _, m := range candidates(cfg, cfg.Pool(repo)) {
+		for _, kind := range want.Could(m) {
+			claims[cfg.ClaimOf(repo, kind)] = true
+		}
+	}
+	return len(claims) > 1
 }
 
 // unplaceable is why no machine of the pool of the project or owner table repo could ever take its

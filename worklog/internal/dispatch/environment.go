@@ -19,6 +19,12 @@ import (
 // machine is configured to be this one (config.Config.Machined).
 var ErrFull = errors.New(vocab.EnvironmentFull)
 
+// fullError is ErrFull of the environment it names, which bosun reads in its text.
+type fullError string
+
+func (e fullError) Error() string        { return vocab.EnvironmentAtCap(string(e)) }
+func (e fullError) Is(target error) bool { return target == ErrFull }
+
 // Boxed reports whether the agent of r works inside a boundary: a fresh dispatch's, whose
 // checkout says the project, by config.Config.Place. A session's never does. cfg is the whole
 // configuration: a caller with a part of it is given this function over the whole instead.
@@ -226,8 +232,8 @@ func (d Dispatcher) admit(ctx context.Context, name string, rec *record.Record) 
 		for i, r := range running {
 			ids[i] = "^" + r.ID
 		}
-		return nil, fmt.Errorf("%s: not dispatched: %w: environment %q is at its cap (%d/%d): %s",
-			id, ErrFull, name, len(running), env.Max, strings.Join(ids, ", "))
+		return nil, fmt.Errorf("%s: not dispatched: %w (%d/%d): %s",
+			id, fullError(name), len(running), env.Max, strings.Join(ids, ", "))
 	}
 	if err := d.unchanged(rec); err != nil {
 		return nil, err

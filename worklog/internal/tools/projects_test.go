@@ -163,7 +163,7 @@ func TestProjectsReadDefaultEnvironment(t *testing.T) {
 	}
 }
 
-// A project that names several environments says that each run gets one of them once a machine is configured, as
+// A project whose runs may be claimed in several environments says so once a machine that offers them is configured, as
 // labels are read only then, and is given the one of a run on this machine.
 func TestProjectsReadSeveralEnvironments(t *testing.T) {
 	t.Parallel()
@@ -171,7 +171,7 @@ func TestProjectsReadSeveralEnvironments(t *testing.T) {
 	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}}
 	d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
 	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}}
-	d.Config.Projects.Environment = config.EnvironmentNames{"box", "open"}
+	d.Config.Projects.Environment = config.EnvironmentNames{"open", "box"}
 	d.Config.Projects.Repos = map[string]config.Project{"o/both": {}, "o/one": {Environment: config.EnvironmentNames{"box"}}}
 	read := func() ProjectsReadOutput {
 		t.Helper()
@@ -182,12 +182,16 @@ func TestProjectsReadSeveralEnvironments(t *testing.T) {
 		}
 		return out
 	}
-	if p := read().Projects[0]; p.Environment != "box" || p.EnvironmentPerRun {
+	if p := read().Projects[0]; p.Environment != "open" || p.EnvironmentPerRun {
 		t.Errorf("with no machine: %+v", p)
 	}
 	d.Config.Machine = map[string]config.Machine{"ash": {Capabilities: []string{config.KindHost}}}
-	if p := read().Projects[0]; p.Environment != "open" || !p.EnvironmentPerRun {
+	if p := read().Projects[0]; p.Environment != "open" || p.EnvironmentPerRun {
 		t.Errorf("on a machine that offers the host alone: %+v", p)
+	}
+	d.Config.Machine = map[string]config.Machine{"ash": {Capabilities: []string{config.KindHost, config.KindPlaypen}}}
+	if p := read().Projects[0]; p.Environment != "open" || !p.EnvironmentPerRun {
+		t.Errorf("on a machine that offers both: %+v", p)
 	}
 }
 

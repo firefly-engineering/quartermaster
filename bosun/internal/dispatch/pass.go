@@ -404,7 +404,7 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 				continue
 			}
 			waits := r.awaits(c.repo, r.machinesKey(c))
-			if waits != nil || r.environmentFull(c.repo) || r.busy[r.machinesKey(c)] {
+			if waits != nil || r.environmentFull(c.repo, r.machinesKey(c)) || r.busy[r.machinesKey(c)] {
 				if waits != nil {
 					waits.add(c.names()...)
 				}
@@ -420,7 +420,7 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 		switch {
 		case errors.Is(err, worklog.ErrFull):
 			left.giveBack(c)
-			r.waitsOnEnvironment(c.repo, err)
+			r.waitsOnEnvironment(c.repo, r.machinesKey(c), err)
 		case c.kind == implement && errors.Is(err, worklog.ErrNotReady): // a triage starts in no environment
 			left.giveBack(c)
 			waits := r.waitsOnTemplate(c.repo, err, c.names()...)
@@ -461,23 +461,37 @@ func (r *run) environmentKey(repo string) string {
 	return cmp.Or(r.cfg.Projects[repo].Environment, repo)
 }
 
-// waitsOnEnvironment keeps that the environment of project repo's runs is full, as the worklog's
-// refusal err says, and says so: once, as nothing more is dispatched into it this pass.
-func (r *run) waitsOnEnvironment(repo string, err error) {
+// waitsOnEnvironment keeps that the environment the worklog's refusal err names is full, or that of project repo's runs
+// when it names none, and says so: once, as nothing more is dispatched into it this pass. A project may have runs in
+// others, so the work of the same key (machinesKey), "" for none, waits with it.
+func (r *run) waitsOnEnvironment(repo, key string, err error) {
+	r.reach(repo, freshStarts) // the worklog asks for the template before it counts the places
+	name, ok := vocab.FullEnvironmentIn(err.Error())
+	if !ok {
+		name = r.environmentKey(repo)
+	}
 	if r.full == nil {
 		r.full = map[string]bool{}
 	}
-	r.full[r.environmentKey(repo)] = true
-	r.reach(repo, freshStarts) // the worklog asks for the template before it counts the places
+	said := r.full[name]
+	r.full[name] = true
+	if key != "" {
+		r.full[key] = true
+	}
+	if said {
+		return
+	}
 	first, _, _ := strings.Cut(err.Error(), "\n")
-	if err := r.say(fmt.Sprintf("dispatch: %s waits on its environment %s: %s", repo, r.cfg.Projects[repo].Environment, first)); err != nil {
+	if err := r.say(fmt.Sprintf("dispatch: %s waits on its environment %s: %s", repo, name, first)); err != nil {
 		r.report(err)
 	}
 }
 
 // environmentFull reports whether the worklog refused a dispatch into the environment of project repo's runs this
-// pass for want of room, as it would any other.
-func (r *run) environmentFull(repo string) bool { return r.full[r.environmentKey(repo)] }
+// pass for want of room, as it would any other, or one of the same key (machinesKey), "" for none.
+func (r *run) environmentFull(repo, key string) bool {
+	return r.full[r.environmentKey(repo)] || r.full[key]
+}
 
 // awaits is what work of project repo waits to have prepared, as the worklog refused a dispatch this pass that any other
 // of that work would be refused as, nil for nothing. That is all of the project's; but of one whose runs each get one of several
@@ -608,8 +622,10 @@ func (u unready) event() events.Event {
 // cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
 // alone knows what for: the run may have been claimed in another environment, of which a dispatch
 // into the project's present one proves nothing. Nor does a dispatch of a project whose runs each get one of several
-// environments: it may have gone into another than the event's, which then closes once what it names is there. An unblock in backoff had nothing to do at its last
-// check. The events of the projects the pass does not visit are the tick's to clear.
+// environments: it may have gone into another than the event's. That one closes once the tick's upkeep finds what it names
+// there, which it never looks for with the worklog's [prepare] auto off: the event of a project with steady work may then
+// outlast a preparation by hand, until a pass finds no work or the refresh starts a run there. An unblock in backoff had
+// nothing to do at its last check. The events of the projects the pass does not visit are the tick's to clear.
 func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
@@ -786,7 +802,8 @@ type run struct {
 	// candidateOwners is each wildcard owner's one listing of triage candidates of the pass.
 	candidateOwners map[string]*ownerList
 	errs            []error
-	// full holds the environments the worklog refused a dispatch into for want of room (environmentKey).
+	// full holds the environments the worklog refused a dispatch into for want of room (environmentKey), and the work
+	// it refused so (machinesKey).
 	full map[string]bool
 	// fresh is how far each project's work for a new agent got (settleTemplates).
 	fresh map[string]freshState

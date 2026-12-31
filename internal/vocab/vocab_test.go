@@ -20,3 +20,16 @@ func TestUnpreparedIn(t *testing.T) {
 		}
 	}
 }
+
+// Which environment is full is told again from the refusal's text, and none is made up from another.
+func TestFullEnvironmentIn(t *testing.T) {
+	t.Parallel()
+	if got, ok := FullEnvironmentIn("exit 1: r-1: not dispatched: " + EnvironmentAtCap("box") + " (2/2): ^a, ^b"); !ok || got != "box" {
+		t.Errorf("%q, %v", got, ok)
+	}
+	for _, text := range []string{"", "x", EnvironmentFull, EnvironmentFull + ": environment box"} {
+		if got, ok := FullEnvironmentIn(text); ok {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}

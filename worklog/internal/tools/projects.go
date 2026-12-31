@@ -36,7 +36,7 @@ type ProjectConfig struct {
 	// Environment is where the project's runs work (dispatch.RunEnvironment).
 	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032), or +sandbox, the default playpen, or +none, the host, when its isolation gives one of those; when its machines would not all give the same, the one the project names, or, of several, the one a run on this machine would get. Absent for none: each harness's sandbox key then decides"`
 	// EnvironmentPerRun keeps bosun from holding a run for the failure of an environment it would not use.
-	EnvironmentPerRun bool `json:"environment_per_run,omitempty" jsonschema:"whether a machine is configured for its runs and each dispatch chooses among several environments the project names, by its issue's labels and its machine: environment then speaks for no one run, and a harness failing its preflight there holds none, as the dispatch checks the one it chooses and waits"`
+	EnvironmentPerRun bool `json:"environment_per_run,omitempty" jsonschema:"whether a machine is configured for its runs and they may be claimed in different environments, by the machine, the issue's labels and the tier: environment then speaks for no one run, and a harness failing its preflight there holds none, as the dispatch checks the one it chooses and waits"`
 	// Elsewhere keeps bosun from holding on this machine what another can take (ADR 0033).
 	Elsewhere bool `json:"elsewhere,omitempty" jsonschema:"whether its machines include another than this one: a dispatch then checks each machine and passes over one that fails, so a harness failing its preflight here holds none of its work"`
 	// Identity is what bosun reads and merges the project under (config.IdentityOf).
@@ -74,7 +74,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		FollowupLabel:    d.Config.Publish.FollowupLabel,
 		NeedsLabelPrefix: d.Config.Dispatch.NeedsLabelPrefix,
 	}
-	perRun := func(repo string) bool { return dispatch.EnvironmentPerRun(d.Config, repo) }
+	perRun := func(repo string) bool { return dispatch.EnvironmentPerRun(d.Config, d.Environment, repo) }
 	environment := func(repo string) string { return dispatch.RunEnvironment(d.Config, d.Environment, repo) }
 	if d.Config.Projects.Environment != nil {
 		out.DefaultEnvironment = environment(config.AnyRepo)
