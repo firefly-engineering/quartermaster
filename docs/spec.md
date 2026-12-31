@@ -2767,11 +2767,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      (below), holds the open `blocking` items of the last review; when there is none it is left out,
      and one from an earlier response is removed. A run whose reviewer stopped, or left a file that
      failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
-     reported again, unchanged if they stand, rather than for a change. One sent back by its review is told the developer's
+     reported again, unchanged if they stand (unless earlier review comments are still unanswered), rather than for a change. One sent back by its review is told the developer's
      comments, each with where it is, to answer each in its report ([§9.1], *The second and later stops*), and to undo nothing for what stopped it alone, unless a comment asks for it; with open `blocking`
      items too, that a comment wins over one it contradicts. A plain *send back*, a conflict send-back,
      and any replacement `fresh` dispatch continuing in the run's existing checkout while it is
-     unpublished also tell the unanswered comments of `dev_review` ([§9.1], *The second and later stops*).
+     unpublished also tell the unanswered comments of `dev_review` ([§9.1], *The second and later stops*); on a plain *send back* with open `blocking` items too, a comment still wins over one it contradicts.
      A run whose checkout is
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.

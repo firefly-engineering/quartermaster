@@ -166,16 +166,25 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 	} else {
 		fmt.Fprintf(&text, "This work was done already, in this checkout, and the publisher refused it: why is in `%s`. ", publish.RefusalFile)
 	}
+	hasOpen := len(rec.DevReview.Open()) > 0
 	switch {
 	case blocking != nil:
 		fmt.Fprintf(&text, "The recommendations of its reviewer that must be fixed before it is published are in `%s`: change the code as each one asks. ", publish.AskedFile)
-		if told != "" {
+		switch {
+		case told != "":
 			text.WriteString("My comments above take precedence over that file: where one contradicts a recommendation, do as the comment says. ")
+		case hasOpen:
+			text.WriteString("My review comments below take precedence over that file: where one contradicts a recommendation, do as the comment says. ")
 		}
 	case told != "": // the comments are what to do
 	case unjudged(rec):
-		text.WriteString("Nothing was found wrong with it: its review did not finish, so the work was not judged. " +
-			"Check your commits against the ticket and report them again, unchanged if they stand. ")
+		if hasOpen {
+			text.WriteString("Its review did not finish, so the work was not judged. " +
+				"Address my review comments below, check your commits against the ticket, and report them again. ")
+		} else {
+			text.WriteString("Nothing was found wrong with it: its review did not finish, so the work was not judged. " +
+				"Check your commits against the ticket and report them again, unchanged if they stand. ")
+		}
 	default:
 		text.WriteString("Change the work so that it is not refused again. ")
 	}
@@ -188,26 +197,11 @@ func sentBack(rec *record.Record, told string) (*back, error) {
 // developer's review comments that still have no answer, keeping each comment's number on the
 // record, with how to answer them in its report. "" when rv is nil or every comment is answered.
 func unansweredComments(rv *runlog.DevReview) string {
-	if rv == nil {
+	open := rv.OpenNumbered()
+	if len(open) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	for i, c := range rv.Comments {
-		if c.Answer != "" {
-			continue
-		}
-		if b.Len() == 0 {
-			b.WriteString("My earlier review of this work has comments that have not been answered yet. Address them; a line is where it was in the change then.\n")
-		}
-		at := ""
-		if c.At != "" {
-			at = c.At + ": "
-		}
-		fmt.Fprintf(&b, "\n%d. %s%s\n", i+1, at, strings.TrimSpace(c.Text))
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	b.WriteString("\n" + publish.AnswersFormat())
-	return b.String()
+	const lead = "The reviewed work is already in this checkout; continue from it, do not start over. " +
+		"My earlier review of it has comments that have not been answered yet. Address them"
+	return publish.OpenComments(lead, open) + "\n" + publish.AnswersFormat()
 }

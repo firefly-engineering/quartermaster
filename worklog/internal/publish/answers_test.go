@@ -30,3 +30,18 @@ func TestAnswers(t *testing.T) {
 		t.Errorf("the format %q", f)
 	}
 }
+
+func TestOpenComments(t *testing.T) {
+	t.Parallel()
+	if got := OpenComments("Address them", nil); got != "" {
+		t.Errorf("empty: got %q", got)
+	}
+	got := OpenComments("Address them", []runlog.NumberedComment{
+		{Number: 2, DevComment: runlog.DevComment{At: "b.go:7", Text: " Handle nil. \n"}},
+		{Number: 4, DevComment: runlog.DevComment{Text: "Add a test."}},
+	})
+	want := "Address them; a line is where it was in the change then.\n\n2. b.go:7: Handle nil.\n\n4. Add a test.\n"
+	if got != want {
+		t.Errorf("got:\n%q\nwant:\n%q", got, want)
+	}
+}

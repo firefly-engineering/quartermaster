@@ -225,15 +225,12 @@ func (v Reviewer) sendRunBack(ctx context.Context, date string, store *record.St
 	}
 	open := slices.DeleteFunc(r.DevReview.Open(), func(c runlog.DevComment) bool { return slices.Contains(kept, c) })
 	if len(open) > 0 {
-		told.WriteString("\nThese are of my review before that, and the last report did not answer them. Address them too; a line is where it was in the change then.\n")
-	}
-	for _, c := range open {
-		kept = append(kept, c)
-		at := ""
-		if c.At != "" {
-			at = c.At + ": "
+		numbered := make([]runlog.NumberedComment, len(open))
+		for i, c := range open {
+			kept = append(kept, c)
+			numbered[i] = runlog.NumberedComment{Number: len(kept), DevComment: c}
 		}
-		fmt.Fprintf(&told, "\n%d. %s%s\n", len(kept), at, c.Text)
+		told.WriteString("\n" + publish.OpenComments("These are of my review before that, and the last report did not answer them. Address them too", numbered))
 	}
 	d, err := v.Fresh.SendBackTold(ctx, date, r.ID, told.String(), kept)
 	if err != nil {

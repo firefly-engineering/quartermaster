@@ -2,6 +2,7 @@ package publish
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
@@ -28,6 +29,24 @@ func AnswersFormat() string {
 			"one for each of my comments, also for one you change nothing for: what you did, why you did not, or the answer to what it asks. "+
 			"I read them before I look at the work again.",
 		jsonField[Report]("Answers"), jsonField[CommentAnswer]("Comment"), jsonField[CommentAnswer]("Answer"), MaxAnswer)
+}
+
+// OpenComments renders numbered comments from an earlier developer review, starting with lead
+// before the clause about line numbers. "" when comments is empty.
+func OpenComments(lead string, comments []runlog.NumberedComment) string {
+	if len(comments) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(lead + "; a line is where it was in the change then.\n")
+	for _, c := range comments {
+		at := ""
+		if c.At != "" {
+			at = c.At + ": "
+		}
+		fmt.Fprintf(&b, "\n%d. %s%s\n", c.Number, at, strings.TrimSpace(c.Text))
+	}
+	return b.String()
 }
 
 // cleanAnswers cuts a report's answers to plain text. None refuses the report: one that answers nothing
