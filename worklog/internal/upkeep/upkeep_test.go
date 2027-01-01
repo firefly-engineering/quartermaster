@@ -78,7 +78,7 @@ func setup(t *testing.T) *fixture {
 	cfg.Projects = config.Projects{Root: filepath.Join(dir, "src"), Environment: config.EnvironmentNames{"far"}}
 	f.k = Keeper{Config: cfg, Dir: filepath.Join(dir, "upkeep"),
 		VM: vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
-			Bounds: vm.Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}},
+			Bounds: vm.Bounds{Poll: time.Millisecond}},
 		Elsewhere:  func(string, string) (environment.Preparer, error) { return f.shirka, nil },
 		Containers: func(string) (Containers, error) { return nil, nil },
 		OpenRunIn:  func(repo, _ string) (bool, error) { return f.open[repo], nil },

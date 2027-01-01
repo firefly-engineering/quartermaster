@@ -172,15 +172,16 @@ func TestBuildFromTheOneBeforeFails(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		fail func(*vmtest.State)
+		boot time.Duration
 		want string
 	}{
-		"no ssh":                     {func(s *vmtest.State) { s.LockedOut = true }, "ssh: permission denied"},
-		"a switch that did not take": {func(s *vmtest.State) { s.OldBoot = true }, "it booted another system"},
-		"a sudo that asks":           {func(s *vmtest.State) { s.SudoAsks = true }, "lacks a signature by a trusted key"},
-		"passwords":                  {func(s *vmtest.State) { s.Passwords = "root" }, "sshd must refuse passwords for root"},
-		"the copy":                   {func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, "nix copy: boom"},
-		"the older systems":          {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the systems before it"},
-		"the collection":             {func(s *vmtest.State) { s.Fail["nix-store --gc"] = "boom" }, "no longer uses: ssh: boom"},
+		"no ssh":                     {fail: func(s *vmtest.State) { s.LockedOut = true }, boot: time.Second, want: "ssh: permission denied"},
+		"a switch that did not take": {fail: func(s *vmtest.State) { s.OldBoot = true }, want: "it booted another system"},
+		"a sudo that asks":           {fail: func(s *vmtest.State) { s.SudoAsks = true }, want: "lacks a signature by a trusted key"},
+		"passwords":                  {fail: func(s *vmtest.State) { s.Passwords = "root" }, want: "sshd must refuse passwords for root"},
+		"the copy":                   {fail: func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, want: "nix copy: boom"},
+		"the older systems":          {fail: func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, want: "removing the systems before it"},
+		"the collection":             {fail: func(s *vmtest.State) { s.Fail["nix-store --gc"] = "boom" }, want: "no longer uses: ssh: boom"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -188,6 +189,9 @@ func TestBuildFromTheOneBeforeFails(t *testing.T) {
 			f.build(t, "o/r")
 			oldBase, oldTemplate := f.current(t)
 			f.redefine("two")
+			if tc.boot != 0 {
+				f.vm.at.Bounds.Boot = tc.boot
+			}
 			f.Edit(tc.fail)
 			err := f.vm.Build(t.Context(), "o/r", func(string) {})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "made from "+oldBase.Name) || !strings.Contains(err.Error(), "--from-scratch") {

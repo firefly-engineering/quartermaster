@@ -412,19 +412,8 @@ func TestEnvironmentTend(t *testing.T) {
 		}
 	}
 	tend(`"environment":"guest","state":"started"`)
-	// wait is for the process that a tend started, which outlives it: left alone, it may write as the test's files are removed.
-	wait := func(want string) {
-		t.Helper()
-		var got []byte
-		for end := time.Now().Add(10 * time.Second); string(got) != want && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			got, _ = os.ReadFile(started)
-		}
-		if string(got) != want {
-			t.Fatalf("started %q, want %q", got, want)
-		}
-	}
 	base := "environment prepare --auto --config " + cfg + " guest"
-	wait(base + "\n")
+	waitStarted(t, started, base+"\n")
 	tend(`"environment":"guest","state":"running"`)
 	runHost(t, h, 0, strings.Fields(base)...)
 	if _, err := os.Stat(filepath.Join(h.home, "wake")); err != nil {
@@ -434,7 +423,7 @@ func TestEnvironmentTend(t *testing.T) {
 		t.Errorf("made %q, err %v: want the base alone", made, err)
 	}
 	tend(`"environment":"guest","repo":"o/r","state":"started"`)
-	wait(base + " o/r\n")
+	waitStarted(t, started, base+" o/r\n")
 	runHost(t, h, 0, "environment", "prepare", "--auto", "--config", cfg, "guest", "o/r")
 	tend(`"ready":[{"environment":"guest","repo":"o/r"}]`)
 
@@ -489,13 +478,7 @@ esac
 		t.Errorf("the tick itself removed it: stdout %s, docker %q", out, log())
 	}
 	want := "environment remove-unused --config " + cfg
-	var got []byte
-	for end := time.Now().Add(10 * time.Second); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		got, _ = os.ReadFile(started)
-	}
-	if string(got) != want+"\n" {
-		t.Fatalf("started %q, want %q", got, want)
-	}
+	waitStarted(t, started, want+"\n")
 	if out, _ := runHost(t, h, 0, strings.Fields(want)...); !strings.Contains(out, "removed "+old) || !strings.HasSuffix(log(), "image rm "+old+"\n") {
 		t.Errorf("stdout %s, docker %q", out, log())
 	}
@@ -505,5 +488,21 @@ esac
 	if out := tend(); !strings.Contains(out, "removed "+old+", unused since ") {
 		t.Errorf("stdout %s", out)
 	}
+	waitStarted(t, started, want+"\n")
 	runHost(t, h, 2, "environment", "remove-unused", "--config", cfg, "ash", "elm")
+}
+
+// waitStarted waits for the detached process a tend started to finish writing path, checks its recorded arguments, and removes path so a later start is waited for too.
+func waitStarted(t *testing.T, path, want string) {
+	t.Helper()
+	var got []byte
+	for end := time.Now().Add(10 * time.Second); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		got, _ = os.ReadFile(path)
+	}
+	if string(got) != want {
+		t.Fatalf("started %q, want %q", got, want)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 }
