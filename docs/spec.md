@@ -1830,7 +1830,7 @@ tool's fields.
 | `view` | Whose records the developer has the dashboard show, the `view` property of `Projects.md` ([§4.6]): `{set?}`. Returns `{view, projects, choices, unknown?, committed, skipped?}`, as `profile` does, with no `off` among `choices`. With `set` it writes the choice, and the pulse's line about it, in one commit, and refuses one not in `choices`; without, it writes nothing. It never changes `profile`, nor wakes bosun, which does not read it; an agent sets it only when the developer asks. | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?, unattended?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt, `unattended` true when no person chose the dispatch ([§9.2]). Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, harness_version?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. A record of kind `triage` is dispatched in `session` mode only; one of kind `decision`, `action`, `ritual` or `event` is refused. | `task_dispatch` |
-| `workspace_open` | Open the rex workspace of a project that has none ([§9.2] step 4); the CLI verb is `workspace`: `{repo}`, `owner/repo`. Resolves the workspace as a send does and creates one only when there is none, at the checkout, labelled as a send would label it, without focus; it starts nothing in it, writes no record and needs no journal. Returns `{workspace, opened}`: the label, and whether this call created it. bosun opens a workspace a tick before it starts a triage agent there. | — |
+| `workspace_open` | Open the rex workspace of a project that has none ([§9.2] step 4); the CLI verb is `workspace`: `{repo}`, `owner/repo`. Resolves the workspace as a send does and creates one only when there is none, at the checkout, labelled as a send would label it, without focus; it starts nothing in it, writes no record and needs no journal. Returns `{workspace, opened}`: the label, and whether this call created it. | — |
 | `claim` | Take a work item's lock for work started by hand ([§9.3]): `{date?, ref?, item?, repo?, summary?}`, exactly one of `ref` and `item`. In one write it creates the record when the ref has none (titled from the tracker; `repo` for a Linear ref; a Jira ref's is the project that tracks it) and moves it to `IN_PROGRESS` with `summary` (`claimed by hand` when absent) as a dispatch's claim does, a batch's members with it, and no `pane`, `ws`, `model` or `harness`. A record that is `IN_PROGRESS`, `DONE` or `DROPPED` is refused with a refused dispatch's text, and nothing is written; a `DONE` record of kind `triage` is not a claim on its issue, and `claim` makes it an `issue` record and takes it ([ADR 0027]). Returns `{path, changed, committed, skipped?, item, created, members?}`. One commit, `claim: claim <id>`. | — |
 | `ticket` | Read or change a Jira ticket ([ADR 0034]), for the agent that works on it: only the worklog has the site's token. The CLI verb is `ticket`. `{action, ref}` with `action` one of `read` (returns `url`, `title`, `description`, `status`, `labels` and `comments`, each with `trusted`, whether its words are the site's own account's or a trusted author's, and the agent brief with `brief`), `comment` (`text`), `label` and `unlabel` (`label`), and `close` (`reason`: `completed`, the default, `not_planned` or `duplicate`). The ticket must have a record, of the project that tracks its Jira project, that is `IN_PROGRESS` or, while open, has a `pane`: no other ticket is read through it. A `read` for a record that is not a triage is refused unless GitHub says that the repository is private. It writes nothing to the vault |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
@@ -2130,8 +2130,7 @@ alone, not `prompt_send`'s. Then, in one switch:
    takes no prompt about any other record, so no other send picks it. A send the developer makes
    picks its agent as above, and may also pick the record's own triage agent.
 4. With no available agent, none at all or only busy ones of the harness, spawn one of the
-   harness. In a workspace step 1 just created, it takes the workspace's initial shell pane;
-   in any other, a new tab (`rex window new --focus=false`) in the workspace, its cwd at the
+   harness in a new tab (`rex window new --focus=false`) of the workspace, its cwd at the
    checkout, labelled with the agent's name. Then it starts the agent in the pane: it labels
    the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`; `<args>` the harness's `args` followed by the channel's) into
    the pane's shell as one line, each word single-quoted unless plainly safe, and presses
@@ -2151,8 +2150,7 @@ alone, not `prompt_send`'s. Then, in one switch:
    agent does not take its prompt or the claim cannot be written. A spawn that fails is an error. A start that
    is given up on closes the pane it was typed into, which the send opened, and its tab, unless
    the tab holds another pane too, which stays and is named; so a `fresh` dispatch's and a
-   reviewer's (§9.2). A workspace the send created is not closed by the tool, though rex may
-   drop one whose only pane is closed. A pane that was there before is never closed.
+   reviewer's (§9.2). A workspace the tool created is not closed by it (§9.2 step 4). A pane that was there before is never closed.
 5. Paste the text into the agent's pane (`block.event`) and press Enter (`rex send-key`),
    with no shell in between, the text ending with the closing line the skill relies on
    (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
@@ -2282,13 +2280,21 @@ The **project's workspace** is resolved at use, from rex's live state, the first
    through a symlink is also compared with its symlinks resolved. Panes of two workspaces
    there is an error naming both and asking for an override;
 3. the workspace labelled with the repo's name (`session.list`);
-4. none of these: `rex new <label> -c <checkout>`, which shows it in no app, the
-   label the `workspace` override when set, else the repo's name, so step 1 or 3 finds it
-   next time. A set override labelling no workspace creates one with that label. A missing
-   checkout is an error, and nothing is cloned. Panes of two workspaces in the checkout stay
-   step 2's error: a third workspace would not settle it. Nothing locks against two
-   concurrent resolves each creating one; the next resolve reports both through step 2's
-   error. The tool never closes a workspace it created.
+4. none of these: create one, labelled with the `workspace` override when set, else the
+   repo's name, so step 1 or 3 finds it next time. Sends (including bosun's triages), `fresh`
+   runs (on this machine or another) and review tabs (`worklog review`) open a tab of their own,
+   so they create the workspace with no initial tab (`session.create`), making their tab its
+   first and only tab with no bare shell beside it; an explicit `workspace_open` call alone runs
+   `rex new <label> -c <checkout>` (showing the workspace in no app), so the project's shell
+   starts there. A workspace that existed before is never touched: none of its tabs is closed. A set override labelling no
+   workspace creates one with that label. A missing checkout is an error, and nothing is
+   cloned. Panes of two workspaces in the checkout stay step 2's error: a third workspace would
+   not settle it. Nothing locks against two concurrent resolves each creating one; the next
+   resolve reports both as duplicate workspaces. The tool never closes a workspace it created;
+   whenever a workspace's last tab closes — by `session.close_window`, by closing its pane
+   (`block.close`), or when a tab's program exits (as a review tab opened without `--keep-open`)
+   — rex keeps the workspace empty with no tabs and no bare shell, and a later send or run reuses
+   it by its label.
 
 A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 (§9.1).
@@ -2397,10 +2403,14 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      - **The worklog's own commands there**, such as git, a look at a file or a preflight's questions, run in the workspace
        `quartermaster commands`, in one tab that stays: `quartermaster: internal commands, leave open`. Its first pane is a shell that
        does nothing and keeps the tab open, and each command is a pane beside it for as long as it runs, several at once when asked at
-       once. The tab is found again by the label of that pane, by every process and after a restart, and made when there is none, under a lock of
+       once. When `quartermaster commands` is created (`rex new`), its initial tab becomes that tab (renamed in place), so no extra
+       bare shell tab is left beside it; when the workspace already exists with no such tab, one is added. The tab is found again by the label of that pane, by every process and after a restart, and made when there is none, under a lock of
        this machine. Closing it by hand is safe: the commands in it fail, as those of a machine that stops answering do, and the next one makes it
        again. A command, its environment and its input are copied there as files, and never typed or put on a command line. One given up on has its pane closed,
        which ends it. The `--max-panes` of the rex server there, 64 a window by default, bounds how many run at once.
+     - **The project's workspace there** is found by its label (the `workspace` override, else the repo's name) and created empty
+       (`session.create`, no initial tab) when there is none, so a run's tab is its first and only tab; an existing workspace's tabs
+       are left alone, and an emptied workspace stays empty as in the project's workspace resolution above (step 4).
      - **The checkout** is always a clone of its own, whatever the project's `sandbox_checkout`. A git bundle of
        trunk's history, and nothing else of the project's store, is made here, copied there and fetched into a new
        repository, whose `origin` is the same HTTPS URL as a sandboxed clone's, with any user or password taken out of

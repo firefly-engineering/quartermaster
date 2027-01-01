@@ -1016,3 +1016,109 @@ func TestAwayStageHangs(t *testing.T) {
 		})
 	}
 }
+
+// TestFirstDispatchLeavesOnlyRunTab verifies that when a run creates a project's workspace, on
+// another machine or on this one, the workspace holds only the run's tab (no bare shell tab),
+// closing that tab leaves no bare shell behind, and a workspace that already existed keeps all of
+// its tabs untouched.
+func TestFirstDispatchLeavesOnlyRunTab(t *testing.T) {
+	t.Parallel()
+	workspaceTabs := func(t *testing.T, f *fixture, wsID string) []string {
+		t.Helper()
+		panes, err := f.rex.Client().PaneList(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tabs []string
+		for _, p := range panes {
+			if p.Workspace == wsID && !slices.Contains(tabs, p.Tab) {
+				tabs = append(tabs, p.Tab)
+			}
+		}
+		return tabs
+	}
+
+	for _, away := range []bool{true, false} {
+		place := "this machine"
+		if away {
+			place = "another machine"
+		}
+		t.Run(place+"/no workspace yet", func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if away {
+				f.studio(t)
+			}
+			f.rex.Edit(func(s *rextest.State) { s.Sessions = nil })
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			r := f.rec(t, "r-11")
+			wsID, _, _ := strings.Cut(r.Pane, "/")
+			got := workspaceTabs(t, f, wsID)
+			p, err := f.rex.Client().PaneGet(t.Context(), r.Pane)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, []string{p.Tab}) {
+				t.Fatalf("tabs in new workspace %s = %q, want only agent tab [%s]\nwrites:\n%s", wsID, got, p.Tab, f.rex.Writes())
+			}
+
+			// Closing the run's tab leaves the workspace empty (no bare shell behind).
+			c := f.rex.Client()
+			if away {
+				c = c.On("shirka")
+			}
+			closed, err := CloseTab(t.Context(), c, c.AgentList, r.Pane, r.WS)
+			if err != nil || closed != p.Tab {
+				t.Fatalf("CloseTab = %q, %v; want %s", closed, err, p.Tab)
+			}
+			if after := workspaceTabs(t, f, wsID); len(after) != 0 {
+				t.Errorf("tabs after closing the only run tab = %q, want none", after)
+			}
+			// A subsequent dispatch reuses the empty workspace and again leaves only the run's tab.
+			f.set(t, "r-11", func(rec *record.Record) { rec.State, rec.Summary = note.Waiting, "stuck: retry" })
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			r2 := f.rec(t, "r-11")
+			p2, err := f.rex.Client().PaneGet(t.Context(), r2.Pane)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p2.Workspace != wsID {
+				t.Errorf("second dispatch workspace = %s, want reused %s", p2.Workspace, wsID)
+			}
+			if got2 := workspaceTabs(t, f, wsID); !slices.Equal(got2, []string{p2.Tab}) {
+				t.Errorf("tabs after second dispatch = %q, want [%s]", got2, p2.Tab)
+			}
+		})
+
+		t.Run(place+"/existing workspace keeps its tabs", func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if away {
+				f.studio(t)
+			}
+			f.rex.Edit(func(s *rextest.State) {
+				s.Sessions = nil
+				s.Workspace("w1", "r")
+				s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Cwd: "/home/dev"})
+				s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2", Cwd: "/home/dev/other"})
+			})
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			r := f.rec(t, "r-11")
+			p, err := f.rex.Client().PaneGet(t.Context(), r.Pane)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := workspaceTabs(t, f, "w1")
+			want := []string{"w1/t1", "w1/t2", p.Tab}
+			if !slices.Equal(got, want) {
+				t.Errorf("tabs in existing workspace = %q, want %q\nwrites:\n%s", got, want, f.rex.Writes())
+			}
+		})
+	}
+}

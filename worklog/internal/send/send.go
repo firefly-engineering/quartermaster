@@ -334,8 +334,6 @@ type Prompt struct {
 	Item     string // the record the prompt is about, which records the pane; "" for none
 	Ref      string // what the closing line names when Item is "", as owner/repo#N
 	Claim    string // the summary of the record's move to IN_PROGRESS, which claims it; "" for none
-
-	root string // the initial shell pane of To, when deliver just created it, which a spawn takes
 }
 
 // Deliver sends p, for which no prompt block holds the text, as Send sends a block's: to an
@@ -449,7 +447,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 		return Sent{}, err
 	}
 	if p.To.ID == "" {
-		if p.To, p.root, err = ProjectWorkspace(ctx, s.client(), s.Config.Projects, p.Repo); err != nil {
+		if p.To, err = ProjectWorkspace(ctx, s.client(), s.Config.Projects, p.Repo); err != nil {
 			return Sent{}, err
 		}
 	}
@@ -473,9 +471,9 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 		sent.Warnings = []string{w}
 	}
 	// A triage's own agent that is never told anything would be nobody's: each retry starts
-	// another, and no record holds its pane. A workspace's initial pane stays.
+	// another, and no record holds its pane.
 	closeUntold := func(err error) error {
-		if !spawned || !s.ownAgent(rec) || p.root != "" {
+		if !spawned || !s.ownAgent(rec) {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupPatience)
@@ -745,12 +743,11 @@ func (s Sender) ownAgent(rec *record.Record) bool {
 	return s.Unattended && rec != nil && rec.Kind == record.KindTriage
 }
 
-// spawn starts an agent on channel res for p, and returns it: in the initial shell pane of p's
-// workspace when deliver just created it, else in a new tab of the workspace at its checkout,
-// without focus. It is named the first free `<repo>-<harness>-<model>` among live, all of rex's
-// agents (AgentName), which is how a later send knows its harness and model; a triage's own
-// agent is `<repo>-triage-<harness>-<model>`. The tool never closes a session's agent, which
-// keeps its warm context; refresh closes a triage's.
+// spawn starts an agent on channel res for p, and returns it: in a new tab of p's workspace at
+// its checkout, without focus. It is named the first free `<repo>-<harness>-<model>` among live,
+// all of rex's agents (AgentName), which is how a later send knows its harness and model; a
+// triage's own agent is `<repo>-triage-<harness>-<model>`. The tool never closes a session's
+// agent, which keeps its warm context; refresh closes a triage's.
 func (s Sender) spawn(ctx context.Context, p Prompt, rec *record.Record, res channel.Resolved, live []rex.Agent) (rex.Agent, error) {
 	taken := make([]string, len(live))
 	for i, a := range live {
@@ -762,12 +759,6 @@ func (s Sender) spawn(ctx context.Context, p Prompt, rec *record.Record, res cha
 		suffix = triageSuffix(suffix)
 	}
 	agent := AgentName(repo, suffix, taken)
-	if p.root != "" {
-		if err := agentStart(ctx, s.client(), agent, res.Harness.Program(), p.root, res.Argv()); err != nil {
-			return rex.Agent{}, fmt.Errorf("%w; workspace %q was created for it", err, p.To.Label)
-		}
-		return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
-	}
 	pane, err := Start(ctx, s.client(), res.Harness, res.Argv(), p.To.ID, p.Checkout, agent, s.tabLabel(rec, agent))
 	if err != nil {
 		return rex.Agent{}, err

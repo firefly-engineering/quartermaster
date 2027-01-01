@@ -77,6 +77,10 @@ func (f *fakeRex) run(_ context.Context, args ...string) ([]byte, error) {
 		f.started, f.pasted = true, true
 		f.calls = append(f.calls, m+" "+in["event"].(map[string]any)["payload"].(map[string]any)["text"].(string))
 		return []byte(`{}`), nil
+	case "session.create":
+		f.calls = append(f.calls, m+" "+args[3])
+		label, _ := in["label"].(string)
+		return json.Marshal(map[string]string{"session_id": "session:s2", "label": label})
 	case "session.set_block_label", "session.set_window_label", "session.close_window":
 		f.calls = append(f.calls, m+" "+args[3])
 		if (m == "session.close_window" || m == "session.set_window_label") && in["window_id"] != "window:w2" {
@@ -208,6 +212,24 @@ func TestTabClose(t *testing.T) {
 	}
 	if err := c.TabClose(t.Context(), sess+"/window:gone"); Code(err) != TabNotFound {
 		t.Fatalf("%v, code %q", err, Code(err))
+	}
+}
+
+func TestWorkspaceCreateEmpty(t *testing.T) {
+	t.Parallel()
+	f := &fakeRex{t: t}
+	c := Client{Run: f.run}
+	got, err := c.WorkspaceCreateEmpty(t.Context(), "quartermaster")
+	want := Workspace{ID: "session:s2", Label: "quartermaster"}
+	if err != nil || got != want {
+		t.Fatalf("WorkspaceCreateEmpty = %+v, %v; want %+v", got, err, want)
+	}
+	if wantCalls := []string{`session.create {"label":"quartermaster"}`}; !slices.Equal(f.calls, wantCalls) {
+		t.Fatalf("calls %q, want %q", f.calls, wantCalls)
+	}
+	emptyID := Client{Run: func(context.Context, ...string) ([]byte, error) { return []byte(`{}`), nil }}
+	if _, err := emptyID.WorkspaceCreateEmpty(t.Context(), "quartermaster"); err == nil {
+		t.Fatal("empty session_id succeeded")
 	}
 }
 

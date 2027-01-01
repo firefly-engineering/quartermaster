@@ -264,7 +264,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	if at.away {
 		space, err = send.WorkspaceElsewhere(ctx, c, d.Config.Projects, l.repo)
 	} else {
-		space, _, err = send.ProjectWorkspace(ctx, c, d.Config.Projects, l.repo)
+		space, err = send.ProjectWorkspace(ctx, c, d.Config.Projects, l.repo)
 	}
 	if err != nil {
 		return none, err

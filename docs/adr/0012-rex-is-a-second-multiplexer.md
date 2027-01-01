@@ -31,7 +31,7 @@ and rex is now the only multiplexer
 | agent kind | the name of the block's foreground process |
 | agent name | the block's label |
 | agent status | the foreground program's own report (`program_status`, from OSC 7501) |
-| `workspace create` | `rex new` |
+| `workspace create` | `rex new` (initial shell, `workspace_open`), or `session.create` (empty, amended by #845 below) |
 | `tab create` | `rex window new --focus=false` |
 | `tab close` | `session.close_window` |
 | `agent start` | label the block, paste the harness command into its shell, press Enter, wait for a status |
@@ -81,6 +81,9 @@ whitespace, `--` or `>`, so they fit a dispatch marker as they are.
 - **Raw `api call` for every step.** Rejected for creating sessions and windows: the raw
   layout schema needs a block flavor and options, while `rex new` and `rex window new` take a
   cwd and a label. Everything else uses `rex api call`, whose errors carry a code.
+  Amended by #845: creating a session with no initial windows (`WorkspaceCreateEmpty`) uses
+  `session.create` directly, since no block layout is passed and `rex new` would leave an
+  unused shell window beside the tab opened next.
 
 ## Consequences
 

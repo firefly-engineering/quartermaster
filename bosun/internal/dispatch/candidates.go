@@ -32,8 +32,8 @@ const (
 	// first: the unblock's cap, for the same reason.
 	MaxTriagesPerDay = 3
 
-	// MaxTriageStarts caps the triage agents one tick starts, a workspace it opens for one and a
-	// start that fails included, so that triage never blocks the tick.
+	// MaxTriageStarts caps the triage agents one tick starts, a start that fails included, so
+	// that triage never blocks the tick.
 	MaxTriageStarts = 2
 
 	// TriagePartTitle is the title of the Part that records what each repeated triage answered.
@@ -318,8 +318,7 @@ func (r *run) inTurn(group string, us []triageCandidate) []triageCandidate {
 func triageKey(id string) string { return "triage " + id }
 
 // startTriages starts the agents of us, in order. A start takes a slot; one that fails takes
-// none, and its record is backed off. A project with no workspace gets it opened, and no agent
-// until a later tick, when its shell has had time to load.
+// none, and its record is backed off.
 func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slots) {
 	for _, u := range us {
 		id := vocab.RecordID(u.issue.Ref)
@@ -332,36 +331,18 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		}
 		key := triageKey(id)
 		if left.global <= 0 || left.project[u.repo] <= 0 ||
-			r.triageStarts >= MaxTriageStarts || r.triageLater[u.repo] || r.Backoff.Waiting(key) {
+			r.triageStarts >= MaxTriageStarts || r.Backoff.Waiting(key) {
 			r.triageOpen[u.repo] = true
-			continue
-		}
-		failed := func(err error) {
-			r.triageOpen[u.repo] = true
-			r.Backoff.Fail(key)
-			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))
-			r.report(err)
-		}
-		opened, err := r.Notes.OpenWorkspace(ctx, u.repo)
-		if err != nil {
-			r.triageLater[u.repo] = true
-			failed(fmt.Errorf("triage: %s: %w", u.issue.Ref, err))
-			continue
-		}
-		if opened {
-			r.triageStarts++
-			r.triageLater[u.repo], r.triageOpen[u.repo] = true, true
-			r.changed() // so the next tick is a full one, and starts the agent
-			if err := r.say(fmt.Sprintf("triage: %s: opened its workspace; its agent starts on a later tick", u.repo)); err != nil {
-				r.report(err)
-			}
 			continue
 		}
 		triagedID, started, err := r.startTriage(ctx, u)
 		switch {
 		case err != nil && started:
 			r.triageStarts++
-			failed(err)
+			r.triageOpen[u.repo] = true
+			r.Backoff.Fail(key)
+			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))
+			r.report(err)
 		case err != nil:
 			r.triageOpen[u.repo] = true
 			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))

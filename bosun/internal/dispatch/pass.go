@@ -49,9 +49,6 @@ const Question = vocab.QuestionPrefix + " which repo?"
 
 // Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
 type Notes interface {
-	// OpenWorkspace opens the rex workspace of project repo when it has none, and reports whether
-	// it did.
-	OpenWorkspace(ctx context.Context, repo string) (opened bool, err error)
 	Day(ctx context.Context) (worklog.Day, error)
 	UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error)
 	UpsertBatch(ctx context.Context, b worklog.NewBatch) (worklog.Item, error)
@@ -196,7 +193,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, opted: opted, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, pickFailed: map[string]string{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
-		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, triageLater: map[string]bool{}, looked: map[string]bool{}}
+		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		r.raisePickFailures(repos)
@@ -838,10 +835,8 @@ type run struct {
 	// triageRan holds the projects the triage pass started a triage in, and triageOpen those it
 	// left one in: held, capped or failed.
 	triageRan, triageOpen map[string]bool
-	// triageStarts counts what startTriages started this pass, up to MaxTriageStarts, and triageLater
-	// holds the projects it starts nothing more in.
+	// triageStarts counts what startTriages started this pass, up to MaxTriageStarts.
 	triageStarts int
-	triageLater  map[string]bool
 	// skips are the ready issues skipped for an unexpected reason, and looked the projects whose
 	// ready issues were all listed (settleStale).
 	skips  []stale.Skip

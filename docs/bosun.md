@@ -1247,17 +1247,18 @@ each keep a turn of their own. The others' triages wait for the picks inside the
 a slot a ready issue inside wants, and go before the picks outside it.
 
 A tick starts at most two triage agents (`MaxTriageStarts`), so that triage does not block it; the
-rest wait for a later tick. Opening a workspace and a start that fails each count as one.
+rest wait for a later tick. A start that fails counts as one.
 
 A start that fails frees its slot at once, so the next candidate is tried in the same pass. Its
 record is backed off ([`backoff.json`](#backoff), key `triage <id>`): twice the tick interval,
 doubling up to `[backoff] max`, being active or not, until a dispatch of it succeeds. The pane the
 start opened is closed ([spec §9.1](spec.md#91-the-button-and-worklog-send)).
 
-A project with no rex workspace has it opened (`worklog note workspace`, at the checkout and with
-the label a send would use), says so once, and gets no agent on that tick: its shell may first
-have to build the devshell. A later tick finds the workspace and starts the agent in a new tab. A
-workspace is opened once: the next tick finds it, shell ready or not.
+A project with no rex workspace gets an empty one when its first triage starts, so no bare shell
+tab is left beside the agent ([spec §9.2](spec.md#92-task_dispatch) step 4). Because the workspace
+is not pre-opened a tick early, the agent's command is typed straight into a cold shell: a project
+with a slow devshell may fail its first start (`agent start` times out after 30 s), raising a
+`triage` event and closing the tab, and is retried under the backoff above.
 
 ### The circuit breaker
 

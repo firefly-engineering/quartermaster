@@ -201,7 +201,7 @@ func TestTaskDispatchAgain(t *testing.T) {
 				if strings.Contains(calls, tabCreate) {
 					t.Errorf("a worker started; calls:\n%s", calls)
 				}
-				if h.wrote("new ") {
+				if h.wrote("new ") || h.wrote("session.create ") {
 					t.Errorf("a workspace was created before the refusal; calls:\n%s", calls)
 				}
 				if got := d.recordFile(t, "web-20"); got != src {

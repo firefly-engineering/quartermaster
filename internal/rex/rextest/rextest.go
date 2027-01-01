@@ -283,6 +283,7 @@ func (f *Fake) Edit(edit func(*State)) {
 //
 //	session.list
 //	session.list_blocks <session>
+//	session.create <label>
 //	process <pane>, program_status <pane>
 //	label <pane> <name>
 //	tab-label <tab> <label>
@@ -512,9 +513,13 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		s.History, s.Focused = s.History[:len(s.History)-1], last
 		sid, blk, _ := strings.Cut(last, "/")
 		return json.Marshal(map[string]any{"reversed": true, "session_id": sid, "block_id": blk})
+	case "session.create":
+		id := "w" + s.next()
+		s.Sessions = append(s.Sessions, Session{ID: id, Label: c.label})
+		return json.Marshal(map[string]string{"session_id": id, "label": c.label})
 	case "new":
 		id := "w" + s.next()
-		s.Sessions = append(s.Sessions, Session{ID: id, Label: c.label, Blocks: []Block{{ID: "p1", Window: "t1", Cwd: c.cwd}}})
+		s.Sessions = append(s.Sessions, Session{ID: id, Label: c.label, Blocks: []Block{{ID: "p1", Window: "t1", Cwd: cmp.Or(c.cwd, s.Home)}}})
 		return []byte(`{"session_id":"` + id + `","initial_windows":[{"window_id":"t1","block_ids":["p1"]}]}`), nil
 	}
 	i := s.session(c.session)
@@ -667,6 +672,8 @@ func (c call) String() string {
 		return c.name + " " + pane + " " + c.text
 	case "send-key":
 		return c.name + " " + pane + " " + c.text
+	case "session.create":
+		return "session.create " + c.label
 	case "new":
 		return "new " + c.label + " " + c.cwd
 	case "window new":
@@ -720,6 +727,8 @@ func parse(args []string) (call, error) {
 		switch args[2] {
 		case "session.list", "session.list_blocks":
 			c.name = args[2]
+		case "session.create":
+			c.name, c.label = "session.create", in.Label
 		case "block.method":
 			if in.Method != "process" && in.Method != "program_status" {
 				return call{}, bad

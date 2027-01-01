@@ -429,8 +429,7 @@ func AllFrom(get func() Deps) []Tool {
 		Def[WorkspaceOpenInput, WorkspaceOpenOutput]{
 			Name: "workspace_open", Verb: "workspace",
 			Description: "Open the rex workspace of a project that has none, at its checkout and with the label a send would give it, " +
-				"without focus, and start nothing in it. A project that has one is left as it is. bosun opens a workspace " +
-				"with this a tick before it starts a triage agent there, so the project's shell has time to load.",
+				"without focus, and start nothing in it. A project that has one is left as it is.",
 			Run: bind(get, Deps.workspaceOpen),
 		},
 		Def[ClaimInput, ClaimOutput]{
