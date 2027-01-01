@@ -43,11 +43,12 @@ const (
 // Reloaded is the subset of Options built from the configuration, replaced as a unit when the
 // configuration file changes.
 type Reloaded struct {
-	Read    func() (in viewmodel.In, warnings []error, err error)
-	Sources []string
-	Diff    func(ctx context.Context, r *record.Record) ([]string, error)
-	Vault   string
-	Flags   config.Flags
+	Read     func() (in viewmodel.In, warnings []error, err error)
+	Sources  []string
+	Diff     func(ctx context.Context, r *record.Record) ([]string, error)
+	Vault    string
+	Flags    config.Flags
+	Warnings []string // non-fatal findings of the loaded config (e.g. disabled private trackers)
 }
 
 // Options are what the dashboard needs from outside, all resolved by main.
@@ -69,6 +70,9 @@ type Options struct {
 	// StaleProgram reports whether the executable this dashboard started from is no longer the one
 	// on its path, so the status line tells the developer to restart. Nil never reports stale.
 	StaleProgram func() bool
+	// ConfigWarnings are non-fatal findings of the initial configuration (e.g. disabled private
+	// trackers), shown as alert lines until a reload replaces them.
+	ConfigWarnings []string
 
 	// What the actions of Run need; Print offers none.
 

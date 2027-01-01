@@ -56,8 +56,24 @@ type opened struct {
 
 // watchState is what the periodic watch found besides the vault files.
 type watchState struct {
-	configErr string // why the changed config did not load, "" when current
-	staleExe  bool   // the binary on its path is no longer the one started
+	configErr      string   // why the changed config did not load, "" when current
+	configWarnings []string // non-fatal findings of the active config (e.g. disabled private trackers)
+	staleExe       bool     // the binary on its path is no longer the one started
+}
+
+func (w watchState) equal(other watchState) bool {
+	return w.configErr == other.configErr && w.staleExe == other.staleExe && slices.Equal(w.configWarnings, other.configWarnings)
+}
+
+func cleanAll(ss []string) []string {
+	if len(ss) == 0 {
+		return nil
+	}
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = clean(s)
+	}
+	return out
 }
 
 // The messages: it is time to look at the sources, a look that found nothing to read, a status
@@ -79,7 +95,10 @@ type (
 )
 
 func newModel(o Options) *program {
-	m := &program{o: o, width: o.Width, height: o.Height, drafts: map[string]draft{}}
+	m := &program{
+		o: o, width: o.Width, height: o.Height, drafts: map[string]draft{},
+		watch: watchState{configWarnings: cleanAll(o.ConfigWarnings)},
+	}
 	m.diffs.ctx, m.diffs.stop = context.WithCancel(context.Background())
 	return m
 }
@@ -107,7 +126,7 @@ func (m *program) look() tea.Cmd {
 	}
 	return func() tea.Msg {
 		var reloaded *Reloaded
-		var ws watchState
+		ws := watchState{configWarnings: wasWatch.configWarnings}
 		if reloadFn != nil {
 			next, changed, err := reloadFn()
 			if err != nil {
@@ -115,12 +134,13 @@ func (m *program) look() tea.Cmd {
 			} else if changed {
 				reloaded = &next
 				sources, readFn = next.Sources, next.Read
+				ws.configWarnings = cleanAll(next.Warnings)
 			}
 		}
 		ws.staleExe = staleFn != nil && staleFn()
 		is := stamp(sources)
 		if reloaded == nil && is == was && !due {
-			if ws == wasWatch {
+			if ws.equal(wasWatch) {
 				return sameMsg{}
 			}
 			return watchMsg{watch: ws}
@@ -242,25 +262,35 @@ func (m *program) drawOpened() {
 // maxNotices is how many commands are told of at once.
 const maxNotices = 3
 
-// bars are the lines under the view: what was invoked, then the status and the keys, when there is
-// room for them.
+// bars are the lines under the view: what was invoked, then each active alert on its own line (or
+// the read time when none), and the keys, when there is room for them.
 func (m *program) bars() []line {
 	if m.height < 4 {
 		return m.notices(min(m.height-1, 1))
 	}
-	var alerts []string
-	if m.watch.staleExe {
-		alerts = append(alerts, config.RestartNotice)
-	}
-	if m.watch.configErr != "" {
-		alerts = append(alerts, "config not reloaded: "+m.watch.configErr)
+	var status []line
+	addAlert := func(s string) {
+		status = append(status, line{text: "! " + s, style: alert})
 	}
 	if m.problem != "" {
-		alerts = append(alerts, m.problem)
+		addAlert(m.problem)
 	}
-	status := line{text: "read at " + m.at.Format(time.TimeOnly), style: dim}
-	if len(alerts) > 0 {
-		status = line{text: "! " + strings.Join(alerts, "; "), style: alert}
+	if m.watch.configErr != "" {
+		addAlert("config not reloaded: " + m.watch.configErr)
+	}
+	for _, w := range m.watch.configWarnings {
+		addAlert(w)
+	}
+	if m.watch.staleExe {
+		addAlert(config.RestartNotice)
+	}
+	if len(status) == 0 {
+		status = []line{{text: "read at " + m.at.Format(time.TimeOnly), style: dim}}
+	}
+	// Reserve 1 line for the view and 1 for the keys line; status lines take precedence over notices.
+	budget := m.height - 2
+	if len(status) > budget {
+		status = status[:budget]
 	}
 	keys := "up/down row  tab section  enter detail  a act  p profile  v view  r read  q quit"
 	if m.opened != nil {
@@ -269,7 +299,9 @@ func (m *program) bars() []line {
 	if m.dialog != nil {
 		keys = m.dialog.keys()
 	}
-	return append(m.notices(min(m.height-3, maxNotices)), status, line{text: keys, style: dim})
+	out := m.notices(min(budget-len(status), maxNotices))
+	out = append(out, status...)
+	return append(out, line{text: keys, style: dim})
 }
 
 // room is how many lines of the view are shown.

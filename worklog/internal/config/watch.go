@@ -19,9 +19,33 @@ type FileWatch struct {
 }
 
 type fileDigest struct {
+	set     bool
 	missing bool
 	err     string
 	sum     [sha256.Size]byte
+}
+
+func digestBytes(b []byte) fileDigest {
+	return fileDigest{set: true, sum: sha256.Sum256(b)}
+}
+
+// Watch returns a FileWatch for c.File seeded with the digest of the bytes Load read (so a swap
+// between reading the file and finishing startup is still noticed on the first check). When c was
+// not produced by Load, Watch falls back to snapshotting c.File on disk.
+func (c Config) Watch() *FileWatch {
+	if c.File == "" {
+		return &FileWatch{}
+	}
+	if c.fileDigest.set {
+		return &FileWatch{path: c.File, last: c.fileDigest}
+	}
+	return NewFileWatch(c.File)
+}
+
+// FileLoaded reports whether Load read an existing file at c.File (false when no file path was
+// configured or the default file did not exist).
+func (c Config) FileLoaded() bool {
+	return c.File != "" && c.fileDigest.set && !c.fileDigest.missing && c.fileDigest.err == ""
 }
 
 // NewFileWatch snapshots the content at path. An empty path never reports a change.
@@ -31,6 +55,17 @@ func NewFileWatch(path string) *FileWatch {
 		w.last = digestFile(path)
 	}
 	return w
+}
+
+// Sync updates w's baseline to the digest of the bytes Load read for c, so a change that happened
+// while loading c is caught on the next check.
+func (w *FileWatch) Sync(c Config) {
+	if w == nil || w.path == "" || !c.fileDigest.set {
+		return
+	}
+	w.mu.Lock()
+	w.last = c.fileDigest
+	w.mu.Unlock()
 }
 
 // Changed reports whether the file's content at path differs from the last snapshot, updating the
@@ -53,11 +88,11 @@ func digestFile(path string) fileDigest {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return fileDigest{missing: true}
+			return fileDigest{set: true, missing: true}
 		}
-		return fileDigest{err: err.Error()}
+		return fileDigest{set: true, err: err.Error()}
 	}
-	return fileDigest{sum: sha256.Sum256(b)}
+	return digestBytes(b)
 }
 
 // RestartNotice is the status message shown when a long-lived worklog process's executable path

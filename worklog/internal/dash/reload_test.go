@@ -13,9 +13,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // When config reloads while a refused run's detail is open, the dashboard switches to the rebuilt
@@ -222,4 +224,133 @@ func runDiffBatch(t *testing.T, m *program, cmd tea.Cmd) {
 		}
 	}
 	walk(cmd)
+}
+
+// Each alert gets its own line and the vault read problem comes before the config error, so a long
+// config error never pushes "not read, this is the view of ..." off an 80-column screen. Screen
+// height and width bounds hold even with every alert active on tiny terminals.
+func TestAlertsHaveOwnLinesAndVaultProblemComesFirst(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t)
+	o.Width, o.Height = 80, 24
+	origRead := o.Read
+	var failRead atomic.Bool
+	o.Read = func() (viewmodel.In, []error, error) {
+		if failRead.Load() {
+			return viewmodel.In{}, nil, errors.New("vault gone")
+		}
+		return origRead()
+	}
+	longErr := errors.New("/Users/someone/.config/quartermaster/worklog.toml: line 42: toml: unexpected token near [machine.ash]")
+	o.Reload = func() (Reloaded, bool, error) {
+		return Reloaded{}, false, longErr
+	}
+	o.ConfigWarnings = []string{"acme/web: private remote \"priv\" is not configured"}
+	o.StaleProgram = func() bool { return true }
+
+	m := started(t, o)
+	failRead.Store(true)
+	m.again = true
+	m.Update(m.look()())
+
+	lines := strings.Split(m.screenText(), "\n")
+	if len(lines) > 24 {
+		t.Fatalf("screen has %d lines, want <= 24", len(lines))
+	}
+	idxProblem, idxCfgErr, idxWarn, idxRestart := -1, -1, -1, -1
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "! not read, this is the view of 09:00:00: vault gone"):
+			idxProblem = i
+		case strings.HasPrefix(l, "! config not reloaded: /Users/someone/"):
+			idxCfgErr = i
+		case strings.HasPrefix(l, `! acme/web: private remote "priv" is not configured`):
+			idxWarn = i
+		case l == "! restart to run the new version":
+			idxRestart = i
+		}
+	}
+	if idxProblem < 0 || idxCfgErr < 0 || idxWarn < 0 || idxRestart < 0 {
+		t.Fatalf("missing alert line (problem=%d cfgErr=%d warn=%d restart=%d) in:\n%s",
+			idxProblem, idxCfgErr, idxWarn, idxRestart, m.screenText())
+	}
+	if idxProblem >= idxCfgErr || idxCfgErr >= idxWarn || idxWarn >= idxRestart {
+		t.Fatalf("alert line order wrong (problem=%d cfgErr=%d warn=%d restart=%d)",
+			idxProblem, idxCfgErr, idxWarn, idxRestart)
+	}
+
+	// Screen height and width bounds hold across small terminal sizes with all alerts active.
+	for _, h := range []int{1, 2, 3, 4, 5, 6, 10} {
+		for _, w := range []int{1, 10, 40, 80} {
+			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			s := m.screenText()
+			got := strings.Split(s, "\n")
+			if len(got) > h {
+				t.Fatalf("%dx%d: %d lines:\n%s", w, h, len(got), s)
+			}
+			for _, l := range got {
+				if ansi.StringWidth(l) > w {
+					t.Fatalf("%dx%d: line width %d > %d: %q", w, h, ansi.StringWidth(l), w, l)
+				}
+			}
+		}
+	}
+}
+
+// Non-fatal config warnings (e.g. PrivateOff) appear on reload, persist across a failed reload, and
+// clear once a later reload has none.
+func TestReloadConfigWarningsShownAndCleared(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t)
+	o.Width, o.Height = 200, 30
+
+	var mu sync.Mutex
+	var state int // 0: unchanged, 1: reload with warning, 2: broken reload, 3: reload clean
+	o.Reload = func() (Reloaded, bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch state {
+		case 1:
+			state = 0
+			return Reloaded{
+				Read: o.Read, Sources: o.Sources, Diff: o.Diff, Vault: o.Vault, Flags: o.Flags,
+				Warnings: []string{"acme/web: private remote missing\x1b[2J"},
+			}, true, nil
+		case 2:
+			return Reloaded{}, false, errors.New("bad toml")
+		case 3:
+			state = 0
+			return Reloaded{
+				Read: o.Read, Sources: o.Sources, Diff: o.Diff, Vault: o.Vault, Flags: o.Flags,
+			}, true, nil
+		default:
+			return Reloaded{}, false, nil
+		}
+	}
+
+	m := started(t, o)
+	lacks(t, m, "private remote missing")
+
+	// Reload with warning: shown (sanitized).
+	mu.Lock()
+	state = 1
+	mu.Unlock()
+	m.Update(m.look()())
+	shows(t, m, "! acme/web: private remote missing\uFFFD[2J")
+
+	// Failed reload keeps the active config's warning alongside the reload error.
+	mu.Lock()
+	state = 2
+	mu.Unlock()
+	m.Update(m.look()())
+	shows(t, m, "! config not reloaded: bad toml", "! acme/web: private remote missing\uFFFD[2J")
+
+	// Clean reload clears both error and warning.
+	mu.Lock()
+	state = 3
+	mu.Unlock()
+	m.Update(m.look()())
+	lacks(t, m, "private remote missing")
+	lacks(t, m, "config not reloaded")
+	shows(t, m, "read at 09:00:00")
 }

@@ -280,7 +280,8 @@ func dashOptions(cfg config.Config, h host) dash.Options {
 	return dash.Options{
 		Read: init.Read, Sources: init.Sources, Diff: init.Diff, Now: h.now,
 		Reload: dashReloader(cfg, h, init), StaleProgram: prog.Changed,
-		Vault: init.Vault, Flags: init.Flags,
+		ConfigWarnings: init.Warnings,
+		Vault:          init.Vault, Flags: init.Flags,
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {
 				return "", errors.New("cannot find this worklog executable to run")

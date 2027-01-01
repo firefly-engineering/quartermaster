@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -68,29 +70,54 @@ func loadConfig(opts config.Options, h host, stderr io.Writer) (config.Config, e
 }
 
 // liveConfig holds a value built from config.Config and rebuilds it whenever the config file's
-// content changes, keeping the last good value and the load error when a reload fails.
+// content changes, keeping the last good value and the load error when a reload fails. While a
+// reload error is active, it also retries even with an unchanged digest, no faster than retryAfter,
+// so failures outside the file (such as git in verifyPrivate or a checkout's .jj) clear once fixed.
+// Once a config file has been loaded, a subsequent missing file is treated as a load failure so the
+// last good configuration is kept.
 type liveConfig[T any] struct {
-	mu    sync.Mutex
-	watch *config.FileWatch
-	load  func() (T, error)
-	cur   T
-	err   error
+	mu         sync.Mutex
+	watch      *config.FileWatch
+	now        func() time.Time
+	retryAfter time.Duration
+	load       func(requireFile bool) (config.Config, T, error)
+	hadFile    bool
+	cur        T
+	err        error
+	triedAt    time.Time
 }
 
-func newLiveConfig[T any](path string, initial T, load func() (T, error)) *liveConfig[T] {
-	return &liveConfig[T]{watch: config.NewFileWatch(path), load: load, cur: initial}
+func newLiveConfig[T any](cfg config.Config, initial T, now func() time.Time, retryAfter time.Duration, load func(requireFile bool) (config.Config, T, error)) *liveConfig[T] {
+	if now == nil {
+		now = time.Now
+	}
+	return &liveConfig[T]{
+		watch:      cfg.Watch(),
+		now:        now,
+		retryAfter: retryAfter,
+		load:       load,
+		hadFile:    cfg.FileLoaded(),
+		cur:        initial,
+	}
 }
 
 func (l *liveConfig[T]) check() (cur T, changed bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.watch.Changed() {
+	fileChanged := l.watch.Changed()
+	retry := l.err != nil && (l.retryAfter <= 0 || l.now().Sub(l.triedAt) >= l.retryAfter)
+	if !fileChanged && !retry {
 		return l.cur, false, l.err
 	}
-	next, err := l.load()
+	l.triedAt = l.now()
+	nextCfg, next, err := l.load(l.hadFile)
 	if err != nil {
 		l.err = err
 		return l.cur, false, l.err
+	}
+	l.watch.Sync(nextCfg)
+	if nextCfg.FileLoaded() {
+		l.hadFile = true
 	}
 	l.cur, l.err = next, nil
 	return l.cur, true, nil
@@ -102,17 +129,31 @@ func (l *liveConfig[T]) current() T {
 	return l.cur
 }
 
+// configWarnings formats non-fatal findings from loading cfg (currently disabled private trackers
+// recorded in cfg.Projects.PrivateOff) in deterministic order.
+func configWarnings(cfg config.Config) []string {
+	if len(cfg.Projects.PrivateOff) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(cfg.Projects.PrivateOff))
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.PrivateOff)) {
+		out = append(out, fmt.Sprintf("%s: %s", repo, cfg.Projects.PrivateOff[repo]))
+	}
+	return out
+}
+
 // dashSnapshot builds the configuration-dependent subset of dash.Options from cfg.
 func dashSnapshot(cfg config.Config, h host) dash.Reloaded {
 	d := deps(cfg, h)
 	flags := cfg.Flags
 	flags.Vault = cfg.Vault.Repo
 	return dash.Reloaded{
-		Read:    d.DashboardView,
-		Sources: d.DashboardSources(),
-		Diff:    d.RefusedDiff,
-		Vault:   filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir),
-		Flags:   flags,
+		Read:     d.DashboardView,
+		Sources:  d.DashboardSources(),
+		Diff:     d.RefusedDiff,
+		Vault:    filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir),
+		Flags:    flags,
+		Warnings: configWarnings(cfg),
 	}
 }
 
@@ -120,18 +161,20 @@ func dashSnapshot(cfg config.Config, h host) dash.Reloaded {
 // surfaces and view dependencies whenever the configuration file changes.
 func dashReloader(cfg config.Config, h host, initial dash.Reloaded) func() (dash.Reloaded, bool, error) {
 	opts := reloadOptions(cfg, h)
-	live := newLiveConfig(cfg.File, initial, func() (dash.Reloaded, error) {
-		next, err := loadConfig(opts, h, io.Discard)
+	live := newLiveConfig(cfg, initial, h.now, dash.PollEvery, func(requireFile bool) (config.Config, dash.Reloaded, error) {
+		o := opts
+		o.RequireFile = requireFile
+		next, err := loadConfig(o, h, io.Discard)
 		if err != nil {
-			return dash.Reloaded{}, err
+			return config.Config{}, dash.Reloaded{}, err
 		}
 		if err := next.CheckSurface(config.Terminal); err != nil {
-			return dash.Reloaded{}, err
+			return config.Config{}, dash.Reloaded{}, err
 		}
 		if next.Vault.Repo == "" {
-			return dash.Reloaded{}, errors.New("vault.repo is not set: set it in worklog.toml or pass --vault")
+			return config.Config{}, dash.Reloaded{}, errors.New("vault.repo is not set: set it in worklog.toml or pass --vault")
 		}
-		return dashSnapshot(next, h), nil
+		return next, dashSnapshot(next, h), nil
 	})
 	return live.check
 }
@@ -141,12 +184,14 @@ func dashReloader(cfg config.Config, h host, initial dash.Reloaded) func() (dash
 // a reload fails or the program path now points elsewhere.
 func newServeServer(cfg config.Config, stderr io.Writer, h host) (*mcp.Server, error) {
 	opts := reloadOptions(cfg, h)
-	live := newLiveConfig(cfg.File, deps(cfg, h), func() (tools.Deps, error) {
-		next, err := loadConfig(opts, h, stderr)
+	live := newLiveConfig(cfg, deps(cfg, h), h.now, dash.PollEvery, func(requireFile bool) (config.Config, tools.Deps, error) {
+		o := opts
+		o.RequireFile = requireFile
+		next, err := loadConfig(o, h, stderr)
 		if err != nil {
-			return tools.Deps{}, err
+			return config.Config{}, tools.Deps{}, err
 		}
-		return deps(next, h), nil
+		return next, deps(next, h), nil
 	})
 	prog := config.NewProgramWatch(invokedPath(h))
 	s, err := server.New(version, tools.AllFrom(live.current)...)

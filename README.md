@@ -378,6 +378,11 @@ From home-manager, next to the plugin above:
 }
 ```
 
+Note that `lib.getExe` expands to an immutable `/nix/store/...` path that never points elsewhere, so
+`worklog serve`'s `restart to run the new version` warning cannot fire when started that way. If you
+want that warning after upgrades, point `command` at a stable profile path instead (for example
+`"${config.home.profileDirectory}/bin/worklog"`, or `"worklog"` when your profile is on `PATH`).
+
 ### oh-my-pi
 
 oh-my-pi reads the same `mcpServers` JSON from `~/.omp/agent/mcp.json`, or from

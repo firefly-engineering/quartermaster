@@ -98,7 +98,8 @@ type Config struct {
 	// Decisions is the model decisions are put to, and its cap (ADR 0030, spec §9.4); off by default.
 	Decisions Decisions `toml:"decisions"`
 	// File is the file it was loaded from, which need not exist when it is the default one.
-	File string `toml:"-"`
+	File       string     `toml:"-"`
+	fileDigest fileDigest // digest of the bytes Load read from File, for Watch
 	// Flags are the --config and --vault overrides Load was given, resolved to absolute paths.
 	Flags Flags `toml:"-"`
 	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
@@ -1130,7 +1131,8 @@ func accountSet(accounts []string) map[string]bool {
 // be absolute once `~` is expanded: the package never resolves against the cwd.
 type Options struct {
 	Home        string // home directory `~` expands to; empty makes any `~` an error
-	DefaultPath string // the user file's default path; a missing file there is not an error
+	DefaultPath string // the user file's default path; a missing file there is not an error unless RequireFile is set
+	RequireFile bool   // treat a missing DefaultPath as an error (used on reload once a file has been loaded)
 	Config      string // --config: replaces DefaultPath, and must exist
 	Vault       string // --vault: overrides vault.repo
 	NoCheckouts bool   // skip inspecting checkouts on disk (for `config check`)
@@ -1185,7 +1187,7 @@ func Defaults() Config {
 func Load(opts Options) (Config, error) {
 	cfg := Defaults()
 
-	path, required := opts.DefaultPath, false
+	path, required := opts.DefaultPath, opts.RequireFile
 	if opts.Config != "" {
 		path, required = opts.Config, true
 	}
@@ -1281,11 +1283,13 @@ func Load(opts Options) (Config, error) {
 func decodeFile(path string, required bool, cfg *Config) error {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && !required {
+		cfg.fileDigest = fileDigest{set: true, missing: true}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	cfg.fileDigest = digestBytes(b)
 	// The projects table holds two strings, root and environment, beside owner/repo tables, so it is decoded key
 	// by key. vault and dispatch decode into cfg in place, keeping the defaults the file omits;
 	// harness, model and tier_minimum, when the file has them, replace the built-in tables whole.

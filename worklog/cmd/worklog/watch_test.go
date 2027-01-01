@@ -451,3 +451,337 @@ func TestInvokedPathPrefersArg0Symlink(t *testing.T) {
 		t.Fatal("symlink swap not detected through invokedPath")
 	}
 }
+
+// A failed reload caused outside the config file (here a checkout lacking .jj for
+// sandbox_checkout = "workspace") is retried after dash.PollEvery even with an unchanged file
+// digest, and clears once the checkout is fixed.
+func TestReloadRetriesExternalFailureFixedOutsideFile(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	var mu sync.Mutex
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	h.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	repo := dashVault(t)
+	proj := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := "[vault]\nrepo = " + strconv.Quote(repo) + "\n"
+	if err := os.WriteFile(cfgPath, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set up both dash reloader and serve server against the same config file.
+	dashCfg, _, err := configFlags("dash", nil, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reload := dashReloader(dashCfg, h, dashSnapshot(dashCfg, h))
+
+	serveCfg, _, err := configFlags("serve", nil, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	srv, err := newServeServer(serveCfg, &errb, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(t.Context(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Update config to require a jj workspace checkout that has no .jj yet.
+	withProj := base + "[projects.\"acme/web\"]\npath = " + strconv.Quote(proj) + "\nsandbox_checkout = \"workspace\"\n"
+	if err := os.WriteFile(cfgPath, []byte(withProj), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// First check fails on both dash and serve.
+	if _, changed, err := reload(); err == nil || changed {
+		t.Fatalf("dash initial bad checkout: changed=%v err=%v", changed, err)
+	}
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 2 || !strings.Contains(res.Content[1].(*mcp.TextContent).Text, "config not reloaded") {
+		t.Fatalf("serve initial bad checkout: err=%v res=%+v", err, res)
+	}
+
+	// Fix the checkout on disk WITHOUT modifying the config file.
+	if err := os.Mkdir(filepath.Join(proj, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before dash.PollEvery elapses, unchanged file is not retried yet.
+	advance(dash.PollEvery - time.Second)
+	if _, changed, err := reload(); err == nil || changed {
+		t.Fatalf("dash retried too early: changed=%v err=%v", changed, err)
+	}
+
+	// Once dash.PollEvery elapses, both retry with unchanged digest and succeed.
+	advance(time.Second)
+	if _, changed, err := reload(); err != nil || !changed {
+		t.Fatalf("dash retry after PollEvery: changed=%v err=%v", changed, err)
+	}
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "acme/web") {
+		t.Fatalf("serve retry after PollEvery: err=%v res=%+v", err, res)
+	}
+}
+
+// If the default config file vanishes (deleted or dangling symlink), both worklog dash (even with
+// --vault set) and worklog serve treat it as a load failure and keep the last good config, rather
+// than silently falling back to built-in defaults; restoring the file clears the error.
+func TestMissingDefaultConfigIsLoadFailure(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.wake = nil
+	repo := dashVault(t)
+
+	cfgDir := t.TempDir()
+	good := filepath.Join(cfgDir, "good.toml")
+	goodBody := "[vault]\nrepo = " + strconv.Quote(repo) + "\n[machine.ash]\n[projects.\"acme/one\"]\n"
+	if err := os.WriteFile(good, []byte(goodBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(cfgLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(good, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// dash with --vault set: previously, a vanishing default config would still have Vault.Repo
+	// from --vault and silently succeed with built-in defaults (dropping [machine.ash]).
+	dashCfg, _, err := configFlags("dash", []string{"--vault", repo}, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashReload := dashReloader(dashCfg, h, dashSnapshot(dashCfg, h))
+
+	// serve against the same default config.
+	serveCfg, _, err := configFlags("serve", nil, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	srv, err := newServeServer(serveCfg, &errb, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(t.Context(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Delete the default config symlink: both must report a reload error and keep the good config.
+	if err := os.Remove(cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := dashReload(); err == nil || changed {
+		t.Fatalf("dash after delete: changed=%v err=%v, want error", changed, err)
+	}
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 2 ||
+		!strings.Contains(res.Content[0].(*mcp.TextContent).Text, "acme/one") ||
+		!strings.Contains(res.Content[1].(*mcp.TextContent).Text, "config not reloaded") {
+		t.Fatalf("serve after delete: err=%v res=%+v", err, res)
+	}
+
+	// Restore the symlink: both recover cleanly.
+	if err := os.Symlink(good, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := dashReload(); err != nil || !changed {
+		t.Fatalf("dash after restore: changed=%v err=%v", changed, err)
+	}
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "acme/one") {
+		t.Fatalf("serve after restore: err=%v res=%+v", err, res)
+	}
+
+	// Dangling symlink (missing target during a swap) is also a load failure.
+	swapLink(t, filepath.Join(cfgDir, "missing.toml"), cfgLink)
+	if _, changed, err := dashReload(); err == nil || changed {
+		t.Fatalf("dash after dangling symlink: changed=%v err=%v, want error", changed, err)
+	}
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 2 ||
+		!strings.Contains(res.Content[0].(*mcp.TextContent).Text, "acme/one") ||
+		!strings.Contains(res.Content[1].(*mcp.TextContent).Text, "config not reloaded") {
+		t.Fatalf("serve after dangling symlink: err=%v res=%+v", err, res)
+	}
+}
+
+// A config swap that happens between config.Load reading the file and constructing the reloader /
+// MCP server (e.g. during verifyPrivate or deps) is still noticed on the first check.
+func TestWatchCatchesSwapDuringStartup(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.wake = nil
+	repo := dashVault(t)
+
+	cfgDir := t.TempDir()
+	v1 := filepath.Join(cfgDir, "v1.toml")
+	v2 := filepath.Join(cfgDir, "v2.toml")
+	base := "[vault]\nrepo = " + strconv.Quote(repo) + "\n"
+	if err := os.WriteFile(v1, []byte(base+"[projects.\"acme/one\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2, []byte(base+"[projects.\"acme/two\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(cfgLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v1, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := configFlags("serve", nil, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Swap BEFORE constructing dashReloader and newServeServer.
+	swapLink(t, v2, cfgLink)
+
+	reload := dashReloader(cfg, h, dashSnapshot(cfg, h))
+	if _, changed, err := reload(); err != nil || !changed {
+		t.Fatalf("dashReloader missed startup swap: changed=%v err=%v", changed, err)
+	}
+
+	srv, err := newServeServer(cfg, io.Discard, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(t.Context(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "acme/two") {
+		t.Fatalf("serve missed startup swap: err=%v res=%+v", err, res)
+	}
+}
+
+// A reloaded config whose private remote is missing from the checkout surfaces verifyPrivate's
+// finding (cfg.Projects.PrivateOff) on the dashboard screen instead of discarding it, and clears it
+// once the config no longer has that finding.
+func TestDashReloadSurfacesPrivateOffWarning(t *testing.T) {
+	t.Parallel()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not on PATH")
+	}
+
+	h := testHost(t)
+	h.lookPath = func(name string) (string, error) {
+		if name == "git" {
+			return gitPath, nil
+		}
+		return "", exec.ErrNotFound
+	}
+
+	root := t.TempDir()
+	proj := filepath.Join(root, "acme", "web")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, proj, "init", "-b", "main")
+	gitRun(t, proj, "remote", "add", "origin", "https://example.com/acme/web.git")
+
+	repo := dashVault(t)
+	if err := os.WriteFile(filepath.Join(repo, "worklog", "items", "a.md"), []byte("---\nstate: TODO\nkind: decision\ntitle: Private check\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgDir := t.TempDir()
+	v1 := filepath.Join(cfgDir, "v1.toml")
+	v2 := filepath.Join(cfgDir, "v2.toml")
+	base := "[vault]\nrepo = " + strconv.Quote(repo) + "\n[projects]\nroot = " + strconv.Quote(root) + "\n"
+	if err := os.WriteFile(v1, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2, []byte(base+"[projects.\"acme/web\".private]\nremote = \"priv\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(cfgLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v1, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+
+	o := dashOf(t, h)
+	o.Watch = time.Millisecond
+	o.Width, o.Height = 200, 30
+	in, keys := io.Pipe()
+	defer func() { _ = keys.Close() }()
+	var out liveScreen
+	o.In, o.Out, o.Env = in, &out, []string{"TERM=xterm-256color"}
+
+	done := make(chan error, 1)
+	go func() { done <- dash.Run(o) }()
+	out.wait(t, "Private check")
+
+	// Swap to config with missing private remote: warning appears on screen.
+	swapLink(t, v2, cfgLink)
+	out.wait(t, "acme/web:")
+
+	// Swap back to clean config: warning clears and read timestamp returns.
+	out.reset()
+	swapLink(t, v1, cfgLink)
+	out.wait(t, "read at ")
+
+	if _, err := keys.Write([]byte("q")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("dash did not quit")
+	}
+}

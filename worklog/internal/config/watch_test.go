@@ -206,3 +206,54 @@ func swapSymlink(t *testing.T, target, link string) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfigWatchUsesLoadDigestAndRequireFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "worklog.toml")
+
+	// Missing default file: Load succeeds with FileLoaded() == false, RequireFile rejects it.
+	absent, err := Load(Options{Home: dir, DefaultPath: path, NoCheckouts: true})
+	if err != nil {
+		t.Fatalf("missing default load: %v", err)
+	}
+	if absent.FileLoaded() {
+		t.Fatal("FileLoaded() = true for absent default file")
+	}
+	if _, err := Load(Options{Home: dir, DefaultPath: path, RequireFile: true, NoCheckouts: true}); err == nil {
+		t.Fatal("RequireFile allowed missing DefaultPath")
+	}
+
+	// Write v1, load it, then swap to v2 BEFORE calling cfg.Watch(): Watch must detect v2 on the
+	// very first check because its baseline is the digest Load read.
+	if err := os.WriteFile(path, []byte("[machine.one]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg1, err := Load(Options{Home: dir, DefaultPath: path, NoCheckouts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg1.FileLoaded() {
+		t.Fatal("FileLoaded() = false for existing file")
+	}
+	if err := os.WriteFile(path, []byte("[machine.two]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := cfg1.Watch()
+	if !w.Changed() {
+		t.Fatal("Watch missed change that happened after Load")
+	}
+
+	// Sync to cfg2 (which read v2) after file moved to v3: next Changed() must catch v3.
+	cfg2, err := Load(Options{Home: dir, DefaultPath: path, NoCheckouts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[machine.three]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.Sync(cfg2)
+	if !w.Changed() {
+		t.Fatal("Sync missed change that happened after cfg2 Load")
+	}
+}
