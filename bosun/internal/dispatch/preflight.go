@@ -10,15 +10,22 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
-// preflightHolds reports whether work of tier in project repo would resolve to a harness that
-// fails its preflight in the project's environment, saying so once per harness, environment and
-// tick. prevModel and prevHarness are the channel the work's last agent ran on, "" for none. It resolves as the worklog's dispatch does
-// (ADR 0024) and looks no further: the failing harness's siblings are not tried in its place.
-func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
+// preflightHolds reports whether a run of tier in project repo, whose record's marker is m (the
+// zero one for none), would resolve to a harness that fails its preflight in the project's
+// environment, saying so once per harness, environment and tick. It holds nothing that the worklog
+// places itself on one of several machines, or in one of several environments: its dispatch checks
+// each machine and the environment the run gets there, passes over one that fails, and answers with
+// a wait when none is left (a checkout on this machine with no name is not placed). It resolves as
+// the worklog's dispatch does (ADR 0024) and looks no further: the failing harness's siblings are
+// not tried in its place.
+func (r *run) preflightHolds(repo, tier string, m vocab.Marker) bool {
 	if len(r.Preflight) == 0 {
 		return false
 	}
-	harness := r.resolvedHarness(repo, tier, prevModel, prevHarness)
+	if p := r.cfg.Projects[repo]; (p.Elsewhere || p.EnvironmentPerRun) && (m.Ws == "" || m.Machine != "") {
+		return false
+	}
+	harness := r.resolvedHarness(repo, tier, m.Model, m.Harness)
 	environment := r.cfg.Projects[repo].Environment
 	key := worklog.PreflightKey(environment, harness)
 	lacks := r.Preflight[key]
@@ -38,16 +45,6 @@ func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
 		}
 	}
 	return true
-}
-
-// runPreflightHolds is preflightHolds for a run, whose record's marker is m, the zero one for none, but holds
-// nothing that the worklog places itself on one of several machines, or in one of several environments: its dispatch
-// checks each machine and the environment the run gets there, passes over one that fails, and answers with a wait when none is left. A checkout on this machine with no name is not placed.
-func (r *run) runPreflightHolds(repo, tier string, m vocab.Marker) bool {
-	if p := r.cfg.Projects[repo]; (p.Elsewhere || p.EnvironmentPerRun) && (m.Ws == "" || m.Machine != "") {
-		return false
-	}
-	return r.preflightHolds(repo, tier, m.Model, m.Harness)
 }
 
 // resolvedHarness is the harness a dispatch of tier in repo would start its agent on, "" when the

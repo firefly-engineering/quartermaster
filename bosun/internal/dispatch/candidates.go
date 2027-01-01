@@ -323,21 +323,15 @@ func triageKey(id string) string { return "triage " + id }
 func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slots) {
 	for _, u := range us {
 		id := vocab.RecordID(u.issue.Ref)
-		// A record triaged before reuses its last channel, so that is the one preflighted. A DONE one
-		// is reopened first, which forgets the channel.
-		var model, harness string
 		if u.record != nil {
 			id = u.record.ID
-			if u.record.State != vocab.Done {
-				model, harness = u.record.Marker().Model, u.record.Marker().Harness
-			}
 		}
 		if p := r.Breaker.Project(u.repo); p != nil && p.Holds() {
 			r.triageOpen[u.repo] = true
 			continue
 		}
 		key := triageKey(id)
-		if r.preflightHolds(u.repo, triageTier, model, harness) || left.global <= 0 || left.project[u.repo] <= 0 ||
+		if left.global <= 0 || left.project[u.repo] <= 0 ||
 			r.triageStarts >= MaxTriageStarts || r.triageLater[u.repo] || r.Backoff.Waiting(key) {
 			r.triageOpen[u.repo] = true
 			continue

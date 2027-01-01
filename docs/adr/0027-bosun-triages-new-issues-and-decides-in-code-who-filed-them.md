@@ -51,3 +51,11 @@ record no longer uses it ([#610](https://github.com/firefly-engineering/quarterm
 Amended by [ADR 0034](0034-jira-is-a-tracker-and-a-ticket-stays-in-its-project.md): bosun triages Jira tickets
 too. There the developer is a Jira account, told by its id, and the agent brief is a comment that code
 chooses by who wrote it.
+
+## Amendment, 2027-01-01: no preflight hold
+
+A triage is held by no preflight—neither an environment's nor the harness's own entry
+([#834](https://github.com/firefly-engineering/quartermaster/issues/834)). The preflight checks the
+sandboxed launch under the timer's `PATH`, whereas a triage agent works unsandboxed in the
+project's session and starts in the project's shell, with that shell's `PATH`; if its program is
+missing there, the spawn fails, backs off and raises the `triage` event.

@@ -189,7 +189,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	low = allLow
 	st.backoff.Active = active && !low
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
-	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
+	// "Preflight"): the dispatch pass holds the runs that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
 	refreshErr := r.refreshNote(ctx, h[passRefresh]) // it covers every record, so no hold is all it has

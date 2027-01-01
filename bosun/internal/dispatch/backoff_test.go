@@ -1087,3 +1087,88 @@ func TestPrunesPickBackoffForRemovedOrSwitchedOffProjects(t *testing.T) {
 		t.Fatal("non-pick key was pruned when all projects switched off")
 	}
 }
+
+// TestLinearUnresolvedTriageFailedStartIsBackedOff: a failed session dispatch for an unresolved
+// Linear issue backs off on triageKey(id) (Active or not), keeps its triage event and stale-skip
+// clock while waiting, retries once due, forgets on success, and forgets when resolved.
+func TestLinearUnresolvedTriageFailedStartIsBackedOff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	bo := openBackoff(t, time.Hour, &now)
+	bo.Active = true // active mode does not shorten failure backoff
+	st, err := stale.Open(t.TempDir()+"/"+stale.File, 4*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+
+	f := trackertest.New(t)
+	f.Add(linReady(1))
+	n := &notes{failDisp: map[string]error{"which-repo-eng-1": errors.New("agy did not start")}}
+	s := newSink()
+	runPass := func() ([]string, error) {
+		n.log = nil
+		s.raised = map[string]string{}
+		s.cleared = map[string]bool{}
+		err := Pass{Notes: n, Linear: f, Backoff: bo, Stale: st, Events: s, Out: &strings.Builder{}}.Run(t.Context(), linearCfg(true))
+		return dispatched(n), err
+	}
+
+	// First pass: dispatch fails, raises triage event, enters backoff, starts stale clock.
+	got, err := runPass()
+	if err == nil || len(got) != 0 {
+		t.Fatalf("first pass: dispatched %q, err %v; want error", got, err)
+	}
+	if s.raised["triage o/api"] == "" {
+		t.Fatalf("first pass: want triage event raised, got %v", s.raised)
+	}
+	if !bo.Waiting(triageKey("which-repo-eng-1")) {
+		t.Fatal("first pass: want triage key waiting in backoff")
+	}
+
+	// Next tick (5m later, within 10m backoff): not retried, triage event stays open, stale fires.
+	n.failDisp = nil
+	now = now.Add(5 * time.Minute)
+	got, err = runPass()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("backed-off pass: dispatched %q, err %v; want neither", got, err)
+	}
+	if s.cleared["triage o/api"] {
+		t.Errorf("backed-off pass cleared triage event: %v", s.cleared)
+	}
+	if s.raised["stale-acme-eng-1 o/api"] == "" {
+		t.Errorf("backed-off pass dropped stale skip: raised %v", s.raised)
+	}
+
+	// After 10m backoff expires: retried, succeeds, forgets backoff, clears triage event.
+	now = now.Add(5 * time.Minute)
+	got, err = runPass()
+	if err != nil || !slices.Equal(got, []string{"dispatch which-repo-eng-1 session"}) {
+		t.Fatalf("retry pass: dispatched %q, err %v", got, err)
+	}
+	if bo.Has(triageKey("which-repo-eng-1")) {
+		t.Error("successful retry left triage key in backoff")
+	}
+	if !s.cleared["triage o/api"] {
+		t.Errorf("successful retry did not clear triage event: %v", s.cleared)
+	}
+
+	// A failed unresolved triage that is resolved with repo: while backed off forgets its entry.
+	f2 := trackertest.New(t)
+	f2.Add(linReady(2))
+	n2 := &notes{failDisp: map[string]error{"which-repo-eng-2": errors.New("agy did not start")}}
+	if err := (Pass{Notes: n2, Linear: f2, Backoff: bo, Out: &strings.Builder{}}).Run(t.Context(), linearCfg(true)); err == nil {
+		t.Fatal("want failure for eng-2")
+	}
+	if !bo.Waiting(triageKey("which-repo-eng-2")) {
+		t.Fatal("want eng-2 waiting in backoff")
+	}
+	f2.Add(linReady(2, "repo:api"))
+	n2.failDisp = nil
+	if err := (Pass{Notes: n2, Linear: f2, Backoff: bo, Out: &strings.Builder{}}).Run(t.Context(), linearCfg(true)); err != nil {
+		t.Fatalf("resolved pass: %v", err)
+	}
+	if bo.Has(triageKey("which-repo-eng-2")) {
+		t.Error("resolving issue did not forget its triage backoff entry")
+	}
+}

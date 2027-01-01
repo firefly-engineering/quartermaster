@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 var quotaNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -403,7 +404,7 @@ func TestPreflightHoldsTheResolvedHarness(t *testing.T) {
 		{tier: "", held: false},                          // opus-high, claude listed first
 		{model: "opus-high", harness: "agy", held: true}, // it ran on agy
 	} {
-		if got := r.preflightHolds("o/r", tt.tier, tt.model, tt.harness); got != tt.held {
+		if got := r.preflightHolds("o/r", tt.tier, vocab.Marker{Model: tt.model, Harness: tt.harness}); got != tt.held {
 			t.Errorf("%+v: held %v", tt, got)
 		}
 	}

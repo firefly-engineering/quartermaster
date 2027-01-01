@@ -538,6 +538,35 @@ func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
 	}
 }
 
+// A failing preflight does not hold the triage of an unresolved Linear issue, whether the failure
+// is on the harness's own entry or in a named environment, while a pick of the same project is
+// still held.
+func TestLinearUnresolvedTriageNotHeldByPreflight(t *testing.T) {
+	t.Parallel()
+	for name, env := range map[string]string{"harness entry": "", "named environment": "box"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := linearCfg(true)
+			if env != "" {
+				cfg = boxed(cfg, "o/api")
+			}
+			f := trackertest.New(t)
+			f.Add(linReady(1))
+			f.Add(linReady(2, "repo:api"))
+			n := &notes{}
+			var out strings.Builder
+			p := Pass{Notes: n, Linear: f, Out: &out, Rituals: quotaRituals,
+				Preflight: map[string][]string{worklog.PreflightKey(env, "agy"): {"harness agy: x"}}}
+			if err := p.Run(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := dispatched(n); !slices.Equal(got, []string{"dispatch which-repo-eng-1 session"}) {
+				t.Errorf("dispatched %q, want unresolved triage only (pick held)\n%s", got, &out)
+			}
+		})
+	}
+}
+
 func TestLinearTriageStates(t *testing.T) {
 	t.Parallel()
 	triageItem := func(state string, marked bool) worklog.Item {

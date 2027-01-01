@@ -369,48 +369,55 @@ func TestReadyIssueWithAnUnclosedTriageRecord(t *testing.T) {
 	}
 }
 
-// The triage is held, as every other dispatch is, when its harness fails the preflight, and one
-// that starts keeps bosun active.
+// A failing preflight does not hold a triage (its agent works unsandboxed in the project's
+// session), whether the failure is on the harness's own entry or in a named environment, while a
+// pick of the same project is still held. A triage that starts keeps bosun active.
 func TestTriagePreflightAndPace(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		preflight  map[string][]string
-		dispatched []string
-		changed    bool
+		env       string
+		preflight map[string][]string
+		want      []string
 	}{
-		"passes": {dispatched: []string{"dispatch r-1 session"}, changed: true},
-		"fails":  {preflight: map[string][]string{"agy": {"harness agy: x"}}},
+		"passes":            {want: []string{"dispatch r-1 session", "dispatch r-2 fresh"}},
+		"harness entry":     {preflight: map[string][]string{worklog.PreflightKey("", "agy"): {"harness agy: x"}}, want: []string{"dispatch r-1 session"}},
+		"named environment": {env: "box", preflight: map[string][]string{worklog.PreflightKey("box", "agy"): {"harness agy: x"}}, want: []string{"dispatch r-1 session"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			cfg := triageCfg(4, "o/r")
+			if c.env != "" {
+				cfg = boxed(cfg, "o/r")
+			}
 			n, changed := &notes{}, false
 			var out strings.Builder
-			p := Pass{Notes: n, GitHub: triageGH(t, newIssue(1, "ann")), Out: &out, Rituals: quotaRituals,
+			p := Pass{Notes: n, GitHub: triageGH(t, newIssue(1, "ann"), ready("o/r", 2)), Out: &out, Rituals: quotaRituals,
 				Preflight: c.preflight, Changed: func() { changed = true }}
-			if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
+			if err := p.Run(t.Context(), cfg); err != nil {
 				t.Fatal(err)
 			}
-			if got := dispatched(n); !slices.Equal(got, c.dispatched) || changed != c.changed {
-				t.Errorf("dispatched %q, changed %v\n%s", got, changed, &out)
+			if got := dispatched(n); !slices.Equal(got, c.want) || !changed {
+				t.Errorf("dispatched %q (want %q), changed %v\n%s", got, c.want, changed, &out)
 			}
 		})
 	}
 }
 
-// A repeated triage is preflighted on the channel its dispatch takes: the one its record last ran
-// on, unless the record is reopened, which forgets it. A new triage resolves to agy here.
+// A repeated triage is not held by a failing preflight either, whether the failure is on the
+// record's previous harness, on a new triage's harness, or in a named environment.
 func TestRepeatedTriagePreflight(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		state, fails string
-		held         bool
+		state, env, fails string
 	}{
-		{state: "WAITING", fails: "claude", held: true},
+		{state: "WAITING", fails: "claude"},
 		{state: "WAITING", fails: "agy"},
+		{state: "WAITING", env: "box", fails: "claude"},
 		{state: "DONE", fails: "claude"},
-		{state: "DONE", fails: "agy", held: true},
+		{state: "DONE", fails: "agy"},
+		{state: "DONE", env: "box", fails: "agy"},
 	} {
-		t.Run(c.state+" "+c.fails, func(t *testing.T) {
+		t.Run(c.state+" "+c.env+" "+c.fails, func(t *testing.T) {
 			t.Parallel()
 			is := newIssue(1, "ann")
 			is.Comments = []tracker.Comment{said("ann", disclaimer), said("ann", "approve")}
@@ -422,14 +429,18 @@ func TestRepeatedTriagePreflight(t *testing.T) {
 			} else {
 				n.day.Items = []worklog.Item{rec}
 			}
+			cfg := triageCfg(4, "o/r")
+			if c.env != "" {
+				cfg = boxed(cfg, "o/r")
+			}
 			var out strings.Builder
 			p := Pass{Notes: n, GitHub: triageGH(t, is), Out: &out, Rituals: quotaRituals,
-				Preflight: map[string][]string{c.fails: {"harness " + c.fails + ": x"}}}
-			if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
+				Preflight: map[string][]string{worklog.PreflightKey(c.env, c.fails): {"harness " + c.fails + ": x"}}}
+			if err := p.Run(t.Context(), cfg); err != nil {
 				t.Fatal(err)
 			}
-			if held := len(dispatched(n)) == 0; held != c.held {
-				t.Errorf("held %v, want %v: %q\n%s", held, c.held, n.log, &out)
+			if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-1 session"}) {
+				t.Errorf("dispatched %q, want triage dispatched: %q\n%s", got, n.log, &out)
 			}
 		})
 	}

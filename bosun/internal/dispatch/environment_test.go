@@ -104,7 +104,7 @@ func TestPreflightByEnvironment(t *testing.T) {
 	var out strings.Builder
 	r := &run{Pass: Pass{Rituals: quotaRituals, Out: &out, Preflight: map[string][]string{worklog.PreflightKey("box", "agy"): {"harness agy: x"}}}}
 	r.cfg = boxed(ghCfg(4, "o/a", "o/b"), "o/a")
-	if !r.preflightHolds("o/a", tier, "", "") || r.preflightHolds("o/b", tier, "", "") {
+	if !r.preflightHolds("o/a", tier, vocab.Marker{}) || r.preflightHolds("o/b", tier, vocab.Marker{}) {
 		t.Error("the failing environment's project is not held, or another is")
 	}
 	if !strings.Contains(out.String(), "harness agy in environment box") {
@@ -116,7 +116,7 @@ func TestPreflightByEnvironment(t *testing.T) {
 	p := r.cfg.Projects["o/b"]
 	p.Environment = vocab.DefaultPlaypen
 	r.cfg.Projects["o/b"] = p
-	if r.preflightHolds("o/a", tier, "", "") || !r.preflightHolds("o/b", tier, "", "") {
+	if r.preflightHolds("o/a", tier, vocab.Marker{}) || !r.preflightHolds("o/b", tier, vocab.Marker{}) {
 		t.Error("the default playpen's project is not held, or another is")
 	}
 
@@ -127,18 +127,15 @@ func TestPreflightByEnvironment(t *testing.T) {
 		m    vocab.Marker
 		held bool
 	}{{vocab.Marker{}, false}, {vocab.Marker{Ws: "/w", Machine: "shirka"}, false}, {vocab.Marker{Ws: "/w"}, true}} {
-		if got := r.runPreflightHolds("o/b", tier, c.m); got != c.held {
+		if got := r.preflightHolds("o/b", tier, c.m); got != c.held {
 			t.Errorf("%+v: held %v, want %v", c.m, got, c.held)
 		}
-	}
-	if !r.preflightHolds("o/b", tier, "", "") {
-		t.Error("a triage, which always works here, is not held")
 	}
 
 	// Nor is one that gets one of several environments here, which may be another than the failing one.
 	p.Elsewhere, p.EnvironmentPerRun = false, true
 	r.cfg.Projects["o/b"] = p
-	if r.runPreflightHolds("o/b", tier, vocab.Marker{}) || r.runPreflightHolds("o/b", tier, vocab.Marker{Ws: "/w", Machine: "ash"}) {
+	if r.preflightHolds("o/b", tier, vocab.Marker{}) || r.preflightHolds("o/b", tier, vocab.Marker{Ws: "/w", Machine: "ash"}) {
 		t.Error("a run is held for the failure of an environment that it may not use")
 	}
 }
