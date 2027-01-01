@@ -112,8 +112,8 @@ type Pass struct {
 	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
 	// Preflight is the harnesses whose sandboxed launch lacks something this tick, by
-	// worklog.PreflightKey, each with what it lacks: work that would resolve to one is held back
-	// (preflight.go).
+	// worklog.PreflightKey, each with what it lacks: runs (picks, batches and unblocks) that would
+	// resolve to one are held back (preflight.go); triages work in a session and are not held.
 	Preflight map[string][]string
 	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
@@ -1348,7 +1348,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	if m.id != "" {
 		own = prev.Tier
 	}
-	if r.holds(m.repo, tier, ref) || r.runPreflightHolds(m.repo, own, prev.Marker()) {
+	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Marker()) {
 		return candidate{}, false
 	}
 	c := m.candidate
@@ -1548,10 +1548,6 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	}
 	if _, held := r.quotaHolds(repo, pr.Dispatch.Tier); held {
 		return candidate{}, false // the triage agent has no channel with headroom
-	}
-	if r.preflightHolds(repo, pr.Dispatch.Tier, t.Marker().Model, t.Marker().Harness) {
-		r.triaged[repo] = triagePending // still due: its event, if any, stays
-		return candidate{}, false
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight,
 		objective: r.Profile.InForce() && r.objective(is), // with no profile, a triage ranks by the rest alone

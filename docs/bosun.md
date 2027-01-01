@@ -469,10 +469,11 @@ before any pass, so the check sees the timer's own `PATH` and environment
 something (its sandboxed program, `sandbox_command` or else `command`, an executable file; `nix`; playpen; a minter's program; with another machine configured, a path of its `sandbox_toolchain`):
 
 - raises one `preflight-<harness>` [event](#events), closed by the first tick whose check passes;
-- holds back the work that would resolve to it: picks, batches, triage and unblocks, each tier
+- holds back the runs that would resolve to it: picks, batches and unblocks, each tier
   resolved as the worklog's dispatch resolves it ([quota](#quota)), a record's last channel
   included, in the environment the project names, if any. The pass says so once per tick. The harness's siblings are not tried in its place,
-  and work that resolves to another harness goes on.
+  and work that resolves to another harness goes on. A triage is never held: its agent works in
+  the project's session, unsandboxed, and starts nothing a preflight checks.
 
 A harness is checked once for the projects with no environment, named or by default, by its `sandbox` key, and once in each
 `playpen`, `vm` or `container` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
@@ -481,7 +482,7 @@ checked the same way when a project's `isolation` alone puts its runs there: its
 `preflight-<harness>-in-default-playpen`, and the report calls it `+sandbox`. A project whose machines would not
 all give its runs the same isolation is held by the environment it names, if any. One whose runs may be claimed in different environments, as
 it names several or its `isolation` accepts the default playpen beside the one it names, is held by none once a machine is configured for them: which one a run gets follows from the machine, the issue's labels and its tier, and the worklog's dispatch
-checks that one, and answers with a [wait](#caps) when it fails. Its triages are held by the one that its runs would get here. A `vm`
+checks that one, and answers with a [wait](#caps) when it fails. A `vm`
 environment is checked for harnesses of kind `claude` alone, the only ones it runs. That a project's guests lack
 the harness's program is not a failed check but the wait for a template ([caps](#caps)).
 
@@ -506,7 +507,7 @@ the machine gone from the config. The tick does not show a machine's warnings, u
 [refresh](#commands) raises the one of its silence. bosun holds no work for a machine: the worklog's
 dispatch looks at each machine of the project's pool again and passes over one that lacks what the run needs, and with
 none left it answers with a [wait](#caps). For the same reason, a harness that fails its preflight here holds no run of a project whose pool has another machine.
-It still holds the project's triages, which always work here, and a run whose checkout is on this machine when that has no name in the config.
+It still holds a run whose checkout is on this machine when that has no name in the config.
 
 The program of a GitHub identity's own `github_minter` is checked in the same call too, and bosun holds nothing for it: the
 worklog refuses each sandboxed dispatch of that identity's projects, whose events then name it, and the other projects go on.
@@ -1229,7 +1230,7 @@ agent of its own: a new one for each triage, never an idle one, and the record's
 `DONE` or `DROPPED`, or the issue left triage. It takes one slot of the global [cap](#caps) and one of its project's, and
 while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
 [ritual](#rituals) or a held [quota](#quota) holds it as it holds a dispatch; `max_in_review`
-does not, since a triage opens no PR. A dispatch that fails raises the `triage`
+and a failing [preflight](#preflight) do not, since a triage opens no PR and works unsandboxed in the project's session. A dispatch that fails raises the `triage`
 [event](#events).
 
 ### Order and starts
@@ -1757,7 +1758,7 @@ what is missing [prepared](#images): it asks nothing of you, and says why the pr
 | `publish-held-<id>` | `bosun-publish-held-<id>-<project>` | a run's publish has been [held for the signing agent](spec.md#92-task_dispatch) for longer than the worklog's `[refresh] held_after`; one per run, `<id>` being its record's id, sanitised as `<project>` is. Closed by the first tick that finds the record held no more, or not for longer than a `held_after` raised since; a refresh that failed, or left the run alone, closes nothing | `the publish of r-7 is held since 2026-12-31 12:40:00 local time: the signing agent refused to sign; check that the agent runs, is unlocked and does not wait for your approval, the next tick tries again` |
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
-| `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
+| `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the runs that resolve to it are held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` or a `container` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `the review of a vm's or container's run on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `machine-silent-<machine>` | `bosun-machine-silent-<machine>` | another machine did not answer the tick's `worklog note refresh`, which left its records as they were; closed once it answers. One per machine, which belongs to no project: its record has no repo. `<machine>` is sanitised as `<project>` is | `machine shirka does not answer: <reason>; its records stay as they were and it takes no work, bring it back, the next tick asks again` |
 | `machine-preflight-<machine>` | `bosun-machine-preflight-<machine>` | a machine lacks something its table declares ([preflight](#preflight)). One per machine, as above | `machine shirka fails its preflight: nix: nix not found on PATH there; work that needs it goes to another machine or waits, fix it, the next tick checks again` |

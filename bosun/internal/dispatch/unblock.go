@@ -368,7 +368,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.reach(repo, freshWanted)
 					continue // no channel that may run its tier has headroom
 				}
-				if r.runPreflightHolds(repo, it.Tier, it.Marker()) {
+				if r.preflightHolds(repo, it.Tier, it.Marker()) {
 					r.reach(repo, freshWanted)
 					continue // its agent could not be launched
 				}
