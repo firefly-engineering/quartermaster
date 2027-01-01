@@ -37,10 +37,8 @@ type notes struct {
 	parts        []worklog.Part // every Part written
 	failPart     error          // a Part write fails with it
 
-	ids         map[string]string // by ref: the id the worklog gives it, when not recordID's
-	noWorkspace map[string]bool   // by repo: it has none until OpenWorkspace opens it
-	failOpen    map[string]error  // by repo: opening its workspace fails
-	failRecord  error             // reading one record fails with it
+	ids        map[string]string // by ref: the id the worklog gives it, when not recordID's
+	failRecord error             // reading one record fails with it
 
 	written map[string]worklog.Item // by id: the records as written since the day was read
 }
@@ -52,18 +50,6 @@ func (n *notes) write(it worklog.Item) worklog.Item {
 	}
 	n.written[it.ID] = it
 	return it
-}
-
-func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
-	if err := n.failOpen[repo]; err != nil {
-		return false, err
-	}
-	if !n.noWorkspace[repo] {
-		return false, nil
-	}
-	delete(n.noWorkspace, repo)
-	n.log = append(n.log, "workspace "+repo)
-	return true, nil
 }
 
 // Day starts a pass: what a test sets as the day stands for whatever was written before it.
@@ -1139,7 +1125,6 @@ func (f *flushNotes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.
 func (f *flushNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
 	return worklog.Item{}, false, nil
 }
-func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error) { return false, nil }
 func (f *flushNotes) Transition(context.Context, string, string, string) (worklog.Item, error) {
 	return worklog.Item{}, nil
 }

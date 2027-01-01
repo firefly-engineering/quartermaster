@@ -503,22 +503,6 @@ type busy struct {
 func (e busy) Is(target error) bool { return target == ErrBusy || e.home && target == ErrHomeBusy }
 func (e busy) Unwrap() error        { return e.error }
 
-// OpenWorkspace opens the rex workspace of project repo when it has none (`workspace`,
-// workspace_open), and reports whether it did.
-func (c *Client) OpenWorkspace(ctx context.Context, repo string) (bool, error) {
-	out, err := c.call(ctx, "workspace", map[string]string{"repo": repo})
-	if err != nil {
-		return false, err
-	}
-	var v struct {
-		Opened bool `json:"opened"`
-	}
-	if err := json.Unmarshal(out, &v); err != nil {
-		return false, fmt.Errorf("worklog note workspace: %w", err)
-	}
-	return v.Opened, nil
-}
-
 // Transition moves the item id to state to with summary (`transition`, item_transition), and
 // returns the record as written: the worklog, not the caller, knows what else the move changes.
 func (c *Client) Transition(ctx context.Context, id, to, summary string) (Item, error) {

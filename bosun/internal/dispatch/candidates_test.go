@@ -567,29 +567,6 @@ func TestTriageFailedStartIsBackedOff(t *testing.T) {
 	}
 }
 
-func TestTriageOpensAWorkspaceATickAhead(t *testing.T) {
-	t.Parallel()
-	gh := triageGH(t, newIssue(1, "ann"), newIssue(2, "ann"))
-	n := &notes{noWorkspace: map[string]bool{"o/r": true}}
-	changed := false
-	p := Pass{Notes: n, GitHub: gh, Changed: func() { changed = true }}
-	var out bytes.Buffer
-	p.Out = &out
-	if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(n.log, []string{"workspace o/r"}) || !changed || strings.Count(out.String(), "opened its workspace") != 1 {
-		t.Errorf("log %q, changed %v\n%s", n.log, changed, out.String())
-	}
-	n.log = nil
-	if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
-		t.Fatal(err)
-	}
-	if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-2 session", "dispatch r-1 session"}) {
-		t.Errorf("second pass dispatched %q", got)
-	}
-}
-
 // A TODO triage record with a pane (sent by hand) is left alone and announced once; once refresh
 // drops the pane, the next pass dispatches it.
 func TestTriageSkipsHandSentRecordOnce(t *testing.T) {
