@@ -3,6 +3,7 @@ package rex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ type fakeRex struct {
 	t             *testing.T
 	fg            string // foreground process name for agent; "" is "claude"
 	status, taken string
+	nextStatus    func() string
 	calls         []string
 	// started is false until a paste lands in agent, before which it holds only its shell.
 	started, pasted bool
@@ -68,6 +70,8 @@ func (f *fakeRex) run(_ context.Context, args ...string) ([]byte, error) {
 			}
 			return []byte(fmt.Sprintf(`{"child":{"pid":20,"name":"login"},"foreground":{"pid":22,"name":%q,"cwd":"/src/web"},`+
 				`"ancestors":[{"pid":21,"name":"fish"},{"pid":20,"name":"login"}]}`, name)), nil
+		case in["method"] == "program_status" && f.nextStatus != nil:
+			return []byte(f.nextStatus()), nil
 		case in["method"] == "program_status" && f.pasted && f.taken != "":
 			return []byte(f.taken), nil
 		case in["method"] == "program_status":
@@ -167,7 +171,7 @@ func TestAgentStartSupervised(t *testing.T) {
 	t.Run("claude under playpen starts", func(t *testing.T) {
 		t.Parallel()
 		f := &fakeRex{t: t, fg: "playpen", status: supervisedStatus("idle", 22, "claude-code")}
-		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second, Settle: time.Millisecond}
 		if err := c.AgentStart(t.Context(), "r-1", "playpen", sess+"/"+agent, []string{"run", "--policy", "p"}); err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +273,7 @@ func TestTabOf(t *testing.T) {
 func TestAgentStart(t *testing.T) {
 	t.Parallel()
 	f := &fakeRex{t: t, status: status("idle", 22)}
-	c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second}
+	c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second, Settle: time.Millisecond}
 	if err := c.AgentStart(t.Context(), "web-claude", "claude", sess+"/"+agent, []string{"--model", "it's"}); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +285,113 @@ func TestAgentStart(t *testing.T) {
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls\n%s\nwant\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+func TestAgentStartSettle(t *testing.T) {
+	t.Parallel()
+	t.Run("working then idle waits for settle", func(t *testing.T) {
+		t.Parallel()
+		const settle = 25 * time.Millisecond
+		var polls int
+		var idleAt time.Time
+		f := &fakeRex{t: t, nextStatus: func() string {
+			polls++
+			if polls <= 2 {
+				return statusAt("working", 22, "2026-11-09T10:00:00Z")
+			}
+			if idleAt.IsZero() {
+				idleAt = time.Now()
+			}
+			return statusAt("idle", 22, "2026-11-09T10:00:01Z")
+		}}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second, Settle: settle}
+		if err := c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil); err != nil {
+			t.Fatal(err)
+		}
+		if idleAt.IsZero() {
+			t.Fatal("returned before idle was reported")
+		}
+		if held := time.Since(idleAt); held < settle {
+			t.Fatalf("idle held %s, want at least %s", held, settle)
+		}
+	})
+	t.Run("new idle report resets settle", func(t *testing.T) {
+		t.Parallel()
+		const settle = 25 * time.Millisecond
+		var firstIdle, secondIdle time.Time
+		f := &fakeRex{t: t, nextStatus: func() string {
+			if firstIdle.IsZero() {
+				firstIdle = time.Now()
+				return statusAt("idle", 22, "2026-11-09T10:00:00Z")
+			}
+			if secondIdle.IsZero() && time.Since(firstIdle) >= 10*time.Millisecond {
+				secondIdle = time.Now()
+			}
+			if !secondIdle.IsZero() {
+				return statusAt("idle", 22, "2026-11-09T10:00:01Z")
+			}
+			return statusAt("idle", 22, "2026-11-09T10:00:00Z")
+		}}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second, Settle: settle}
+		if err := c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil); err != nil {
+			t.Fatal(err)
+		}
+		if secondIdle.IsZero() {
+			t.Fatal("returned before the second idle report")
+		}
+		if held := time.Since(secondIdle); held < settle {
+			t.Fatalf("second idle held %s, want at least %s", held, settle)
+		}
+	})
+	t.Run("done settles", func(t *testing.T) {
+		t.Parallel()
+		const settle = 15 * time.Millisecond
+		var doneAt time.Time
+		f := &fakeRex{t: t, nextStatus: func() string {
+			if doneAt.IsZero() {
+				doneAt = time.Now()
+			}
+			return statusAt("done", 22, "2026-11-09T10:00:00Z")
+		}}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second, Settle: settle}
+		if err := c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil); err != nil {
+			t.Fatal(err)
+		}
+		if held := time.Since(doneAt); held < settle {
+			t.Fatalf("done held %s, want at least %s", held, settle)
+		}
+	})
+	checkUnsettled := func(t *testing.T, err error, wantStatus string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("succeeded without settling")
+		}
+		var notStarted *NotStartedError
+		if errors.As(err, &notStarted) || strings.Contains(err.Error(), "did not start") ||
+			strings.Contains(err.Error(), "reported no status") || strings.Contains(err.Error(), "waiting on a question") {
+			t.Fatalf("misleading error: %v", err)
+		}
+		var notSettled *NotSettledError
+		if !errors.As(err, &notSettled) || notSettled.Command != "agy" || notSettled.Pane != sess+"/"+agent || notSettled.Status != wantStatus {
+			t.Fatalf("got %T (%v), want *NotSettledError with status %q", err, err, wantStatus)
+		}
+	}
+	t.Run("still working at patience", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRex{t: t, status: status("working", 22)}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 20 * time.Millisecond, Settle: 5 * time.Millisecond}
+		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil), Working)
+	})
+	t.Run("never quiet at patience", func(t *testing.T) {
+		t.Parallel()
+		var n int
+		f := &fakeRex{t: t, nextStatus: func() string {
+			n++
+			return statusAt("idle", 22, fmt.Sprintf("2026-11-09T10:00:%02dZ", n))
+		}}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 25 * time.Millisecond, Settle: 10 * time.Millisecond}
+		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil), Idle)
+	})
 }
 
 func TestAgentStartNeverRuns(t *testing.T) {
@@ -323,16 +434,16 @@ func TestAgentStartBlocked(t *testing.T) {
 	}
 }
 
-// TestAgentPrompt pastes the prompt, presses Enter, and returns once the agent took it: it
-// reports working or blocked, or a status rex recorded after the paste, as a turn that finished
-// between two looks leaves.
+// TestAgentPrompt pastes the prompt, presses Enter, and returns once the agent took it: a report
+// recorded after the one read before the paste whose status is working, blocked or done.
 func TestAgentPrompt(t *testing.T) {
 	t.Parallel()
+	const later = "2026-11-09T10:00:01Z"
 	for _, tt := range []struct{ name, before, after string }{
-		{"working at once", status("idle", 22), status("working", 22)},
-		{"blocked on an approval", status("done", 22), status("blocked", 22)},
-		{"a turn done between looks", status("idle", 22), statusAt("done", 22, "2026-11-09T10:00:01Z")},
-		{"a first report", `{"records":[]}`, status("idle", 22)},
+		{"working after paste", status("idle", 22), statusAt("working", 22, later)},
+		{"blocked on an approval", status("done", 22), statusAt("blocked", 22, later)},
+		{"a turn done between looks", status("idle", 22), statusAt("done", 22, later)},
+		{"a first report working", `{"records":[]}`, status("working", 22)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -348,19 +459,32 @@ func TestAgentPrompt(t *testing.T) {
 	}
 }
 
-// TestAgentPromptNotTaken fails a prompt the agent never took, as omp's setup wizard takes one,
-// idle and with no new report, and quotes the last 5 lines of its screen.
+// TestAgentPromptNotTaken fails a prompt the agent never took: an unchanged report (even working,
+// blocked or done), or a new idle report, quoting the last 5 lines of its screen.
 func TestAgentPromptNotTaken(t *testing.T) {
 	t.Parallel()
-	f := &fakeRex{t: t, status: status("idle", 22), started: true}
-	c := Client{Run: f.run, Tick: time.Millisecond, PromptPatience: 20 * time.Millisecond}
-	err := c.AgentPrompt(t.Context(), sess+"/"+agent, "go")
-	if err == nil || !strings.Contains(err.Error(), "prompt not taken by "+sess+"/"+agent) ||
-		!strings.HasSuffix(err.Error(), "\nthree\nfour\nfive\nsix\nseven") || strings.Contains(err.Error(), "two") {
-		t.Fatalf("got %v", err)
-	}
-	if last := f.calls[len(f.calls)-1]; last != "capture -s session:s1 -b block:b2 --trim --unwrap" {
-		t.Fatalf("last call %q, want the screen's capture", last)
+	const later = "2026-11-09T10:00:01Z"
+	for _, tt := range []struct{ name, before, after string }{
+		{"unchanged idle", status("idle", 22), ""},
+		{"new idle report", status("idle", 22), statusAt("idle", 22, later)},
+		{"first report idle", `{"records":[]}`, status("idle", 22)},
+		{"unchanged working", status("working", 22), status("working", 22)},
+		{"unchanged blocked", status("blocked", 22), status("blocked", 22)},
+		{"unchanged done", status("done", 22), status("done", 22)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeRex{t: t, status: tt.before, taken: tt.after, started: true}
+			c := Client{Run: f.run, Tick: time.Millisecond, PromptPatience: 20 * time.Millisecond}
+			err := c.AgentPrompt(t.Context(), sess+"/"+agent, "go")
+			if err == nil || !strings.Contains(err.Error(), "prompt not taken by "+sess+"/"+agent) ||
+				!strings.HasSuffix(err.Error(), "\nthree\nfour\nfive\nsix\nseven") || strings.Contains(err.Error(), "two") {
+				t.Fatalf("got %v", err)
+			}
+			if last := f.calls[len(f.calls)-1]; last != "capture -s session:s1 -b block:b2 --trim --unwrap" {
+				t.Fatalf("last call %q, want the screen's capture", last)
+			}
+		})
 	}
 }
 

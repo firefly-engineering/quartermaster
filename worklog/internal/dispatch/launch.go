@@ -374,9 +374,12 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	}
 	pane, err := start()
 	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
-	// would be refused again. Its tab is closed first, so two agents never write in one checkout.
+	// would be refused again, and an agent that started and is reporting but did not settle is
+	// a slow start, not a lost session. Its tab is closed first, so two agents never write in one
+	// checkout.
 	var gave *send.GivenUp
-	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, environment.ErrRefused) && ctx.Err() == nil {
+	var notSettled *rex.NotSettledError
+	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, environment.ErrRefused) && !errors.As(err, &notSettled) && ctx.Err() == nil {
 		s = s.lost()
 		err = nil
 		switch {

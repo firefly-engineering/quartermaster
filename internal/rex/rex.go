@@ -98,6 +98,9 @@ type Client struct {
 	// Patience and PromptPatience are how long AgentStart and AgentPrompt wait. Zero is 30s and
 	// 15s.
 	Patience, PromptPatience time.Duration
+	// Settle is how long a program's idle or done report must stay unchanged before AgentStart
+	// returns. Zero is 1s.
+	Settle time.Duration
 }
 
 // New is a Client for the executable at path, run directly with no shell and with env as its
@@ -495,18 +498,32 @@ func (e *NotStartedError) Error() string {
 	return fmt.Sprintf("rex: %s did not start in pane %s within %s", e.Command, e.Pane, e.Patience)
 }
 
+// NotSettledError is an AgentStart whose program is in the foreground and reporting,
+// but stayed working or did not stay quiet for Settle within Patience.
+type NotSettledError struct {
+	Command, Pane string
+	Patience      time.Duration
+	Status        string
+}
+
+func (e *NotSettledError) Error() string {
+	return fmt.Sprintf("rex: %s in pane %s did not settle within %s (last status %s)", e.Command, e.Pane, e.Patience, e.Status)
+}
+
 // AgentStart labels pane's block name, then types command and args into its shell and presses
 // Enter: rex has no agent kinds, so command is the program to run. It returns once the program is
-// in the foreground and has reported a status. Not by Patience is an error, and nothing more is
-// typed: a program that shows a screen before it reports, as claude's folder-trust question,
-// would take a prompt's Enter as its answer.
+// in the foreground and has reported idle or done unchanged for Settle. Not by Patience is an
+// error, and nothing more is typed: a program that shows a screen before it reports, as claude's
+// folder-trust question, would take a prompt's Enter as its answer, and one still starting,
+// reporting working or fresh idle reports before its input is ready, would drop it.
 //
 // A program that already exited looks like one not started yet. So while no agent is in the
 // foreground, each look also reads the pane's last StartLines lines and asks each of over
 // whether they mean the launch is over: the first error one returns ends the wait, as it is.
 // With no over, the pane is not read.
 //
-// A wait that ends with no agent in the foreground is a *NotStartedError.
+// A wait that ends with no agent in the foreground is a *NotStartedError; one whose agent is
+// running and reporting, but did not settle, is a *NotSettledError.
 func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string, over ...func(screen []byte) error) error {
 	s, b, err := split(pane)
 	if err != nil {
@@ -518,16 +535,21 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 	if err := c.submit(ctx, s, b, shellLine(append([]string{command}, args...))); err != nil {
 		return err
 	}
-	tick, patience := c.tick(), c.Patience
+	tick, patience, settle := c.tick(), c.Patience, c.Settle
 	if patience == 0 {
 		patience = 30 * time.Second
 	}
-	running := false
+	if settle == 0 {
+		settle = time.Second
+	}
+	var quietSince time.Time
+	var quietStatus, quietReported string
 	for deadline := time.Now().Add(patience); ; {
 		blocks, err := c.blocks(ctx, s)
 		if err != nil {
 			return err
 		}
+		running, status, reported := false, "", ""
 		for _, bl := range blocks {
 			if bl.ID != b {
 				continue
@@ -536,10 +558,18 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 			if err != nil {
 				return err
 			}
-			if p.Kind != "" && p.Status != "" && p.Status != Blocked {
+			running, status, reported = p.Kind != "", p.Status, p.Reported
+			break
+		}
+		now := time.Now()
+		if running && (status == Idle || status == Done) {
+			if quietSince.IsZero() || status != quietStatus || reported != quietReported {
+				quietSince, quietStatus, quietReported = now, status, reported
+			} else if now.Sub(quietSince) >= settle {
 				return nil
 			}
-			running = p.Kind != ""
+		} else {
+			quietSince, quietStatus, quietReported = time.Time{}, "", ""
 		}
 		if !running && len(over) > 0 {
 			// A screen that cannot be read says nothing: the wait goes on.
@@ -551,11 +581,14 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 				}
 			}
 		}
-		if time.Now().After(deadline) {
-			if running {
+		if now.After(deadline) {
+			if !running {
+				return &NotStartedError{Command: command, Pane: pane, Patience: patience}
+			}
+			if status == "" || status == Blocked {
 				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: if its screen asks a question, as a folder-trust one, start it there by hand to answer it, else check that it reports OSC 7501", command, pane, patience)
 			}
-			return &NotStartedError{Command: command, Pane: pane, Patience: patience}
+			return &NotSettledError{Command: command, Pane: pane, Patience: patience, Status: status}
 		}
 		select {
 		case <-ctx.Done():
@@ -566,10 +599,12 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 }
 
 // AgentPrompt pastes text into pane's block and presses Enter: one turn, whatever its lines. It
-// returns once the agent took it: it reports working or blocked, or a status rex recorded after
-// the one seen before the paste, as a turn that finished between two looks leaves. Not by
-// PromptPatience is an error quoting the screen's last lines: a screen that ate the prompt,
-// as omp's setup wizard, reporting idle, shows there. The screen's words are never matched.
+// returns once the agent took it: a report rex recorded after the one seen before the paste whose
+// status is working, blocked or done (a new idle is not evidence, nor is an unchanged report from
+// before the paste). Because a new idle is ignored, a turn that finishes with idle (rather than
+// done) between two looks is reported as not taken, and remote looks can exceed Tick. Not by
+// PromptPatience is an error quoting the screen's last lines: a screen that ate the prompt, as
+// omp's setup wizard, reporting idle, shows there. The screen's words are never matched.
 func (c Client) AgentPrompt(ctx context.Context, pane, text string) error {
 	s, b, err := split(pane)
 	if err != nil {
@@ -591,7 +626,7 @@ func (c Client) AgentPrompt(ctx context.Context, pane, text string) error {
 		if err != nil {
 			return err
 		}
-		if v.Status == Working || v.Status == Blocked || v.Reported != before.Reported {
+		if v.Reported != "" && v.Reported != before.Reported && (v.Status == Working || v.Status == Blocked || v.Status == Done) {
 			return nil
 		}
 		if time.Now().After(deadline) {

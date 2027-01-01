@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -132,6 +134,30 @@ func TestFreshResumeFails(t *testing.T) {
 	}
 	if !strings.Contains(writes, freshImplementLead) {
 		t.Errorf("the new agent's prompt is not the full one:\n%s", writes)
+	}
+}
+
+// A resumed agent that is running and reporting but never settles within Patience is a slow start,
+// not a lost session: its tab is closed and the dispatch fails without replacing the session.
+func TestFreshResumeNotSettledNotReplaced(t *testing.T) {
+	t.Parallel()
+	f, session := dispatched(t)
+	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: more" })
+	f.rex.Edit(func(s *rextest.State) { s.StartReports = map[string][]string{"claude": {rex.Working}} })
+	f.rex.ClearCalls()
+	f.d.patience = 30 * time.Millisecond
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	var notSettled *rex.NotSettledError
+	if !errors.As(err, &notSettled) {
+		t.Fatalf("got %v, want *rex.NotSettledError", err)
+	}
+	writes := f.rex.Writes()
+	if !strings.Contains(writes, "paste w1/p10 claude --resume "+session+"\nsend-key w1/p10 enter\nclose w1/t10\n") ||
+		strings.Contains(writes, "--session-id") {
+		t.Errorf("rex writes:\n%s", writes)
+	}
+	if r := f.rec(t, "r-11"); r.Session != session || r.State != note.Waiting {
+		t.Errorf("record %+v, want session %q and WAITING", r, session)
 	}
 }
 

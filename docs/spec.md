@@ -2135,10 +2135,12 @@ alone, not `prompt_send`'s. Then, in one switch:
    the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`; `<args>` the harness's `args` followed by the channel's) into
    the pane's shell as one line, each word single-quoted unless plainly safe, and presses
    Enter, as step 5 sends a prompt. It waits up to 30 s for the program to be the pane's
-   foreground process and to report a status other than `blocked`, as a program waiting
-   on a question does. One that does not is a failed spawn, and
-   nothing more is typed: a program showing a screen first, as claude's question whether to
-   trust a new folder, would take a prompt's Enter as its answer. Only the harness the
+   foreground process and for an `idle` or `done` report to stay unchanged for 1 s (the settle
+   period). A program that never becomes foreground, reports nothing or only `blocked` (as one
+   waiting on a question does), or stays `working` or never stays quiet within 30 s is a failed
+   spawn, and nothing more is typed: a program showing a screen first, as claude's question
+   whether to trust a new folder, would take a prompt's Enter as its answer, and one still
+   starting would drop the prompt. Only the harness the
    prompt needs starts. The name is the first of `<repo>-<harness>-<model>`,
    `<repo>-<harness>-<model>-2`, `<repo>-<harness>-<model>-3`, … that no live agent has, in any workspace, sanitised and fitted to
    32 characters as a `fresh` agent's is (§9.2 step 4). The name is free when it is picked:
@@ -2157,8 +2159,9 @@ alone, not `prompt_send`'s. Then, in one switch:
    holds, in the record at its path; when `--config` or `--vault` targets a vault other than the
    default config's, it also tells the agent to run every worklog operation for that item, reads
    included, through `<exe> note` carrying those flags instead of the worklog MCP tools. A send fails, and records nothing,
-   when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
-   than the send, within 15 s ([ADR 0012]). Once the prompt is taken, when the send is for a
+   when the agent does not take its prompt: no `working`, `blocked` or `done` report recorded
+   after the one read before the paste within 15 s ([ADR 0012]); a new `idle`, or an unchanged
+   report from before the paste, does not count. Once the prompt is taken, when the send is for a
    record, the agent bears a spawn name (`send.ChannelOf` named: its pane keeps
    `<repo>-<harness>-<model>[-<k>]`) and its tab holds only that pane, send renames the tab
    (`session.set_window_label`) to the record: `<id> <title>`, led by its route (without `/`)
@@ -2529,8 +2532,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `the account changed`, `the checkout changed`, `the checkout was recreated`, `no session to
      resume`). A resumed agent that does not start (it exits, or reports no status within the
      start patience) has its tab closed and is replaced, once, by a new agent with a new session
-     and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal is
-     not retried. A harness of another kind than these two gets no flag, and the claim drops
+     and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal and a
+     running agent that did not settle are not retried. A harness of another kind than these two gets no flag, and the claim drops
      `session` and `account`. How often a session is resumed is not limited here.
      On a harness of kind `antigravity` there is no id: the claim writes `account` alone, which
      marks that the checkout has a conversation, and drops `session`. The same rule decides
