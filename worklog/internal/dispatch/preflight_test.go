@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // A machine's preflight names each capability it declares and lacks, its directory when that is not there,
@@ -276,5 +277,51 @@ func TestPreflightMachineHarnessVersion(t *testing.T) {
 				t.Errorf("got warnings %q, want one containing %q", got.Warnings, c.wantWarn)
 			}
 		})
+	}
+}
+
+// PreflightMachine fails for another machine whose /bin/sh does not resolve, for both antigravity
+// in playpen (agy-phantom) and a bare-host harness (token wrapper launch), naming script and path.
+func TestPreflightMachineMissingShell(t *testing.T) {
+	t.Parallel()
+	hereBin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(hereBin, "mint"), "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	host := hosttools.Tools{Env: []string{"PATH=" + hereBin}}
+	cfg := config.Config{
+		Harness: map[string]config.Harness{
+			"agy": {Kind: "antigravity"},
+			"cl":  {Kind: "claude"},
+		},
+		Account: map[string]config.Account{
+			"antigravity": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}},
+			"claude":      {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}},
+		},
+		Playpen: config.Playpen{Command: "playpen"},
+		Machine: map[string]config.Machine{
+			"shirka": {Rex: "shirka", WorkspaceRoot: "/work", Capabilities: []string{"linux", "nix", "playpen", "host", "agy", "cl"}},
+		},
+	}
+	m := machinetest.New(nil)
+	m.Path = "/bin"
+	m.Client = rextest.New(t).Client()
+	m.Mkdir("/work")
+	m.Mkdir("/bin")
+	for _, p := range []string{"/bin/nix", "/bin/playpen", "/bin/antigravity", "/bin/claude"} {
+		if err := m.WriteFile(t.Context(), p, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envs := sandbox.Environments(cfg, host, func(string) sandbox.Paths {
+		return sandbox.Paths{Dir: t.TempDir(), Agents: t.TempDir()}
+	}, map[string]machine.Machine{"shirka": m}, t.TempDir())
+
+	got := PreflightMachine(t.Context(), cfg, envs, host, "shirka", m)
+	for harness, script := range map[string]string{"agy": "agy-phantom", "cl": "launch"} {
+		why := got.Missing[harness]
+		if !strings.Contains(why, script) || !strings.Contains(why, "/bin/sh") {
+			t.Errorf("missing[%q] = %q, want %q and /bin/sh", harness, why, script)
+		}
 	}
 }

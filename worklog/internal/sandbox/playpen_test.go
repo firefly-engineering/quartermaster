@@ -35,7 +35,8 @@ func fakeNix(t *testing.T, extra ...string) (bin, log string) {
 	if err := exectest.WriteScript(bin, `echo "$*" >> `+log+`
 case "$1" in
 build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
-path-info) printf '/nix/store/aaa-shell-env\n/nix/store/bbb-go\n' ;;
+path-info) last=; for a in "$@"; do last=$a; done
+	if [ "$last" = /nix/store/aaa-shell-env ]; then printf '/nix/store/aaa-shell-env\n/nix/store/bbb-go\n'; else echo "$last"; fi ;;
 print-dev-env) echo '{"variables":{"PATH":{"type":"exported","value":"`+path+`"}}}' ;;
 esac
 `); err != nil {

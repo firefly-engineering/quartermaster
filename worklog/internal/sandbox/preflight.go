@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ type programs struct {
 // programsHere are this machine's, on its PATH, for b's launches.
 func (b boundary) programsHere(ctx context.Context) programs {
 	find := func(name string) (string, error) { return resolve(name, b.p.Host.Env) }
-	return programs{find, headOf, b.realPath(ctx), b.needsBy(ctx, find)}
+	return programs{find, headOf, b.realPath(ctx), once(b.needsBy(ctx, find))}
 }
 
 // programsOn are those of b's machine, another than this one, called one of names, which are looked up now. What a
@@ -105,6 +106,17 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 	warn := func(format string, args ...any) {
 		warnings = append(warnings, "harness "+harness+": "+fmt.Sprintf(format, args...))
 	}
+	storeMend := func(unknown error) string {
+		if errors.Is(unknown, errNoNix) {
+			if name := cmp.Or(on, cfg.MainMachine()); name != "" {
+				return "add nix to the capabilities of machine " + name
+			}
+		}
+		if on != "" {
+			return "have the nix store of machine " + on + " answer"
+		}
+		return "have the nix store answer"
+	}
 	need := func(in programs, what, name string) (string, bool) {
 		path, err := in.find(name)
 		if err != nil {
@@ -148,18 +160,30 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 		case len(ungranted) > 0 && on != "":
 			for _, path := range ungranted {
 				if its.unknown != nil && strings.HasPrefix(path, storeDir) { // its closure is likely to hold it
-					mend := "have the nix store of machine " + on + " answer"
-					if errors.Is(its.unknown, errNoNix) {
-						mend = "add nix to the capabilities of machine " + on
-					}
 					fail("program %s is a script that runs %s, which is not granted, as what the program needs of the nix store is not known (%v): %s, or name the path in %s",
-						exe, path, its.unknown, mend, key)
+						exe, path, its.unknown, storeMend(its.unknown), key)
 					continue
 				}
 				fail("program %s is a script that runs %s, which the launch does not grant: name it in %s", exe, path, key)
 			}
 		case !its.inStore() || its.unknown != nil || len(ungranted) > 0:
 			warn("program %s is a script: what it runs must lie under %s, or the launch is refused", exe, key)
+		}
+	}
+	for _, s := range playpenScripts(cfg.Harness[harness].Kind) {
+		interp, ok := need(launch, s.name+"'s interpreter", s.interpreter)
+		if !ok {
+			continue
+		}
+		n, err := launch.needs(interp)
+		switch {
+		case err != nil:
+			fail("what %s's interpreter %s needs of the nix store cannot be asked: %v", s.name, interp, err)
+		case n.real == "":
+			fail("%s's interpreter %s does not resolve", s.name, interp)
+		case n.unknown != nil:
+			fail("%s's interpreter %s (%s) is in the nix store, whose closure would not be granted (%v): %s",
+				s.name, interp, n.real, n.unknown, storeMend(n.unknown))
 		}
 	}
 	need(launch, "tool", "nix")

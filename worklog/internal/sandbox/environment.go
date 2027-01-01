@@ -245,6 +245,9 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 			boxable[i] = h
 			program, _ := b.cfg.Sandboxed(b.on, h)
 			names = append(names, program)
+			for _, s := range playpenScripts(b.cfg.Harness[h].Kind) {
+				names = append(names, s.interpreter)
+			}
 		}
 	}
 	if len(boxable) == 0 {
