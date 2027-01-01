@@ -10,11 +10,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/container"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/container/containertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
@@ -285,4 +287,81 @@ func TestContainedPreflight(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When a container environment's base image is already built, Preflight runs no containers (dispatch does not
+// pay for version probes); CheckVersions compares each harness's version in the image against this machine's:
+// older warns with both versions, equal or newer is silent, unreadable or failed image/step lookup is one warning.
+func TestContainedPreflightHarnessVersion(t *testing.T) {
+	t.Parallel()
+	hereBin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(hereBin, "claude"), "echo '2.1.358 (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		versions  map[string]string
+		verErrs   map[string]string
+		downAfter bool
+		cancelRun bool
+		wantWarn  string
+	}{
+		"older":        {versions: map[string]string{"claude": "2.1.318 (Claude Code)\n"}, wantWarn: "has version 2.1.318, older than this machine's 2.1.358"},
+		"equal":        {versions: map[string]string{"claude": "2.1.358 (Claude Code)\n"}},
+		"newer":        {versions: map[string]string{"claude": "2.1.400 (Claude Code)\n"}},
+		"unparseable":  {versions: map[string]string{"claude": "garbage\n"}, wantWarn: "could not be read"},
+		"cmd fails":    {verErrs: map[string]string{"claude": "boom"}, wantWarn: "could not be read"},
+		"not in base":  {},
+		"image lookup": {downAfter: true, wantWarn: "could not be read"},
+		"step fails":   {cancelRun: true, wantWarn: "could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, _, _, docker := containedOn(t)
+			env.p.Host.Env = []string{"PATH=" + hereBin + ":" + filepath.Dir(env.cfg.Account["claude"].ModelMinter[0])}
+			if err := env.PrepareFor(t.Context(), "", func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+			docker.Versions, docker.VersionErrors = c.versions, c.verErrs
+			// Preflight itself must not start one-shot version-probe containers even with a built base image.
+			r := env.Preflight(t.Context(), "h")[0]
+			if len(r.Failures) != 0 || len(r.Warnings) != 0 {
+				t.Fatalf("Preflight returned failures %q, warnings %q; want empty", r.Failures, r.Warnings)
+			}
+			if runs := docker.Ran("run "); len(runs) != 0 {
+				t.Fatalf("Preflight ran containers %q, want none", runs)
+			}
+			if c.downAfter {
+				docker.Down = true
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if c.cancelRun {
+				// Let Image(ctx) succeed, then fail the step around ImageVersion before the probe runs.
+				env.p.Machine = cancelOnDockerRun{Machine: env.p.Machine, cancel: cancel}
+			}
+			warnings := env.CheckVersions(ctx, "h")[0]
+			if c.wantWarn == "" {
+				if len(warnings) != 0 {
+					t.Errorf("got warnings %q, want none", warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], c.wantWarn) {
+				t.Errorf("got warnings %q, want one containing %q", warnings, c.wantWarn)
+			}
+		})
+	}
+}
+
+type cancelOnDockerRun struct {
+	machine.Machine
+	cancel context.CancelFunc
+}
+
+func (c cancelOnDockerRun) Run(ctx context.Context, cmd machine.Command) ([]byte, error) {
+	if cmd.Program == "docker" && len(cmd.Args) > 0 && cmd.Args[0] == "run" {
+		c.cancel()
+		return nil, context.Canceled
+	}
+	return c.Machine.Run(ctx, cmd)
 }

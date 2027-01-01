@@ -160,6 +160,8 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 		}
 		line.ReadOnly = append(line.ReadOnly, "~/"+to)
 	}
+	// Before line.Renew so no credentials lie in the guest while the devshell and harness run.
+	line.HarnessVersion = v.guestHarnessVersion(ctx, g, r.Harness)
 	// Last, so that it is there no longer than it must.
 	line.Renew = func(ctx context.Context) error {
 		_, err := v.in(ctx, g, v.at.Bounds.Ask, secret, 0, "umask 077 && rm -f "+tokens+" && cat >"+tokens)
@@ -182,6 +184,30 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	last := len(g.SSH) - 1
 	line.Argv = slices.Concat(g.SSH[:last], []string{"-t", g.SSH[last], wrapper})
 	return line, nil
+}
+
+// guestHarnessVersion reads the version of harness inside the booted guest g's devshell.
+// Returns "" when unknown or unreadable; never fails a launch.
+func (v VM) guestHarnessVersion(ctx context.Context, g Guest, harness string) string {
+	h := v.cfg.Harness[harness]
+	args, ok := environment.VersionArgs(h.Kind)
+	if !ok {
+		return ""
+	}
+	var cmd strings.Builder
+	cmd.WriteString(`cd "$HOME/` + project + `" && ` + inDevshell + remote.Quote(h.SandboxName()))
+	for _, a := range args {
+		cmd.WriteString(" " + remote.Quote(a))
+	}
+	out, err := v.in(ctx, g, v.at.Bounds.Ask, nil, 4096, cmd.String())
+	if err != nil {
+		return ""
+	}
+	ver, err := environment.ParseVersion(h.Kind, string(out))
+	if err != nil {
+		return ""
+	}
+	return ver.String()
 }
 
 // unseenHint is environment.Launch.UnseenHint: rex sees an agent behind an ssh by its status alone.

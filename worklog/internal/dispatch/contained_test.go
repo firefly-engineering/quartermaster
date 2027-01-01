@@ -230,3 +230,45 @@ func TestContainerPreflight(t *testing.T) {
 		})
 	}
 }
+
+// PreflightMachine checks a container base image's harness version, while dispatch probing skips it
+// so dispatches do not start one-shot docker containers for warnings they drop.
+func TestContainerPreflightVersionsOnlyOnPreflight(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	m, docker, _ := f.containedAway(t, "/work")
+	hereBin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(hereBin, "claude"), "echo '2.1.358 (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.box.host.Env = append(slices.Clone(f.box.host.Env), "PATH="+hereBin+string(filepath.ListSeparator)+command.PathOf(f.box.host.Env))
+	f.d.Host.Env = append(slices.Clone(f.d.Host.Env), "PATH="+hereBin+string(filepath.ListSeparator)+command.PathOf(f.d.Host.Env))
+	f.machine("shirka", func(c *config.Machine) { c.Capabilities = []string{"linux", config.KindContainer, "glm"} })
+	env, err := f.d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/r"}, Claimed: "ship", Machine: "shirka"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.(environment.Preparer).PrepareFor(t.Context(), "", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	docker.Versions = map[string]string{"claude": "2.1.318 (Claude Code)\n"}
+
+	// Dispatch probing must not run any one-shot docker container.
+	if got := f.d.probe(t.Context(), "shirka", "o/r", "ship"); len(got.Failures()) != 0 {
+		t.Fatalf("probe failures: %q", got.Failures())
+	}
+	if runs := docker.Ran("run "); len(runs) != 0 {
+		t.Errorf("dispatch probe started containers %q, want none", runs)
+	}
+
+	// PreflightMachine asks CheckVersions and surfaces the older-version warning.
+	got := PreflightMachine(t.Context(), f.d.Config, f.d.Environment, f.d.Host, "shirka", m)
+	if len(got.Failures()) != 0 {
+		t.Fatalf("preflight failures: %q", got.Failures())
+	}
+	if !slices.ContainsFunc(got.Warnings, func(w string) bool {
+		return strings.Contains(w, "has version 2.1.318, older than this machine's 2.1.358")
+	}) {
+		t.Errorf("preflight warnings %q, want older container version warning", got.Warnings)
+	}
+}

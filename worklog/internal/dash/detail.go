@@ -70,6 +70,7 @@ func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width
 	field("reviewer stopped", r.ReviewerStopped)
 	field(record.KeyModel, model(r.Model, row.AboveMinimum))
 	field(record.KeyHarness, r.Harness)
+	field(record.KeyHarnessVersion, r.HarnessVersion)
 	field(record.KeyPR, r.PR)
 	for _, l := range r.Links {
 		field("link", l)

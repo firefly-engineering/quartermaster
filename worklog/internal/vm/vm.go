@@ -33,6 +33,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	remote "github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // guestSystem is the nix system of the guests, as nix/guest.nix has it: Tart runs no other Linux.
@@ -165,19 +167,21 @@ func (v VM) Allows() environment.Allows {
 
 // Preflight implements environment.Environment: Tart is asked once, as a guest is made the same whatever
 // the harness, whose own is the minters of its account. That its program is in the guest is not seen here,
-// as each project has a template of its own and no project is given: ReadyFor says it.
+// as each project has a template of its own and no project is given: ReadyFor says it. When the base is
+// installed and recorded its harness versions when built, those are compared with this machine's without booting it.
 func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
 	if len(harnesses) == 0 {
 		return nil
 	}
-	lacks, warnings := v.lacks(ctx)
+	lacks, warnings, base, img := v.lacks(ctx)
 	out := make([]environment.Readiness, len(harnesses))
 	for i, name := range harnesses {
 		if !v.cfg.BoxableIn(config.KindVM, name) {
 			continue // it can run no such harness
 		}
-		a := v.cfg.Account[v.cfg.Harness[name].AccountName()]
-		out[i].Failures, out[i].Warnings = slices.Clone(lacks), warnings
+		h := v.cfg.Harness[name]
+		a := v.cfg.Account[h.AccountName()]
+		out[i].Failures, out[i].Warnings = slices.Clone(lacks), slices.Clone(warnings)
 		for _, m := range []struct {
 			what string
 			argv []string
@@ -188,6 +192,22 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 				out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: %s %v", name, m.what, err))
 			}
 		}
+		if len(out[i].Failures) == 0 && len(img.Versions) > 0 {
+			if rv, ok := img.Versions[h.SandboxName()]; ok {
+				if args, ok := environment.VersionArgs(h.Kind); ok {
+					var thereErr error
+					if rv.Err != "" {
+						thereErr = errors.New(rv.Err)
+					}
+					w := environment.CompareVersionWarning(name, "base "+base, h.Kind, []byte(rv.Output), thereErr, func() ([]byte, bool, error) {
+						return environment.ReadLocalVersion(ctx, v.at.Host, []string{h.SandboxProgram(), h.Program()}, args)
+					})
+					if w != "" {
+						out[i].Warnings = append(out[i].Warnings, w)
+					}
+				}
+			}
+		}
 	}
 	return out
 }
@@ -196,24 +216,26 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 // only a warning: ReadyFor refuses the work that waits for it, by which bosun knows to make it. The builder
 // is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it. That a project has no
 // template is not seen here, as no project is given: ReadyFor says it.
-func (v VM) lacks(ctx context.Context) (failures, warnings []string) {
+func (v VM) lacks(ctx context.Context) (failures, warnings []string, base string, img image) {
 	if err := v.ready(); err != nil {
-		return []string{err.Error()}, nil
+		return []string{err.Error()}, nil, "", image{}
 	}
 	failures = v.absent("tart", "ssh")
-	base, err := v.base()
+	var err error
+	base, err = v.base()
 	if err != nil {
-		return append(failures, err.Error()), nil
+		return append(failures, err.Error()), nil, "", image{}
 	}
 	if v.at.Tart == "" {
-		return failures, nil
+		return failures, nil, base, image{}
 	}
 	all, err := v.list(ctx)
 	if err != nil {
-		return append(failures, err.Error()), nil
+		return append(failures, err.Error()), nil, base, image{}
 	}
 	if has(all, base) {
-		return failures, nil
+		img, _ = v.recall(base)
+		return failures, nil, base, img
 	}
 	if v.cfg.Prepare.Auto {
 		warnings = []string{fmt.Sprintf("its base %s is not installed: bosun's ticks prepare it once work waits for it, or run `worklog environment prepare %s`; with no bosun, set `[prepare] auto = false`", base, v.name)}
@@ -225,7 +247,7 @@ func (v VM) lacks(ctx context.Context) (failures, warnings []string) {
 			failures = append(failures, err.Error())
 		}
 	}
-	return failures, warnings
+	return failures, warnings, base, image{}
 }
 
 // ReadyFor implements environment.Environment: the template of c's project must be there, and have
@@ -625,7 +647,7 @@ func (v VM) install(ctx context.Context, name string, all []machine, say func(st
 		m.from, m.Steps = from, old.Steps+1
 		at, err := v.bootClone(ctx, from, name, say)
 		if err == nil {
-			err = v.finishBase(ctx, at, m.System, false, say)
+			err = v.finishBase(ctx, at, &m.image, false, say)
 		}
 		return m, wayRound(ctx, from, err)
 	}
@@ -636,7 +658,7 @@ func (v VM) install(ctx context.Context, name string, all []machine, say func(st
 	if err != nil {
 		return m, fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
 	}
-	return m, v.finishBase(ctx, at, m.System, true, say)
+	return m, v.finishBase(ctx, at, &m.image, true, say)
 }
 
 // wayRound is err, met in a step that rests on the machine called from, which something is made from, saying
@@ -706,12 +728,14 @@ func (v VM) bootClone(ctx context.Context, from, name string, say func(string)) 
 	return v.bootTimed(ctx, name, say)
 }
 
-// finishBase makes a base of the machine at, and stops it. installed is as switchTo has it.
-func (v VM) finishBase(ctx context.Context, at booted, system string, installed bool, say func(string)) error {
-	at, err := v.switchTo(ctx, at, system, installed, say)
+// finishBase makes a base of the machine at, records the versions of any harnesses installed in it, and stops it.
+// installed is as switchTo has it.
+func (v VM) finishBase(ctx context.Context, at booted, img *image, installed bool, say func(string)) error {
+	at, err := v.switchTo(ctx, at, img.System, installed, say)
 	if err != nil {
 		return err
 	}
+	img.Versions = v.probeBaseVersions(ctx, at.address)
 	if err := timed(say, "collecting what it no longer uses", func() error { return v.collect(ctx, at.address) }); err != nil {
 		return fmt.Errorf("collecting what %s no longer uses: %w", v.env.Base, err)
 	}
@@ -719,6 +743,60 @@ func (v VM) finishBase(ctx context.Context, at booted, system string, installed 
 		return err
 	}
 	return v.powerOff(ctx, at.name, at.exited)
+}
+
+// baseVersionOK starts stdout from probeBaseVersions when a harness program exists on PATH in the base.
+const baseVersionOK = "qm-ok\n"
+
+// probeBaseVersions reads the version of each vm-boxable harness program present on PATH in the booted base
+// at address. Programs not installed in the base (e.g. provided by a project's devshell) are omitted.
+// Stdout is kept separate from stderr so notices on stderr do not corrupt a successful version output;
+// command or ssh failures are recorded as errors so preflight warns rather than staying silent.
+func (v VM) probeBaseVersions(ctx context.Context, address string) map[string]recordedVersion {
+	seen := map[string]bool{}
+	var versions map[string]recordedVersion
+	for _, name := range slices.Sorted(maps.Keys(v.cfg.Harness)) {
+		if !v.cfg.BoxableIn(config.KindVM, name) {
+			continue
+		}
+		h := v.cfg.Harness[name]
+		args, ok := environment.VersionArgs(h.Kind)
+		if !ok {
+			continue
+		}
+		prog := h.SandboxName()
+		if seen[prog] {
+			continue
+		}
+		seen[prog] = true
+		var invoke strings.Builder
+		invoke.WriteString(remote.Quote(prog))
+		for _, a := range args {
+			invoke.WriteString(" " + remote.Quote(a))
+		}
+		script := fmt.Sprintf("if command -v %s >/dev/null 2>&1; then printf %s; exec %s; fi",
+			remote.Quote(prog), remote.Quote(baseVersionOK), invoke.String())
+		bounded, cancel := context.WithTimeout(ctx, v.at.Bounds.Ask)
+		out, err := v.call(bounded, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(address), script)...)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if versions == nil {
+				versions = map[string]recordedVersion{}
+			}
+			versions[prog] = recordedVersion{Err: err.Error()}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(out, baseVersionOK); ok {
+			if versions == nil {
+				versions = map[string]recordedVersion{}
+			}
+			versions[prog] = recordedVersion{Output: strings.TrimSpace(rest)}
+		}
+	}
+	return versions
 }
 
 // switchTo has the machine at run system, the whole configuration, and no other: sent it, booted again, and

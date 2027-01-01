@@ -347,6 +347,19 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 			}
 		}
 	}()
+	// Read the harness version before preparing or starting the agent when the harness runs on
+	// the machine (host or playpen), so a slow --version does not extend the unclaimed window
+	// after start(). VM and container environments read theirs inside Prepare.
+	var harnessVersion string
+	if !l.review {
+		if kind := place.Kind(on.HarnessName); kind != config.KindVM && kind != config.KindContainer {
+			prog := on.Harness.Program()
+			if boxed {
+				prog, _ = d.Config.Sandboxed(at.name, on.HarnessName)
+			}
+			harnessVersion = environment.HarnessVersion(ctx, at.m, on.Harness.Kind, prog)
+		}
+	}
 	if env != nil {
 		if err := prepare(); err != nil {
 			return none, err
@@ -384,7 +397,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		return none, err // what was made is undone first, then started is called
 	}
 
-	out.Started = Started{Pane: pane, Model: on.Model, Harness: on.HarnessName, Session: s.id, Account: s.account}
+	out.Started = Started{Pane: pane, Model: on.Model, Harness: on.HarnessName, HarnessVersion: cmp.Or(line.HarnessVersion, harnessVersion), Session: s.id, Account: s.account}
 	if at.away {
 		out.PaneMachine = at.name
 	}

@@ -179,8 +179,39 @@ func (s Store) find(ctx context.Context, volume, image string) (Ready, bool, err
 	return Ready{Volume: volume, Image: image, Programs: kept.Programs}, err == nil && created == kept.Created, err
 }
 
+// Image is the id of the base image, "" when it is not there.
+func (s Store) Image(ctx context.Context) (string, error) { return s.image(ctx) }
+
 // image is the id of the base image, "" when it is not there.
 func (s Store) image(ctx context.Context) (string, error) { return s.imageID(ctx, s.Tag()) }
+
+// ImageVersion runs program with args inside the base image (with no network and no volume).
+// present is false when program is not on PATH in the image.
+func (s Store) ImageVersion(ctx context.Context, image, program string, args ...string) (out []byte, present bool, err error) {
+	cmdArgs := append([]string{"run", "--rm", "--network", "none", "--pull", "never",
+		"--entrypoint", "/bin/sh", image, "-c", versionScript, "sh", program}, args...)
+	return s.probeVersion(ctx, cmdArgs)
+}
+
+// VolumeVersion runs program with args inside image with volume mounted read-only at StoreTarget,
+// after entering the volume's devshell. present is false when program is not on PATH there.
+func (s Store) VolumeVersion(ctx context.Context, image, volume, program string, args ...string) (out []byte, present bool, err error) {
+	cmdArgs := append([]string{"run", "--rm", "--network", "none", "--pull", "never",
+		"--mount", mount("volume", volume, StoreTarget, true),
+		"--entrypoint", "/bin/sh", image, "-c", volumeVersionScript, "sh", program}, args...)
+	return s.probeVersion(ctx, cmdArgs)
+}
+
+func (s Store) probeVersion(ctx context.Context, args []string) (out []byte, present bool, err error) {
+	out, err = s.Machine.Run(ctx, machine.Command{Program: "docker", Args: args, MaxOutput: 4096})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && exit.Code == machine.ExitMissing {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, command.Failure("docker", args[:min(len(args), 2)], err)
+	}
+	return out, true, nil
+}
 
 func (s Store) imageID(ctx context.Context, name string) (string, error) {
 	out, err := s.docker(ctx, "image", "ls", "--quiet", "--no-trunc", name)

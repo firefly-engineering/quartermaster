@@ -20,10 +20,11 @@ import (
 	"time"
 )
 
-// The kinds of harness whose usage a reading exists for.
+// The kinds of harness. Claude and Antigravity are paced (Paced); Omp has no usage reading.
 const (
 	KindClaude      = "claude"
 	KindAntigravity = "antigravity"
+	KindOmp         = "omp"
 )
 
 // Paced reports whether usage can be read for a harness of kind.

@@ -28,6 +28,10 @@ type Docker struct {
 	Fails    string   // why entering a devshell fails, "" when it does not
 	Image    string   // the id of the image that is loaded next
 	Removed  func()   // called as a volume is gone, before the command ends; nil for nothing
+	// Versions maps program names inside the image/volume to their version command stdout;
+	// absent names exit with machine.ExitMissing. VersionErrors maps names to a stderr failure.
+	Versions      map[string]string
+	VersionErrors map[string]string
 
 	mu         sync.Mutex
 	images     map[string]string // the id of each name
@@ -52,6 +56,18 @@ func (d *Docker) Run(_ context.Context, c machine.Command) (stdout, stderr []byt
 	d.ran = append(d.ran, strings.Join(c.Args, " "))
 	if d.Down {
 		return nil, []byte("Cannot connect to the Docker daemon"), 1
+	}
+	if len(c.Args) > 0 && c.Args[0] == "run" && slices.Contains(values(c.Args, "--network"), "none") {
+		if i := slices.Index(c.Args, "sh"); i >= 0 && i+1 < len(c.Args) {
+			prog := c.Args[i+1]
+			if msg, fail := d.VersionErrors[prog]; fail {
+				return nil, []byte(msg), 1
+			}
+			if out, ok := d.Versions[prog]; ok {
+				return []byte(out), nil, 0
+			}
+		}
+		return nil, nil, machine.ExitMissing
 	}
 	out, err := d.do(c.Args)
 	if err != nil {

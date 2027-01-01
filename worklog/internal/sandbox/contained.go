@@ -114,6 +114,7 @@ const containerSystem = "-linux"
 
 // preflightContained is Preflight in a container: what every harness shares is looked at once, on the run's machine, and
 // the minters here. The harness's own program is inside, which only ReadyFor can tell of, given a project.
+// Base image version comparison lives in CheckVersions so dispatch does not start one-shot containers.
 func (b boundary) preflightContained(ctx context.Context, harnesses []string) []environment.Readiness {
 	out := make([]environment.Readiness, len(harnesses))
 	var shared []string
@@ -143,6 +144,99 @@ func (b boundary) preflightContained(ctx context.Context, harnesses []string) []
 		}
 	}
 	return out
+}
+
+// CheckVersions implements environment.VersionChecker: when b is a container environment and its base
+// image is built already, each harness's version in the image is compared with this machine's.
+// Errors looking up the base image or probing a version become warnings, never failures.
+func (b boundary) CheckVersions(ctx context.Context, harnesses ...string) [][]string {
+	out := make([][]string, len(harnesses))
+	if b.container == nil || len(harnesses) == 0 {
+		return out
+	}
+	var imageID string
+	var imageErr error
+	looked := false
+	type versionProbe struct {
+		out     []byte
+		present bool
+		err     error
+	}
+	probed := map[string]versionProbe{}
+	tag := b.store().Tag()
+	for i, h := range harnesses {
+		if !b.cfg.Boxable(h) || b.cfg.CanGoElsewhere(h, config.KindContainer) != nil {
+			continue
+		}
+		hc := b.cfg.Harness[h]
+		args, ok := environment.VersionArgs(hc.Kind)
+		if !ok {
+			continue
+		}
+		if !looked {
+			looked = true
+			imageErr = b.step(ctx, func(ctx context.Context) error {
+				var err error
+				imageID, err = b.store().Image(ctx)
+				return err
+			})
+		}
+		if imageErr != nil {
+			if w := environment.CompareVersionWarning(h, "image "+tag, hc.Kind, nil, imageErr, nil); w != "" {
+				out[i] = append(out[i], w)
+			}
+			continue
+		}
+		if imageID == "" {
+			continue
+		}
+		prog := hc.SandboxName()
+		res, done := probed[prog]
+		if !done {
+			if stepErr := b.step(ctx, func(ctx context.Context) error {
+				res.out, res.present, res.err = b.store().ImageVersion(ctx, imageID, prog, args...)
+				return res.err
+			}); stepErr != nil {
+				res.present, res.err = true, stepErr
+			}
+			probed[prog] = res
+		}
+		if res.present {
+			w := environment.CompareVersionWarning(h, "image "+tag, hc.Kind, res.out, res.err, func() ([]byte, bool, error) {
+				return environment.ReadLocalVersion(ctx, b.p.Host, []string{hc.SandboxProgram(), hc.Program()}, args)
+			})
+			if w != "" {
+				out[i] = append(out[i], w)
+			}
+		}
+	}
+	return out
+}
+
+// containedVersion reads the harness's version inside the container image and volume.
+// Returns "" when unknown, absent or unreadable; never fails a launch.
+func (b boundary) containedVersion(ctx context.Context, c *contained, kind string) string {
+	if c == nil {
+		return ""
+	}
+	args, ok := environment.VersionArgs(kind)
+	if !ok {
+		return ""
+	}
+	var out []byte
+	var present bool
+	var err error
+	if b.step(ctx, func(ctx context.Context) error {
+		out, present, err = b.store().VolumeVersion(ctx, c.Image, c.Volume, c.program, args...)
+		return nil
+	}) != nil || !present || err != nil {
+		return ""
+	}
+	v, err := environment.ParseVersion(kind, string(out))
+	if err != nil {
+		return ""
+	}
+	return v.String()
 }
 
 // Ground implements environment.Grounded: a container rests on a Docker that playpen can supervise.

@@ -119,30 +119,46 @@ func TestFreshOnAnotherMachine(t *testing.T) {
 	ws, run := root+"/o/r/issue-11", root+"/.runs/o/r/issue-11"
 	var m *machinetest.Fake
 	bundled, making := false, ""
+	var versionBeforeStart bool
 	nothing := func(context.Context, machine.Command) (_, _ []byte, _ int) { return nil, nil, 0 }
-	m = machinetest.New(map[string]machinetest.Program{"jj": nothing, "git": func(_ context.Context, c machine.Command) (_, _ []byte, _ int) {
-		switch {
-		case c.Args[0] == "init":
-			making = c.Args[len(c.Args)-1]
-			m.Mkdir(making + "/.git/info")
-		case slices.Contains(c.Args, "fetch"):
-			b, _, _ := m.File(making + "/.git/trunk.bundle")
-			bundled = strings.HasPrefix(string(b), "# v2 git bundle") || strings.HasPrefix(string(b), "# v3 git bundle")
-		}
-		return nil, nil, 0
-	}})
+	m = machinetest.New(map[string]machinetest.Program{
+		"jj": nothing,
+		"claude": func(_ context.Context, c machine.Command) (_, _ []byte, _ int) {
+			if slices.Equal(c.Args, []string{"--version"}) {
+				versionBeforeStart = !slices.ContainsFunc(f.rex.Calls(), func(call string) bool {
+					return strings.Contains(call, "window ")
+				})
+				return []byte("2.1.318 (Claude Code)\n"), nil, 0
+			}
+			return nil, nil, 1
+		},
+		"git": func(_ context.Context, c machine.Command) (_, _ []byte, _ int) {
+			switch {
+			case c.Args[0] == "init":
+				making = c.Args[len(c.Args)-1]
+				m.Mkdir(making + "/.git/info")
+			case slices.Contains(c.Args, "fetch"):
+				b, _, _ := m.File(making + "/.git/trunk.bundle")
+				bundled = strings.HasPrefix(string(b), "# v2 git bundle") || strings.HasPrefix(string(b), "# v3 git bundle")
+			}
+			return nil, nil, 0
+		}})
 	m.Client = f.rex.Client().On("shirka")
 	stocked(t, m, root)
 	here := f.away(t, m, root)
-	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+	res, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !bundled {
 		t.Error("the checkout was not fetched from a bundle")
 	}
+	if !versionBeforeStart {
+		t.Error("harness version was not read before starting the agent")
+	}
 	r := f.rec(t, "r-11")
-	if r.Machine != "shirka" || r.Environment != environment.None || r.WS != ws || r.State != note.InProgress || r.Pane == "" || r.PaneMachine != "shirka" {
-		t.Errorf("record %s on machine %q in %q, ws %s, pane %q", r.State, r.Machine, r.Environment, r.WS, r.Pane)
+	if r.Machine != "shirka" || r.Environment != environment.None || r.WS != ws || r.State != note.InProgress || r.Pane == "" || r.PaneMachine != "shirka" || r.HarnessVersion != "2.1.318" || res.HarnessVersion != "2.1.318" {
+		t.Errorf("record %s on machine %q in %q, ws %s, pane %q, harness_version %q (res %q)", r.State, r.Machine, r.Environment, r.WS, r.Pane, r.HarnessVersion, res.HarnessVersion)
 	}
 	opened, typed := 0, ""
 	for _, c := range f.rex.Calls() {

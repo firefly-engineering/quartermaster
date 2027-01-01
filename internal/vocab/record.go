@@ -48,8 +48,9 @@ type Marker struct {
 	Machine string `json:"machine,omitempty" jsonschema:"the configured machine the checkout is on; absent when this machine has no name in the config"`
 	// Model and Harness are the channel its worker last ran on (ADR 0024), by config name, which a
 	// dispatch again reuses while it can.
-	Model   string `json:"model,omitempty" jsonschema:"the model its worker runs, by its name in config"`
-	Harness string `json:"harness,omitempty" jsonschema:"the harness its worker runs through, by its name in config"`
+	Model          string `json:"model,omitempty" jsonschema:"the model its worker runs, by its name in config"`
+	Harness        string `json:"harness,omitempty" jsonschema:"the harness its worker runs through, by its name in config"`
+	HarnessVersion string `json:"harness_version,omitempty" jsonschema:"the version of the harness the worker started on; absent when unknown"`
 }
 
 // PromptBlock is a work item's prompt block.

@@ -4,11 +4,14 @@
 // Collect, whose Collected hands over a run's commits, fetched into a repository of the caller's,
 // and its files, as capped bytes, never a path; and Remove) and the types both sides name,
 // including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
-// does not get of its needs, from its machine and its environment together).
+// does not get of its needs, from its machine and its environment together) and version.go (harness
+// version commands, SemVer parsing and comparison, and version probing on a machine).
 // Package sandbox is its kinds playpen, container and host, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [TokenRenewer]
 // is one whose live runs hold tokens that this machine renews, and [Preparer] one that is prepared for a
-// project by its machine, [Grounded] one that rests on more of its machine than programs, and [Sweeper] one that may keep something of a run no record accounts for.
+// project by its machine, [Grounded] one that rests on more of its machine than programs, [VersionChecker]
+// one that carries its own harnesses and compares their versions with this machine's for preflight, and
+// [Sweeper] one that may keep something of a run no record accounts for.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
@@ -183,6 +186,9 @@ type Launch struct {
 	// Fresh is true when an environment that keeps its checkout itself (Allows.OffHost) made a new
 	// checkout rather than going on with an earlier agent's work.
 	Fresh bool
+	// HarnessVersion is the version of the harness the agent will run on inside an environment that
+	// carries its own (a vm guest or a container); "" when unknown or when the harness runs on the machine.
+	HarnessVersion string
 	// Started is to be called once the agent has reported its first status and its run is claimed, or its
 	// launch is given up: until then the environment may hold back another launch, and Rest and Sweep leave
 	// the run alone. A rework's is called before its record names its checkout. Calling it
@@ -341,6 +347,14 @@ var Host = Allows{Nix: true, Network: NetworkOpen, SharedStore: true}
 type Grounded interface {
 	// Ground is what the machine lacks of that, one line each. It changes nothing.
 	Ground(ctx context.Context) ([]string, error)
+}
+
+// VersionChecker is an Environment that carries its own harnesses (such as a container image) and can
+// compare their versions with this machine's for preflight, without running on every dispatch.
+type VersionChecker interface {
+	// CheckVersions compares each named harness's version in the environment with this machine's,
+	// returning any warnings for each harness in the same order as harnesses. It changes nothing.
+	CheckVersions(ctx context.Context, harnesses ...string) [][]string
 }
 
 // Preparers are several to prepare as one.

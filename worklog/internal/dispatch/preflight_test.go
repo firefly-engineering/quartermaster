@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 )
 
@@ -216,5 +217,64 @@ func TestSendBackKnowsWhatIsMissing(t *testing.T) {
 	at.release()
 	if at.machine != "shirka" || at.without["glm"] == "" {
 		t.Errorf("on %q without %v, want glm missing", at.machine, at.without)
+	}
+}
+
+// Preflight compares each declared harness's version on another machine with this machine's:
+// older warns with both versions and fails nothing; equal or newer is silent; unreadable is one warning and no failure.
+func TestPreflightMachineHarnessVersion(t *testing.T) {
+	t.Parallel()
+	hereBin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(hereBin, "claude"), "echo '2.1.358 (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Harness: map[string]config.Harness{"cl": {Kind: "claude"}},
+		Machine: map[string]config.Machine{
+			"shirka": {Rex: "shirka", WorkspaceRoot: "/work", Capabilities: []string{"host", "cl"}},
+		},
+	}
+	host := hosttools.Tools{Env: []string{"PATH=" + hereBin}}
+
+	for name, c := range map[string]struct {
+		out, errOut string
+		code        int
+		wantWarn    string
+	}{
+		"older":         {out: "2.1.318 (Claude Code)\n", wantWarn: "harness cl: version 2.1.318 is older than this machine's 2.1.358"},
+		"equal":         {out: "2.1.358 (Claude Code)\n"},
+		"newer":         {out: "2.1.400 (Claude Code)\n"},
+		"command fails": {errOut: "boom", code: 1, wantWarn: "harness cl: its version could not be read:"},
+		"unparseable":   {out: "not a version\n", wantWarn: "harness cl: its version could not be read:"},
+		"empty output":  {out: "", wantWarn: "harness cl: its version could not be read:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := machinetest.New(map[string]machinetest.Program{
+				"claude": func(context.Context, machine.Command) ([]byte, []byte, int) {
+					return []byte(c.out), []byte(c.errOut), c.code
+				},
+			})
+			m.Path = "/bin"
+			m.Client = rextest.New(t).Client()
+			m.Mkdir("/work")
+			m.Mkdir("/bin")
+			if err := m.WriteFile(t.Context(), "/bin/claude", nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			got := PreflightMachine(t.Context(), cfg, nil, host, "shirka", m)
+			if len(got.Failures()) != 0 {
+				t.Fatalf("unexpected failures: %q", got.Failures())
+			}
+			if c.wantWarn == "" {
+				if len(got.Warnings) != 0 {
+					t.Errorf("got warnings %q, want none", got.Warnings)
+				}
+				return
+			}
+			if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], c.wantWarn) {
+				t.Errorf("got warnings %q, want one containing %q", got.Warnings, c.wantWarn)
+			}
+		})
 	}
 }
