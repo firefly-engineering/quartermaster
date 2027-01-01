@@ -918,7 +918,9 @@ const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // floorBin is where playpen's NixOS module puts the system's programs its floor grants, coreutils and sh: the
 // directories of hostPath hold only env and sh there. machine.NixOSPath is no use inside the boundary, as the floor
-// grants the store paths of these alone. The path is playpen's own, its src/floor.rs and ADR 0023:
+// grants the store paths of these alone. Only the module's floor is supported: on a machine whose PLAYPEN_FLOOR names
+// another, playpen grants that one instead, and its bin is not looked for. The path is playpen's own, its src/floor.rs
+// and ADR 0023:
 // https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0023-the-floor-on-a-non-fhs-host-is-a-declared-closure.md
 const floorBin = "/run/current-system/sw/share/playpen/floor/bin"
 

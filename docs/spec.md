@@ -2583,7 +2583,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      area `home`, and the environment `PATH` (the devshell's, none for a reviewer, then
      `/usr/bin:/bin:/usr/sbin:/sbin`, then, on a machine that has it, the `bin` of the
      [floor playpen's NixOS module installs](https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0023-the-floor-on-a-non-fhs-host-is-a-declared-closure.md), `/run/current-system/sw/share/playpen/floor/bin`, which holds coreutils
-     and `sh` but no `grep`: NixOS has only `env` and `sh` in the others), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
+     and `sh` but no `grep`: NixOS has only `env` and `sh` in the others. A floor that `PLAYPEN_FLOOR` names instead, which
+     playpen takes first, is not supported: its `bin` is not added, [ADR 0033]), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
      `JJ_CONFIG`, `PAGER=cat`, `GIT_PAGER=cat`, `JJ_PAGER=cat`, `GH_PAGER=cat`,
      `GH_PROMPT_DISABLED=1` (so `jj`, `git` and `gh` never wait on a pager or an interactive
      prompt inside the sandbox, for workers, reviewers and stages on either harness kind) and, for
