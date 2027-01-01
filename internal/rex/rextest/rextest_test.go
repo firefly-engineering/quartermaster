@@ -343,3 +343,64 @@ func TestStartOver(t *testing.T) {
 		t.Errorf("with a check: %v, %d reads", err, reads)
 	}
 }
+
+// TestWorkspaceCreateEmpty checks WorkspaceCreateEmpty against the fake, in process and through
+// its executable: a session created with session.create holds no window until one is added, and
+// closing that last window leaves the session empty with no bare shell.
+func TestWorkspaceCreateEmpty(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		client func(*Fake) rex.Client
+	}{
+		{"in process", (*Fake).Client},
+		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := New(t)
+			r := c.client(f)
+
+			ws, err := r.WorkspaceCreateEmpty(ctx, "quartermaster")
+			if err != nil || ws != (rex.Workspace{ID: "w9", Label: "quartermaster"}) {
+				t.Fatalf("WorkspaceCreateEmpty = %+v, %v", ws, err)
+			}
+			if spaces, err := r.WorkspaceList(ctx); err != nil || !slices.Equal(spaces, []rex.Workspace{ws}) {
+				t.Errorf("WorkspaceList = %+v, %v", spaces, err)
+			}
+			if panes, err := r.PaneList(ctx); err != nil || len(panes) != 0 {
+				t.Errorf("PaneList after empty create = %+v, %v; want none", panes, err)
+			}
+
+			pane, err := r.TabCreate(ctx, ws.ID, "/work/issue-1", "🤖 quartermaster-1")
+			if err != nil || pane != "w9/p10" {
+				t.Fatalf("TabCreate = %q, %v", pane, err)
+			}
+			if panes, err := r.PaneList(ctx); err != nil || len(panes) != 1 || panes[0].ID != pane {
+				t.Errorf("PaneList after TabCreate = %+v, %v", panes, err)
+			}
+			if err := r.TabClose(ctx, "w9/t10"); err != nil {
+				t.Fatalf("TabClose: %v", err)
+			}
+			if panes, err := r.PaneList(ctx); err != nil || len(panes) != 0 {
+				t.Errorf("PaneList after closing last tab = %+v, %v; want none", panes, err)
+			}
+			if spaces, err := r.WorkspaceList(ctx); err != nil || !slices.Equal(spaces, []rex.Workspace{ws}) {
+				t.Errorf("WorkspaceList after closing last tab = %+v, %v; want empty session kept", spaces, err)
+			}
+
+			f.Edit(func(s *State) { s.Fail = map[string]string{"session.create": "limit reached"} })
+			if _, err := r.WorkspaceCreateEmpty(ctx, "other"); err == nil || !strings.Contains(err.Error(), "limit reached") {
+				t.Errorf("failed WorkspaceCreateEmpty = %v", err)
+			}
+			want := "session.create quartermaster\n" +
+				"window new w9 🤖 quartermaster-1 /work/issue-1\n" +
+				"close w9/t10\n" +
+				"session.create other\n"
+			if got := f.Writes(); got != want {
+				t.Errorf("writes:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}

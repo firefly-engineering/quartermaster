@@ -42,7 +42,7 @@ func (s Sender) openReview(ctx context.Context, date string, r *record.Record) (
 			return Sent{}, fmt.Errorf("%s has no project, and its worker is gone: set its repo to review it", r.ID)
 		}
 		var err error
-		if ws, _, err = ProjectWorkspace(ctx, c, s.Config.Projects, repo); err != nil {
+		if ws, err = ProjectWorkspaceForTab(ctx, c, s.Config.Projects, repo); err != nil {
 			return Sent{}, err
 		}
 		cwd = s.Config.Projects.Project(repo).Path

@@ -5,16 +5,18 @@
 // Every rex call on a block or a window needs its session, so a pane id is
 // `<session_id>/<block_id>` and a tab id `<session_id>/<window_id>`.
 //
-// Most calls go through `rex api call <method> <json>`, which answers JSON. Sessions and windows
-// are made with `rex new` and `rex window new`, which take a cwd and a label where the raw API
-// wants a block layout. remote.go adds the client of another server ([Client.On]) and what a
-// remote machine needs of it (`rex cp` and `rex run --wait`).
+// Most calls go through `rex api call <method> <json>`, which answers JSON, including
+// `session.create` for a session with no initial windows. Sessions with a shell and windows are
+// made with `rex new` and `rex window new`, which take a cwd and a label where the raw API wants
+// a block layout. remote.go adds the client of another server ([Client.On]) and what a remote
+// machine needs of it (`rex cp` and `rex run --wait`).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the caller
 // gives the executable's path and its environment.
 package rex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -300,6 +302,25 @@ func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (Pane, e
 	}
 	w := r.Windows[0]
 	return Pane{ID: join(r.Session, w.Blocks[0]), Workspace: r.Session, Tab: join(r.Session, w.ID), Cwd: cwd}, nil
+}
+
+// WorkspaceCreateEmpty is `session.create` with no initial windows: a session labelled label that
+// holds no window until one is added (TabCreate, TabRunIn). It shows the session in no app.
+func (c Client) WorkspaceCreateEmpty(ctx context.Context, label string) (Workspace, error) {
+	var r struct {
+		Session string `json:"session_id"`
+		Label   string `json:"label"`
+	}
+	args := struct {
+		Label string `json:"label,omitempty"`
+	}{Label: label}
+	if err := c.call(ctx, &r, "session.create", args); err != nil {
+		return Workspace{}, err
+	}
+	if r.Session == "" {
+		return Workspace{}, errors.New("rex api call session.create: no session_id in its answer")
+	}
+	return Workspace{ID: r.Session, Label: cmp.Or(r.Label, label)}, nil
 }
 
 // TabCreate is `rex window new`, unfocused, in session workspace at cwd, or where rex starts a shell

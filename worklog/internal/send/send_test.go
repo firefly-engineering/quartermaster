@@ -1209,3 +1209,62 @@ func TestWhichRepoStartsOwnAgent(t *testing.T) {
 		t.Errorf("want new triage agent started; writes:\n%s", f.Writes())
 	}
 }
+
+// TestWorkspaceEmptyForRunAndReview verifies ProjectWorkspaceForTab, WorkspaceElsewhere, and
+// openReview when no project workspace exists yet: each creates an empty workspace with no bare
+// shell tab, and leaves an existing workspace's tabs untouched.
+func TestWorkspaceEmptyForRunAndReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		resolve func(context.Context, rex.Client, config.Projects, string) (Workspace, error)
+		needDir bool
+	}{
+		{"ProjectWorkspaceForTab", ProjectWorkspaceForTab, true},
+		{"WorkspaceElsewhere", WorkspaceElsewhere, false},
+	} {
+		t.Run(tc.name+" creates an empty workspace and preserves existing ones", func(t *testing.T) {
+			t.Parallel()
+			f := rextest.New(t)
+			var projects config.Projects
+			if tc.needDir {
+				projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: t.TempDir()}}}
+			}
+			ws, err := tc.resolve(t.Context(), f.Client(), projects, "o/r")
+			if err != nil || ws != (Workspace{ID: "w9", Label: "r"}) {
+				t.Fatalf("%s = %+v, %v", tc.name, ws, err)
+			}
+			if panes, err := f.Client().PaneList(t.Context()); err != nil || len(panes) != 0 {
+				t.Errorf("PaneList = %+v, %v; want empty workspace", panes, err)
+			}
+			// Add a developer tab; resolving again leaves it untouched.
+			f.Edit(func(s *rextest.State) { s.Pane(rex.Pane{ID: "w9/p1", Workspace: "w9", Tab: "w9/t1", Cwd: "/home"}) })
+			ws2, err := tc.resolve(t.Context(), f.Client(), projects, "o/r")
+			if err != nil || ws2 != ws {
+				t.Fatalf("second %s = %+v, %v", tc.name, ws2, err)
+			}
+			if panes, err := f.Client().PaneList(t.Context()); err != nil || len(panes) != 1 || panes[0].ID != "w9/p1" {
+				t.Errorf("existing tab changed: %+v, %v", panes, err)
+			}
+		})
+	}
+
+	t.Run("openReview creates an empty workspace so only the review tab exists", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := setup(t, rex.Idle)
+		checkout := t.TempDir()
+		s.Config.Projects.Repos["o/trunk"] = config.Project{Path: checkout}
+		s.Exe = "/bin/worklog"
+		f.Edit(func(st *rextest.State) { st.Sessions = nil })
+		writeRecord(t, vault, "rv", "state: IN_REVIEW\nkind: issue\ntitle: review me\nrepo: o/trunk\npr: https://github.com/o/trunk/pull/1\n", "", "")
+
+		got, err := s.Send(t.Context(), vault, date, "rv")
+		if err != nil || !got.Review {
+			t.Fatalf("Send review = %+v, %v", got, err)
+		}
+		panes, err := f.Client().PaneList(t.Context())
+		if err != nil || len(panes) != 1 || panes[0].ID != got.Pane {
+			t.Errorf("PaneList = %+v, %v; want only review pane %s\nwrites:\n%s", panes, err, got.Pane, f.Writes())
+		}
+	})
+}
