@@ -1,5 +1,12 @@
 // Package exectest writes the fake executables tests run (shell scripts standing in for gh, jj,
-// git, rex and the like) and builds the scrubbed environment real git and jj children run with.
+// git, rex and the like), finds the system's programs those scripts name wherever the host keeps them
+// (see Tools), and builds the scrubbed environment real git and jj children run with.
+//
+// /usr/bin and /bin hold only env and sh on NixOS, and a fixture that assumes more passes everywhere else, CI
+// included. So a fixture:
+//   - names a tool bare, cat and never /bin/cat, and adds one it is the first to use to Tools;
+//   - writes a fake that is a script with WriteScript, which has it find Tools whatever its PATH;
+//   - scrubs the PATH of anything else that runs Tools to Path(), and not to /usr/bin:/bin.
 //
 // Writing a file and then exec'ing it races with every other goroutine that forks: the child
 // inherits the write descriptor until its exec closes it, so the kernel refuses to exec the file
@@ -20,7 +27,8 @@ func WriteExecutable(path string, content []byte) error {
 	return os.WriteFile(path, content, 0o755)
 }
 
-// WriteScript writes "#!/bin/sh\n" followed by body to path as an executable.
+// WriteScript writes "#!/bin/sh\n" followed by body to path as an executable. On a host that keeps Tools
+// elsewhere than /usr/bin and /bin, body finds them after what the PATH it is given holds.
 func WriteScript(path, body string) error {
-	return WriteExecutable(path, []byte("#!/bin/sh\n"+body))
+	return WriteExecutable(path, []byte("#!/bin/sh\n"+toolsLine()+body))
 }

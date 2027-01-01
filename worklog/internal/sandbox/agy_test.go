@@ -15,7 +15,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
@@ -122,7 +121,7 @@ func TestWrapper(t *testing.T) {
 	if err := exectest.WriteScript(prog, "printf '%s|' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$(umask)\" \"$@\"\n"); err != nil {
 		t.Fatal(err)
 	}
-	wrap, err := writeWrapper(t.Context(), machine.Local(hosttools.Tools{}), t.TempDir(), prog)
+	wrap, err := writeWrapper(t.Context(), machine.Local(tools()), t.TempDir(), prog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +130,7 @@ func TestWrapper(t *testing.T) {
 	}
 	sh := func(home string, env ...string) (string, error) {
 		cmd := exec.Command("/bin/sh", "-c", `umask 027; exec /bin/sh "$0" "$@"`, wrap, "-p", "a b")
-		cmd.Env = append([]string{"HOME=" + home, "PATH=/usr/bin:/bin"}, env...)
+		cmd.Env = append([]string{"HOME=" + home, "PATH=" + exectest.Path()}, env...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -278,7 +277,7 @@ func TestPrepareAgy(t *testing.T) {
 // or its context ends. Another profile, or a claude run, does not wait.
 func TestLock(t *testing.T) {
 	t.Parallel()
-	p := Playpen{Dir: t.TempDir()}
+	p := Playpen{Host: tools(), Dir: t.TempDir()}
 	agy := Run{Repo: "o/r", Kind: quota.KindAntigravity}
 	ctx := context.Background()
 	release, err := p.Lock(ctx, agy)

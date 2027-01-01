@@ -18,7 +18,7 @@ func echo(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "echo")
 	if err := exectest.WriteScript(p, `case "$*" in *fail) exit 3 ;; esac
-echo "args: $*"; /usr/bin/env`); err != nil {
+echo "args: $*"; env`); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -105,7 +105,7 @@ func TestUnasking(t *testing.T) {
 	}
 
 	sleeper := filepath.Join(t.TempDir(), "sleeper")
-	if err := exectest.WriteScript(sleeper, "if (: </dev/tty) 2>/dev/null; then echo terminal >&2; exit 1; fi\n/bin/sleep 60 &\nwait"); err != nil {
+	if err := exectest.WriteScript(sleeper, "if (: </dev/tty) 2>/dev/null; then echo terminal >&2; exit 1; fi\nsleep 60 &\nwait"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)

@@ -134,6 +134,9 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 
 - Parse markdown with goldmark and splice source ranges (ADR 0002). No regex parsers.
 - No package reads the environment or cwd. `main` resolves paths and passes them down.
+- A test fixture assumes only `env` in `/usr/bin` and `sh` in `/bin`: NixOS has no more there. It names
+  tools bare, writes fake scripts with `exectest.WriteScript` and scrubs a `PATH` to
+  `exectest.Path()`. CI does not catch a breach. The rule is in `go doc ./internal/exectest`.
 - Every note mutation goes through the lock, check, rename and commit sequence (ADR 0006).
 - Built-in defaults stay neutral: no developer's preference (a model, a harness, a path)
   becomes a default. A personal choice lives in that developer's own config, stated in full.

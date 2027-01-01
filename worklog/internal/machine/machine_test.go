@@ -31,6 +31,9 @@ func realDir(t *testing.T) string {
 	return dir
 }
 
+// tools are a host with no program but the system's, which its PATH alone names.
+func tools() hosttools.Tools { return hosttools.Tools{Env: []string{"PATH=" + exectest.Path()}} }
+
 func program(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "program")
@@ -59,12 +62,13 @@ func TestContract(t *testing.T) {
 	t.Parallel()
 	t.Run("local", func(t *testing.T) {
 		t.Parallel()
-		machinetest.Contract(t, machine.Local(hosttools.Tools{}), program(t), realDir(t))
+		machinetest.Contract(t, machine.Local(tools()), program(t), realDir(t))
 	})
 	t.Run("fake", func(t *testing.T) {
 		t.Parallel()
 		var f *machinetest.Fake
-		f = machinetest.New(map[string]machinetest.Program{"/bin/program": func(ctx context.Context, c machine.Command) ([]byte, []byte, int) {
+		sh := func(context.Context, machine.Command) ([]byte, []byte, int) { return nil, nil, 0 } // found, which is all its part asks
+		f = machinetest.New(map[string]machinetest.Program{"sh": sh, "/bin/program": func(ctx context.Context, c machine.Command) ([]byte, []byte, int) {
 			return f.Act(ctx, c)
 		}})
 		f.Mkdir("/work")
@@ -170,7 +174,7 @@ func TestLocalCopyInFails(t *testing.T) {
 	if _, err := os.ReadFile(filepath.Join(src, "b")); err == nil {
 		t.Skip("this user reads every file")
 	}
-	if err := machine.Local(hosttools.Tools{}).CopyIn(t.Context(), src, filepath.Join(to, "dst")); !errors.Is(err, os.ErrPermission) {
+	if err := machine.Local(tools()).CopyIn(t.Context(), src, filepath.Join(to, "dst")); !errors.Is(err, os.ErrPermission) {
 		t.Error(err)
 	}
 	if left, err := os.ReadDir(to); err != nil || len(left) != 0 {
@@ -286,7 +290,7 @@ func TestTakeSwapped(t *testing.T) {
 				}
 			}()
 			take := func() ([]byte, error) {
-				return machine.Take(t.Context(), machine.Local(hosttools.Tools{}), root, "dir", "file", private, 10)
+				return machine.Take(t.Context(), machine.Local(tools()), root, "dir", "file", private, 10)
 			}
 			for range 40 {
 				if b, err := take(); err == nil && string(b) != "own" {
@@ -329,7 +333,7 @@ func TestRemoteKeepsNoSecret(t *testing.T) {
 	t.Parallel()
 	f, m, home := studio(t)
 	out, err := m.Run(t.Context(), machine.Command{
-		Program: "/bin/sh", Args: []string{"-c", `PATH=/usr/bin:/bin; cat; ls "$1"/.quartermaster-*; grep -rl s3cret "$1"; :`, "sh", home},
+		Program: "/bin/sh", Args: []string{"-c", `PATH=$2; cat; ls "$1"/.quartermaster-*; grep -rl s3cret "$1"; :`, "sh", home, exectest.Path()},
 		Env: []string{"TOKEN=s3cret"}, Stdin: []byte("input\n"),
 	})
 	if err != nil {

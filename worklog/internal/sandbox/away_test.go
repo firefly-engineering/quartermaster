@@ -265,7 +265,7 @@ func TestMint(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			token, err := mint(t.Context(), "model_minter", "", []string{at}, []string{"PATH=/usr/bin:/bin"}, "api.example", "/v1")
+			token, err := mint(t.Context(), "model_minter", "", []string{at}, tools().Env, "api.example", "/v1")
 			if c.want == "" {
 				if err != nil || token.Token != secret || token.Expires.Year() != 2999 || token.Minted.IsZero() {
 					t.Errorf("%q, %v", token, err)

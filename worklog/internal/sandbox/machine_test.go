@@ -428,7 +428,7 @@ func archived(t *testing.T, data []byte) map[string]bool {
 // Launches of one profile at once each find the developer's skills copied whole.
 func TestSeedAtOnce(t *testing.T) {
 	t.Parallel()
-	p := Playpen{Home: t.TempDir(), Dir: t.TempDir()}
+	p := Playpen{Host: tools(), Home: t.TempDir(), Dir: t.TempDir()}
 	writeT(t, filepath.Join(p.Home, ".claude", "skills", "s", "SKILL.md"), "a skill")
 	dir := filepath.Join(t.TempDir(), "p", "claude")
 	var all sync.WaitGroup
@@ -1274,7 +1274,7 @@ func TestPrepareForTakesItsTime(t *testing.T) {
 func TestRefreshKeepsLastCopy(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	p := Playpen{Dir: t.TempDir()}
+	p := Playpen{Host: tools(), Dir: t.TempDir()}
 	src, dst := filepath.Join(home, "skills"), filepath.Join(t.TempDir(), "skills")
 	kept := filepath.Join(dst, "s", "SKILL.md")
 	writeT(t, filepath.Join(src, "s", "SKILL.md"), "a skill")
@@ -1321,7 +1321,7 @@ func TestUntrustGivesUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		if err := (Playpen{Agents: agents, Dir: dir}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
+		if err := (Playpen{Host: tools(), Agents: agents, Dir: dir}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
 			t.Errorf("err %v", err)
 		}
 	})
@@ -1349,7 +1349,7 @@ func TestUntrustLinkedState(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tree(t, away)
-			if err := (Playpen{Agents: agents, Dir: t.TempDir()}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); err == nil || !strings.Contains(err.Error(), filepath.Join(profile, link)) {
+			if err := (Playpen{Host: tools(), Agents: agents, Dir: t.TempDir()}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); err == nil || !strings.Contains(err.Error(), filepath.Join(profile, link)) {
 				t.Errorf("err %v, want one that names the link", err)
 			}
 			if after := tree(t, away); after != before {
@@ -1418,7 +1418,7 @@ func adapters(t *testing.T) []adapter {
 	fake.Mkdir("/work")
 	f := rextest.New(t)
 	home := real()
-	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, "/usr/bin:/bin" })
+	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, exectest.Path() })
 	return []adapter{
 		{"local", local(), real()},
 		{"fake", fake, "/work"},
@@ -1554,7 +1554,7 @@ func TestSeedLinkedState(t *testing.T) {
 		}
 	}
 	before := tree(t, away)
-	p := Playpen{Home: home, Dir: dir, Agents: agents}
+	p := Playpen{Host: tools(), Home: home, Dir: dir, Agents: agents}
 	if err := p.seed(t.Context(), claude, nil); err == nil || !strings.Contains(err.Error(), "rules is not a directory") {
 		t.Errorf("claude's: %v", err)
 	}

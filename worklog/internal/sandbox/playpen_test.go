@@ -57,8 +57,11 @@ func vcsBin(t *testing.T, dir string, tools ...string) string {
 	return dir
 }
 
+// tools are a host with no program but the system's, which its PATH alone names.
+func tools() hosttools.Tools { return hosttools.Tools{Env: []string{"PATH=" + exectest.Path()}} }
+
 // local is this machine, with no program of the host's own.
-func local() machine.Machine { return machine.Local(hosttools.Tools{}) }
+func local() machine.Machine { return machine.Local(tools()) }
 
 func rootsOf(t *testing.T, r Run) []root {
 	t.Helper()
@@ -280,7 +283,7 @@ func TestPolicyRoots(t *testing.T) {
 func TestClosureCached(t *testing.T) {
 	t.Parallel()
 	nix, log := fakeNix(t)
-	p := Playpen{Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
+	p := Playpen{Host: tools(), Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
 	r := Run{Repo: "o/r", Project: t.TempDir()}
 	for i, lock := range []string{"a", "a", "b"} {
 		c, err := p.closure(context.Background(), r, "abc", shell{lock: []byte(lock)}, filepath.Join(t.TempDir(), "gcroot"))
@@ -345,7 +348,7 @@ func TestSeed(t *testing.T) {
 	}
 	dir := t.TempDir()
 	write(filepath.Join(dir, ".claude.json"), `{"userID": "u1", "hasCompletedOnboarding": false}`)
-	p := Playpen{Home: home, Dir: t.TempDir()}
+	p := Playpen{Host: tools(), Home: home, Dir: t.TempDir()}
 	if err := p.seed(t.Context(), dir, []string{"--model", "opus"}); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +441,7 @@ func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
 		"JJ_CONFIG=" + jjCfg,
 		"GIT_CONFIG_GLOBAL=" + gitCfg,
 		"GIT_CONFIG_NOSYSTEM=1",
-		"PATH=" + bin,
+		"PATH=" + bin + ":" + exectest.Path(),
 	}
 	p := Playpen{
 		Exe: playpenBin, Nix: nixBin,
@@ -684,7 +687,7 @@ func TestDevshells(t *testing.T) {
 func TestClosureRef(t *testing.T) {
 	t.Parallel()
 	nix, log := fakeShells(t, "/nix/store")
-	p := Playpen{Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
+	p := Playpen{Host: tools(), Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
 	r := Run{Repo: "o/r", Project: t.TempDir()}
 	var u closureOf
 	for _, ref := range []string{"github:o/t#go", "github:o/t#go", "github:o/t#tools", "path:/s#rs", "path:/s#rs"} {

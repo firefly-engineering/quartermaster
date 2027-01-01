@@ -128,7 +128,8 @@ type Fake struct {
 	homes string // where the guests' homes are, with Real
 	bin   string // what a guest runs in place of the real thing
 	path  string // the PATH that git and jj are found on
-	git   string
+	git   string // its path, as cp is
+	cp    string
 }
 
 // New is a fake whose projects have a flake.lock, and with these machines, stopped.
@@ -152,7 +153,7 @@ echo "args $*"`,
 }
 
 // Real has every machine made from now on keep a home, and run there what it is told over ssh, with the
-// git and jj that env's PATH has.
+// git, jj and cp that env's PATH has.
 func (f *Fake) Real(t testing.TB, env []string) {
 	t.Helper()
 	f.mu.Lock()
@@ -166,9 +167,11 @@ func (f *Fake) Real(t testing.TB, env []string) {
 			return nil
 		})
 	})
-	var err error
-	if f.git, err = command.LookPath("git", env); err != nil {
-		t.Fatal(err)
+	for name, at := range map[string]*string{"git": &f.git, "cp": &f.cp} {
+		var err error
+		if *at, err = command.LookPath(name, env); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, body := range stand {
 		if err := exectest.WriteScript(filepath.Join(f.bin, name), body+"\n"); err != nil {
@@ -529,7 +532,7 @@ func (f *Fake) home(m *Machine, from string) error {
 	if from == "" {
 		return os.Mkdir(m.Home, 0o755)
 	}
-	if out, err := exec.Command("/bin/cp", "-Rp", from, m.Home).CombinedOutput(); err != nil {
+	if out, err := exec.Command(f.cp, "-Rp", from, m.Home).CombinedOutput(); err != nil {
 		return refuse("%s", out)
 	}
 	return nil

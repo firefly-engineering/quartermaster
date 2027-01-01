@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -848,6 +850,51 @@ func TestEnvironment(t *testing.T) {
 func isNotReady(err error) bool {
 	_, ok := errors.AsType[*environment.NotReadyError](err)
 	return ok
+}
+
+// TestResting runs what asks a guest whether an agent is in it in the shells that a login may have: with no pid
+// file, kill -0 "" fails in some and succeeds in others.
+func TestResting(t *testing.T) {
+	t.Parallel()
+	shells := map[string][]string{"sh": {"/bin/sh"}}
+	if bash, err := exec.LookPath("bash"); err == nil {
+		shells["bash"], shells["bash as sh"] = []string{bash}, []string{bash, "--posix"}
+	}
+	for shell, argv := range shells {
+		for _, c := range []struct {
+			name  string
+			files map[string]string
+			want  int
+		}{
+			{"no agent yet", nil, 0},
+			{"an empty pid", map[string]string{pid: ""}, 0},
+			{"an agent that ended", map[string]string{pid: "99999999\n"}, 0}, // over any system's highest pid
+			{"an agent at work", map[string]string{pid: strconv.Itoa(os.Getpid()) + "\n"}, inUse},
+			{"an agent about to start", map[string]string{tokens: "x\n"}, inUse},
+		} {
+			t.Run(shell+", "+c.name, func(t *testing.T) {
+				t.Parallel()
+				home := t.TempDir()
+				if err := os.Mkdir(filepath.Join(home, runDir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				for name, content := range c.files {
+					if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.CommandContext(t.Context(), argv[0], append(slices.Clone(argv[1:]), "-c", resting)...)
+				cmd.Dir, cmd.Env = home, []string{"PATH=" + exectest.Path()}
+				out, err := cmd.CombinedOutput()
+				if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+					t.Fatal(err)
+				}
+				if got := cmd.ProcessState.ExitCode(); got != c.want {
+					t.Errorf("status %d, want %d: %s", got, c.want, out)
+				}
+			})
+		}
+	}
 }
 
 // A guest is at rest only while it is stopped by Rest, told that its report was read. One that anything

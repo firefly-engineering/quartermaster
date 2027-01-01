@@ -53,7 +53,7 @@ OUT="$REC/out"
 		t.Fatal(err)
 	}
 	c := &claude{dir: dir, cli: &decision.Claude{
-		Command: decision.Program{Argv: []string{exe, "--safe-mode"}, Env: []string{"REC=" + dir, "PATH=/usr/bin:/bin", "HOME=/home/x"}},
+		Command: decision.Program{Argv: []string{exe, "--safe-mode"}, Env: []string{"REC=" + dir, "PATH=" + exectest.Path(), "HOME=/home/x"}},
 		Model:   "a-model", MaxCallsPerDay: 3, TempDir: tmp,
 	}}
 	c.Module = decision.Module{Backend: c.cli, StateFile: statePath(t), Now: noon}

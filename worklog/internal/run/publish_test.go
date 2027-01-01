@@ -702,7 +702,7 @@ func TestPublishRunsNothingOfTheRun(t *testing.T) {
 	marks := t.TempDir()
 	sentinel := func(name string) string {
 		p := filepath.Join(t.TempDir(), name)
-		e.write(p, "#!/bin/sh\ntouch "+filepath.Join(marks, name)+"\n")
+		e.write(p, "#!/bin/sh\n: > "+filepath.Join(marks, name)+"\n")
 		if err := os.Chmod(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -710,14 +710,14 @@ func TestPublishRunsNothingOfTheRun(t *testing.T) {
 	}
 	e.commit("main", "feat", map[string]string{
 		"a.txt":                  "a\n",
-		".githooks/pre-push":     "#!/bin/sh\ntouch " + filepath.Join(marks, "committed-hook") + "\n",
+		".githooks/pre-push":     "#!/bin/sh\n: > " + filepath.Join(marks, "committed-hook") + "\n",
 		".config/jj/config.toml": "[signing]\nbackend = \"gpg\"\n[signing.backends.gpg]\nprogram = \"" + sentinel("committed-signer") + "\"\n",
 		"treefmt.toml":           "[formatter.x]\ncommand = \"" + sentinel("treefmt") + "\"\nincludes = [\"*\"]\n",
 		".prettierrc.js":         "require('child_process').execSync('" + sentinel("prettier") + "')\n",
 	})
 	// The clone's own config, written once the worker is done: a hook, an fsmonitor, a signer.
 	hook := filepath.Join(e.ws, ".git", "hooks", "pre-push")
-	e.write(hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "clone-hook")+"\n")
+	e.write(hook, "#!/bin/sh\n: > "+filepath.Join(marks, "clone-hook")+"\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}

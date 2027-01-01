@@ -687,8 +687,10 @@ func (v VM) Collect(c environment.Checkout) environment.Collected { return colle
 // the last wrapper's process, which became the harness, is alive.
 const inUse = 3
 
-// resting readies a guest to be stopped: Tart may do that with no shutdown.
-var resting = fmt.Sprintf(`if [ -e %s ] || kill -0 "$(cat %s 2>/dev/null)" 2>/dev/null; then exit %d; fi; sync`, tokens, pid, inUse)
+// resting readies a guest to be stopped: Tart may do that with no shutdown. With no pid file it asks nothing of
+// kill, as some shells, bash 5.3 run as sh among them, have kill -0 "" succeed.
+var resting = fmt.Sprintf(`pid=$(cat %s 2>/dev/null); if [ -e %s ] || { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }; then exit %d; fi; sync`,
+	pid, tokens, inUse)
 
 // foundAgent reports whether err is resting's, for an agent that is there.
 func foundAgent(err error) bool {

@@ -134,7 +134,8 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 		}
 	})
 	part("a program by its name, with no PATH", func(t *testing.T) {
-		if _, err := m.Run(t.Context(), machine.Command{Program: "test", Args: []string{"-e", dir}, Env: []string{"path=x", "IFS=y"}}); err != nil {
+		// sh, as every host has it in /bin: NixOS has little else in the directories searched with no PATH.
+		if _, err := m.Run(t.Context(), machine.Command{Program: "sh", Args: []string{"-c", ":"}, Env: []string{"path=x", "IFS=y"}}); err != nil {
 			t.Error(err)
 		}
 	})
