@@ -57,9 +57,11 @@ func (f *fixture) inGuests(t *testing.T, before ...func(line string)) *guests {
 	f.names(config.Environment{Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8})
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}}
 	var err error
+	// Long bounds: with Real the fake runs a guest's real commands while holding its one mutex,
+	// so concurrent calls (such as tart list during a sweep) wait behind them on a loaded machine.
 	if g.vm, err = vm.New(f.d.Config, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.d.Host,
 		Dir: t.TempDir(), Home: g.home, Run: g.call, Start: g.tart.Start,
-		Bounds: vm.Bounds{List: 5 * time.Minute, Boot: 5 * time.Minute, Poll: time.Millisecond}}); err != nil {
+		Bounds: vm.Bounds{List: 5 * time.Minute, Boot: 5 * time.Minute, Mint: 5 * time.Minute, Ask: 5 * time.Minute, Poll: time.Millisecond}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.vm.Build(t.Context(), "o/r", func(string) {}); err != nil {
