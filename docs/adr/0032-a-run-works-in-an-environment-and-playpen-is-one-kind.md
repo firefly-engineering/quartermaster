@@ -318,8 +318,8 @@ environment for each kind. The list, and the rules for bosun that follow from it
   then follows from its machine, its issue's labels and its tier, as a kind in which no harness of the tier can start is passed over. The worklog's dispatch alone settles that. It checks that environment, and answers with a wait.
   For the same reason a template that is missing holds back only the project's work of the same tier and labels, and not all of it. What counts is where runs may be claimed, not how many
   environments the project names: `environment = "guest"` with `isolation = ["vm", "playpen"]` gives a guest or the default playpen, and is no different.
-- **With no machine configured the tier still chooses, and bosun does not follow it**: the dispatch checks no preflight then, so bosun holds all of the project's work for the environment of its first
-  kind, and for any template that is missing, work that would go into another included. Only an environment at its `max` is told by the name in the refusal. A `[machine.<name>]` for this machine lifts the limit.
+- **With no machine configured the tier still chooses, and bosun does not follow it**: the dispatch checks no preflight then, so bosun holds all of the project's runs for the environment of its first
+  kind, and for any template that is missing, runs that would go into another included. Only an environment at its `max` is told by the name in the refusal. A `[machine.<name>]` for this machine lifts the limit.
 
 Not taken: a table by kind, `environment = { vm = "guest" }`, which says again what the `[environment.<name>]` table says and could
 disagree with it; a default environment for each kind, which would have two projects that want different `vm` environments

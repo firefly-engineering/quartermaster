@@ -6,7 +6,7 @@
 // upserts each as a work item in the day's *Agent queue*, and starts it in a `fresh` dispatch—related
 // issues as one batch (group.go, pure, and batch.go; ADR 0023). It also triages a Linear issue with
 // no repo and the GitHub triage candidates of projects with `triage = true` (candidates.go, ADR 0027),
-// and holds work for a harness whose preflight fails, but for what only a reviewer would lack
+// and holds runs for a harness whose preflight fails, but for what only a reviewer would lack
 // (preflight.go, docs/bosun.md, "Preflight"). docs/bosun.md specifies it.
 //
 // Every note read and write goes through the worklog's CLI (package worklog); the issues come
@@ -343,7 +343,10 @@ func pickKey(repo string, ref tracker.Ref) string { return pickRepoPrefix(repo) 
 // pickProjectKey names project repo's project-level pick backoff entry.
 func pickProjectKey(repo string) string { return pickProjectPrefix + repo }
 
-const skipDispatchFailed = "its dispatch failed"
+const (
+	skipDispatchFailed = "its dispatch failed"
+	skipTriageFailed   = "the dispatch of its triage failed"
+)
 
 // skipBackedOff reports whether issue ref of project repo is still backed off after an earlier
 // failed dispatch. When it is, it marks the project as having fresh work waiting, keeps the
@@ -377,8 +380,14 @@ func (r *run) waitsOnProjectBackoff(repo string, next time.Time) {
 }
 
 // keepFailedSkips keeps the stale-skip clock running for each issue of c that already has an
-// unresolved pick failure in backoff, when pick leaves c untried this pass.
+// unresolved pick or triage failure in backoff, when pick leaves c untried this pass.
 func (r *run) keepFailedSkips(c candidate) {
+	if c.kind == triage {
+		if r.Backoff.Has(triageKey(whichRepoID(c.issue.Ref))) {
+			r.skipped(c.issue.Ref, c.repo, skipTriageFailed)
+		}
+		return
+	}
 	if c.kind != implement {
 		return
 	}
@@ -439,11 +448,13 @@ func (r *run) pick(ctx context.Context, cs []candidate, left *slots) {
 			r.waitsOnMachines(c.repo, err)
 		case err == nil && c.kind == triage:
 			r.triaged[c.repo] = triageStarted
+			r.Backoff.Forget(triageKey(whichRepoID(c.issue.Ref)))
 		case err != nil && c.kind == triage:
 			r.triaged[c.repo] = triageFailed
+			r.Backoff.Fail(triageKey(whichRepoID(c.issue.Ref)))
 			r.Events.Raise(events.TriageFailed(c.repo, c.issue.Ref.String(), err))
 			r.errs = append(r.errs, err)
-			r.skipped(c.issue.Ref, c.repo, "the dispatch of its triage failed")
+			r.skipped(c.issue.Ref, c.repo, skipTriageFailed)
 		case err != nil:
 			r.pickFail(c.repo, err)
 			for _, is := range c.starts() {
@@ -1511,6 +1522,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
 	id := whichRepoID(is.Ref)
+	key := triageKey(id)
 	t, have := r.byID[id]
 	if !have {
 		// A closed triage record is not listed: the question is settled, or the developer dropped it.
@@ -1519,6 +1531,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 			r.skipped(is.Ref, repo, "its triage record could not be read")
 			return candidate{}, false
 		} else if closed != nil {
+			r.Backoff.Forget(key)
 			if !worked(*closed) {
 				r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", closed.ID, closed.State))
 			}
@@ -1529,14 +1542,18 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
 	switch {
 	case have && vocab.Terminal(t.State):
+		r.Backoff.Forget(key)
 		r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", t.ID, t.State))
 		return candidate{}, false
 	case have && t.State == vocab.Waiting:
+		r.Backoff.Forget(key)
 		return candidate{}, false
 	case needsInfo:
+		r.Backoff.Forget(key)
 		r.ask(ctx, repo, id, ident, is, have)
 		return candidate{}, false
 	case have && t.State == vocab.InProgress:
+		r.Backoff.Forget(key)
 		t, _, err := r.stalledTriage(ctx, t, ref)
 		r.byID[id] = t
 		if err != nil {
@@ -1544,10 +1561,16 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		}
 		return candidate{}, false
 	case have && t.Marked():
+		r.Backoff.Forget(key)
 		return candidate{}, false // its agent is working
 	}
 	if _, held := r.quotaHolds(repo, pr.Dispatch.Tier); held {
 		return candidate{}, false // the triage agent has no channel with headroom
+	}
+	if r.Backoff.Waiting(key) {
+		r.triageOpen[repo] = true
+		r.skipped(is.Ref, repo, skipTriageFailed)
+		return candidate{}, false
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight,
 		objective: r.Profile.InForce() && r.objective(is), // with no profile, a triage ranks by the rest alone
@@ -1604,6 +1627,7 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 // or `IN_PROGRESS` with a stopped agent: the question is answered.
 func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) {
 	id := whichRepoID(is.Ref)
+	r.Backoff.Forget(triageKey(id))
 	t, ok := r.byID[id]
 	if !ok {
 		return

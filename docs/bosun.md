@@ -472,8 +472,10 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
 - holds back the runs that would resolve to it: picks, batches and unblocks, each tier
   resolved as the worklog's dispatch resolves it ([quota](#quota)), a record's last channel
   included, in the environment the project names, if any. The pass says so once per tick. The harness's siblings are not tried in its place,
-  and work that resolves to another harness goes on. A triage is never held: its agent works in
-  the project's session, unsandboxed, and starts nothing a preflight checks.
+  and work that resolves to another harness goes on. A triage is never held: the check is of the
+  sandboxed launch, whereas a triage agent works unsandboxed in the project's session and starts in
+  the project's shell, with that shell's `PATH`; if its program is missing there, the spawn fails
+  and raises the `triage` [event](#events).
 
 A harness is checked once for the projects with no environment, named or by default, by its `sandbox` key, and once in each
 `playpen`, `vm` or `container` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
@@ -1142,7 +1144,7 @@ reconcile leaves it alone:
    `refresh` closes its tab once the record is `DONE` or `DROPPED`, and while its agent runs
    (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds one slot of the global cap
    and one of its project's; starting it needs a global slot, not a project's, and the item is
-   retried if its dispatch failed.
+   retried with [backoff](#backoff) if its dispatch failed.
 2. When the issue has `needs-info`, the pass moves the item to `WAITING` with the summary
    `question: which repo?` (creating it there if the note has none), so `attention` lists it for
    the developer. This is a note write, not a dispatch, so the caps do not hold it back.
@@ -1468,7 +1470,7 @@ picks become due on the next tick (a project with two consecutive distinct pick 
 probes one pick per tick, and a repeatedly-failing non-objective retry still ranks after untried
 and first-retry candidates).
 
-A [triage whose agent failed to start](#order-and-starts), and a [failed implement pick](#caps)
+A [triage whose agent failed to start](#order-and-starts) (an [unresolved Linear issue's triage](#a-linear-issue-with-no-repo) included), and a [failed implement pick](#caps)
 (each issue of a failed batch included), are backed off in the same file: the first wait is
 twice the tick interval (capped by `[backoff] max`), doubling up to `[backoff] max`, so when
 `max` exceeds the tick the next tick leaves it, and being active does not shorten it. A successful
