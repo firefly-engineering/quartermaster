@@ -20,6 +20,15 @@ test:
     wait "$rest" || status=1
     exit $status
 
+# The suite where /usr/bin holds only env and /bin only sh, as on NixOS (nix/bare-host.nix).
+# -count=1: Go's test cache does not see that the directories differ, and would replay `just test`'s results.
+# No -race, which needs a C compiler and the dev shell has none; `just test` has it.
+# The modules are fetched before, as the root has no resolver. GOFLAGS reaches the `go build` a test runs too.
+[linux]
+test-bare:
+    go mod download
+    CGO_ENABLED=0 GOPROXY=off GOFLAGS='-trimpath -buildvcs=false' bare-host gotestsum -- -count=1 ./...
+
 fmt:
     gofmt -s -w .
     treefmt
@@ -41,7 +50,7 @@ agents-check:
         exit 1
     fi
 
-# What CI runs, minus `nix flake check`.
+# What CI runs, minus `nix flake check` and, as it is for Linux only, `test-bare`.
 check: fmt-check lint agents-check test
 
 flake-check:

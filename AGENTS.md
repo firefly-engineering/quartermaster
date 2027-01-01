@@ -90,14 +90,16 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `docs/embed.go` | embeds documentation for tests that validate documented examples |
 | `readme.go` | embeds the README for the test that loads its documented example |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
-| `nix/` | package, skill bundle, home-manager module, guest and image builders for vm and container environments, and checks |
+| `nix/` | package, skill bundle, home-manager module, guest and image builders for vm and container environments, `bare-host`, and checks |
 
 ## Development
 
 - `direnv allow` or `nix develop`: the toolchain comes from toolbox (`go-toolchain`, `just`,
-  `nix-toolchain`, `vcs-toolchain`). Add tools there, not ad hoc.
+  `nix-toolchain`, `vcs-toolchain`). Add tools there, not ad hoc. The one exception is `bare-host`
+  (`nix/bare-host.nix`), on Linux: it is a script of this repo, for `just test-bare`.
 - `just check` runs fmt-check, lint and tests; `just flake-check` runs `nix flake check`.
-  CI runs both.
+  CI runs both, and `just test-bare`: the suite where `/usr/bin` holds only `env` and `/bin` only
+  `sh`. That one is for Linux only, and needs unprivileged user namespaces.
 - Every x86_64 Linux CI job uses `runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, never a
   hardcoded label. `CI_RUNNER` is a repo variable, flipped org-wide by `just ci-runner` in
   firefly-engineering/.org. macOS and arm jobs stay pinned.
@@ -136,7 +138,8 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 - No package reads the environment or cwd. `main` resolves paths and passes them down.
 - A test fixture assumes only `env` in `/usr/bin` and `sh` in `/bin`: NixOS has no more there. It names
   tools bare, writes fake scripts with `exectest.WriteScript` and scrubs a `PATH` to
-  `exectest.Path()`. CI does not catch a breach. The rule is in `go doc ./internal/exectest`.
+  `exectest.Path()`. `just test-bare` catches a breach; `just check` does not. The rule is in
+  `go doc ./internal/exectest`.
 - Every note mutation goes through the lock, check, rename and commit sequence (ADR 0006).
 - Built-in defaults stay neutral: no developer's preference (a model, a harness, a path)
   becomes a default. A personal choice lives in that developer's own config, stated in full.

@@ -2,8 +2,8 @@
 // git, rex and the like), finds the system's programs those scripts name wherever the host keeps them
 // (see Tools), and builds the scrubbed environment real git and jj children run with.
 //
-// /usr/bin and /bin hold only env and sh on NixOS, and a fixture that assumes more passes everywhere else, CI
-// included. So a fixture:
+// /usr/bin and /bin hold only env and sh on NixOS, and a fixture that assumes more passes everywhere else but
+// in `just test-bare`, which CI runs. So a fixture:
 //   - names a tool bare, cat and never /bin/cat, and adds one it is the first to use to Tools;
 //   - writes a fake that is a script with WriteScript, which has it find Tools whatever its PATH;
 //   - scrubs the PATH of anything else that runs Tools to Path(), and not to /usr/bin:/bin.

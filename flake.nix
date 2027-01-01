@@ -113,7 +113,9 @@
               # Its treefmt is the flake's formatter (toolbox's nixfmt-tree): `just fmt` calls it.
               tb.nix-toolchain
               tb.vcs-toolchain
-            ];
+            ]
+            # What `just test-bare` runs the tests in.
+            ++ nixpkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux (pkgs.callPackage ./nix/bare-host.nix { });
           };
         }
       );
