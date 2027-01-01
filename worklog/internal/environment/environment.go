@@ -36,7 +36,7 @@ type Environment interface {
 	Allows() Allows
 	// Preflight is what a launch of each configured harness named would lack, one Readiness for each,
 	// in their order: together, so that an environment looks once at what they share. It makes
-	// nothing a run uses, and what it waits on is bounded.
+	// nothing for a run, though it may keep an answer that a launch reads again, and what it waits on is bounded.
 	Preflight(ctx context.Context, harnesses ...string) []Readiness
 	// ReadyFor is nil when an agent on harness can be prepared in checkout c, as far as c's project
 	// goes, and a *NotReadyError when the developer must prepare the environment for it first. It is asked

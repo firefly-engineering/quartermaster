@@ -58,14 +58,14 @@ without it, stop and say so: never edit a record or the journal by hand instead.
 | `task_dispatch` | `dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
 | `dashboard` | `dashboard` | write Obsidian's `Work items.base` and `Dashboard.md`, once per vault: `refresh` then keeps the parts the user has not edited up to date, and its `warnings` name the others; refused when the `obsidian` surface is off |
 | `migrate` | `migrate` | a one-off: turn the open work of a note of the old layout into records |
-| `preflight` | `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
+| `preflight` | `preflight` | check that each sandboxed harness can be launched on this process's `PATH`, and what each configured machine lacks; one line per thing missing, and a warning for a program that is a script or whose needs of the nix store are not known. On another machine, a script that runs what its launch does not grant is a failure. It asks nix what a program in its store needs, and keeps the answer in the state directory |
 | `claim` | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
 | `profile` | `profile` | read what bosun works on first: a profile of the config, `none`, or `off` (it starts nothing new); set it only when the user asks |
 | `view` | `view` | read whose records the dashboard shows: a profile's projects, or `none`, every one; apart from `profile`, and `attention` ignores it; set it only when the user asks |
 | `private_task` | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 | `ticket` | `ticket` | read a Jira ticket, comment on it, label it or close it; see [Jira tickets](#jira-tickets) |
 
-`attention`, `day_read`, `record_read` and `preflight` write nothing, so they commit nothing. The user
+`attention`, `day_read`, `record_read` and `preflight` write nothing in the vault, so they commit nothing. The user
 reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (a pane with a `pane_machine`: `--machine <pane_machine>`; `--back`
 returns); `jump` is a command for the user, not a tool.
 

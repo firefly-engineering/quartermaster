@@ -171,6 +171,12 @@ func (b boundary) located(ctx context.Context) (boundary, error) {
 	return b, nil
 }
 
+// noNix reports whether b's machine has a table that does not declare nix, which is then not asked what a program needs.
+func (b boundary) noNix() bool {
+	name := cmp.Or(b.on, b.cfg.MainMachine())
+	return name != "" && !b.cfg.Declares(name, environment.NeedNix)
+}
+
 // noStoreThere is why no run on another machine is a workspace of its project's.
 const noStoreThere = "a run on another machine cannot share the project's store"
 
@@ -191,7 +197,7 @@ func (b boundary) Allows() environment.Allows {
 	return a
 }
 
-// Preflight implements environment.Environment: Preflight's lines, the state directories, without
+// Preflight implements environment.Environment: the lines of lacks, the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer, and the harness's toolchain on a machine that
 // declares it, this one only when there is another: a config with no other machine is checked as it was.
 func (b boundary) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
@@ -202,11 +208,12 @@ func (b boundary) Preflight(ctx context.Context, harnesses ...string) []environm
 		return b.preflightThere(ctx, harnesses)
 	}
 	out := make([]environment.Readiness, len(harnesses))
+	here := b.programsHere(ctx)
 	for i, harness := range harnesses {
 		if !b.cfg.Boxable(harness) {
 			continue
 		}
-		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
+		failures, warnings := lacks(b.cfg, b.command, "", harness, here, here)
 		if b.p.Dir == "" || b.p.Agents == "" {
 			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
 		}
@@ -245,7 +252,7 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 	}
 	a := b.there()
 	err := a.within(ctx, machine.StepWait, func(ctx context.Context) error {
-		launch, err := programsOn(ctx, a.m, names)
+		launch, err := b.programsOn(ctx, names)
 		if err != nil {
 			return err
 		}
@@ -257,8 +264,9 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 		if err != nil {
 			return err
 		}
+		here := b.programsHere(ctx)
 		for i, h := range boxable {
-			failures, warnings := lacks(b.cfg, b.command, b.on, h, launch, programsHere(b.p.Host.Env))
+			failures, warnings := lacks(b.cfg, b.command, b.on, h, launch, here)
 			toolchain, err := b.lacksToolchain(ctx, b.on, h)
 			if err != nil {
 				return err
@@ -467,7 +475,7 @@ func (b boundary) run(r environment.Run) Run {
 	run := Run{
 		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
 		Program: program, Args: r.Args, Account: account, GitHubMinter: name,
-		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: toolchain,
+		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: toolchain, NoNix: b.noNix(),
 		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
 	}
 	if r.Review {

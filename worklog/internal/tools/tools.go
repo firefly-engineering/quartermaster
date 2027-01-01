@@ -353,8 +353,8 @@ func All(d Deps) []Tool {
 			Description: "Check, on this process's PATH, that each sandboxed harness can be launched: its program " +
 				"nix, playpen.command and its account's minters. For a vm environment, that tart and its base are there, and for a container environment that Docker answers and is not rootless; for either, that a reviewer can start in the default playpen. " +
 				"For a GitHub identity with a github_minter of its own, that it resolves. " +
-				"It makes nothing. Returns every " +
-				"harness with one line per thing missing, and a warning when its program is a script. bosun runs it at the start of every tick.",
+				"It makes nothing, but keeps what nix says a program in its store needs. Returns every " +
+				"harness with one line per thing missing, and a warning when its program is a script or what it needs of the nix store is not known. bosun runs it at the start of every tick.",
 			Run: d.preflight,
 		},
 		Def[RecordReadInput, RecordReadOutput]{

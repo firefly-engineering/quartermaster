@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,80 +17,149 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
-// Preflight is what a sandboxed launch of harness lacks on env's PATH, one line each, none when
-// it lacks nothing: the harness's program, nix, command, the environment's playpen, and the program of each minter of its account. A program that is a `#!` script
-// is a warning, not a failure: a wrapper launches when what it runs lies under the harness's
-// sandbox_toolchain, which the script is not read to find out. It only reads files: nothing is
-// started, minted or fetched.
-func Preflight(cfg config.Config, command string, env []string, harness string) (failures, warnings []string) {
-	return lacks(cfg, command, "", harness, programsHere(env), programsHere(env))
-}
-
 // programs are those of a machine: find is the path of one by its name, or path, with an error that
-// completes "<what> ", and script reports whether the one at a path is a `#!` script.
+// completes "<what> ", head how the file at a path starts (scriptHead), real a path with no link in it, and
+// needs what the one at a path needs of the nix store.
 type programs struct {
-	find   func(name string) (string, error)
-	script func(path string) (bool, error)
+	find  func(name string) (string, error)
+	head  func(path string) ([]byte, error)
+	real  func(path string) (string, error)
+	needs func(path string) (storeNeed, error)
 }
 
-// programsHere are this machine's, on env's PATH.
-func programsHere(env []string) programs {
-	return programs{func(name string) (string, error) { return resolve(name, env) }, isScript}
+// programsHere are this machine's, on its PATH, for b's launches.
+func (b boundary) programsHere(ctx context.Context) programs {
+	find := func(name string) (string, error) { return resolve(name, b.p.Host.Env) }
+	return programs{find, headOf, b.realPath(ctx), b.needsBy(ctx, find)}
 }
 
-// programsOn are those of m, another machine, called one of names, which are looked up now. Its script asks
-// m, once for each path, for as long as ctx lasts.
-func programsOn(ctx context.Context, m machine.Machine, names []string) (programs, error) {
+// programsOn are those of b's machine, another than this one, called one of names, which are looked up now. What a
+// path is asked for is asked once, for as long as ctx lasts.
+func (b boundary) programsOn(ctx context.Context, names []string) (programs, error) {
+	m := b.p.Machine
 	paths, missing, err := machine.Locate(ctx, m, names...)
 	if err != nil {
 		return programs{}, err
 	}
-	type answer struct {
-		script bool
-		err    error
+	find := func(name string) (string, error) {
+		if why := missing[name]; why != "" {
+			return "", errors.New(why)
+		}
+		return paths[name], nil
 	}
-	asked := map[string]answer{}
-	return programs{
-		find: func(name string) (string, error) {
-			if why := missing[name]; why != "" {
-				return "", errors.New(why)
-			}
-			return paths[name], nil
-		},
-		script: func(path string) (bool, error) {
-			a, ok := asked[path]
-			if !ok {
-				head, err := m.Run(ctx, machine.Command{Program: "head", Args: []string{"-c", strconv.Itoa(len(shebang)), path}})
-				a = answer{string(head) == shebang, command.Failure("head", nil, err)}
-				asked[path] = a
-			}
-			return a.script, a.err
-		},
-	}, nil
+	head := func(path string) ([]byte, error) {
+		b, err := m.Run(ctx, machine.Command{Program: "head", Args: []string{"-c", strconv.Itoa(scriptHead), path}})
+		return b, command.Failure("head", nil, err)
+	}
+	return programs{find, once(head), once(b.realPath(ctx)), once(b.needsBy(ctx, find))}, nil
 }
 
-// lacks is Preflight of a launch on the machine called on, "" for this one, with its programs looked for in launch, and the minters', which run on this
-// machine whatever the run's is, in here.
+// realPath is machine.RealPath on b's machine.
+func (b boundary) realPath(ctx context.Context) func(string) (string, error) {
+	return func(path string) (string, error) { return machine.RealPath(ctx, b.p.machine(), path) }
+}
+
+// needsBy is b's Playpen.storeNeeds, with the nix that find finds.
+func (b boundary) needsBy(ctx context.Context, find func(string) (string, error)) func(string) (storeNeed, error) {
+	p := b.p
+	if p.Nix == "" {
+		p.Nix, _ = find("nix") // one that is missing is a failure of its own
+	}
+	return p.storeNeeds(ctx, b.noNix())
+}
+
+// once is f, asked once for each path.
+func once[T any](f func(string) (T, error)) func(string) (T, error) {
+	type answer struct {
+		value T
+		err   error
+	}
+	asked := map[string]answer{}
+	return func(path string) (T, error) {
+		a, ok := asked[path]
+		if !ok {
+			a.value, a.err = f(path)
+			asked[path] = a
+		}
+		return a.value, a.err
+	}
+}
+
+// lacks is what a sandboxed launch of harness lacks, one line each, none when it lacks nothing: the harness's program,
+// nix, command, the environment's playpen, and the program of each minter of its account. It is of a launch on the machine
+// called on, "" for this one, with its programs looked for in launch, and the minters', which run on this
+// machine whatever the run's is, in here. Nothing is started but nix, asked what a store path needs, and nothing is minted or fetched.
+//
+// A program that is a script is a warning, as what it runs must be granted too and is not all known, unless it is in the
+// nix store, whose closure is. On another machine it is a failure when it runs what neither the launch nor the system is known to
+// grant; here it stays a warning, as a devshell's closure may hold that, which only a launch knows.
 func lacks(cfg config.Config, command, on, harness string, launch, here programs) (failures, warnings []string) {
-	program, _ := cfg.Sandboxed(on, harness)
-	toolchain := "the harness's sandbox_toolchain"
+	program, toolchain := cfg.Sandboxed(on, harness)
+	key := "the harness's sandbox_toolchain"
 	if on != "" {
-		toolchain += " for machine " + on
+		key += " for machine " + on
+	}
+	fail := func(format string, args ...any) {
+		failures = append(failures, "harness "+harness+": "+fmt.Sprintf(format, args...))
+	}
+	warn := func(format string, args ...any) {
+		warnings = append(warnings, "harness "+harness+": "+fmt.Sprintf(format, args...))
 	}
 	need := func(in programs, what, name string) (string, bool) {
 		path, err := in.find(name)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("harness %s: %s %v", harness, what, err))
+			fail("%s %v", what, err)
 			return "", false
 		}
 		return path, true
 	}
 	if exe, ok := need(launch, "program", program); ok {
-		switch script, err := launch.script(exe); {
+		granted := append([]string{exe}, toolchain...)
+		var its storeNeed
+		for i, path := range slices.Clone(granted) {
+			n, err := launch.needs(path)
+			if err != nil {
+				fail("what %s needs of the nix store cannot be asked: %v", path, err)
+				continue
+			}
+			if n.unknown != nil {
+				warn("what %s needs of the nix store is not known, and must lie under %s, or the launch is refused: %v", path, key, n.unknown)
+			}
+			if granted = append(granted, n.paths...); n.real != "" {
+				granted = append(granted, n.real) // playpen follows the links of what it grants
+			}
+			if i == 0 {
+				its = n
+			}
+		}
+		head, err := launch.head(exe)
+		runs := scriptRuns(head)
+		ungranted := slices.DeleteFunc(slices.Clone(runs), func(path string) bool {
+			if under(path, slices.Concat(granted, systemDirs)) {
+				return true
+			}
+			real, err := launch.real(path) // by the links that lead to it
+			return err != nil && !errors.Is(err, fs.ErrNotExist) || under(real, granted)
+		})
+		switch {
 		case err != nil:
-			failures = append(failures, fmt.Sprintf("harness %s: program %s cannot be read: %v", harness, exe, err))
-		case script:
-			warnings = append(warnings, fmt.Sprintf("harness %s: program %s is a script: what it runs must lie under %s, or the launch is refused", harness, exe, toolchain))
+			fail("program %s cannot be read: %v", exe, err)
+		case !strings.HasPrefix(string(head), shebang):
+		case len(ungranted) > 0 && on != "":
+			for _, path := range ungranted {
+				if its.unknown != nil && strings.HasPrefix(path, storeDir) { // its closure is likely to hold it
+					mend := "have the nix store of machine " + on + " answer"
+					if errors.Is(its.unknown, errNoNix) {
+						mend = "add nix to the capabilities of machine " + on
+					}
+					fail("program %s is a script that runs %s, which is not granted, as what the program needs of the nix store is not known (%v): %s, or name the path in %s",
+						exe, path, its.unknown, mend, key)
+					continue
+				}
+				fail("program %s is a script that runs %s, which the launch does not grant: name it in %s", exe, path, key)
+			}
+		case !its.inStore() || its.unknown != nil || len(ungranted) > 0:
+			warn("program %s is a script: what it runs must lie under %s, or the launch is refused", exe, key)
 		}
 	}
 	need(launch, "tool", "nix")
@@ -142,22 +212,12 @@ func resolve(name string, env []string) (string, error) {
 	return name, nil
 }
 
-// shebang is what a script starts with.
-const shebang = "#!"
-
-// isScript reports whether the file at path, symlinks followed, starts with shebang.
-func isScript(path string) (bool, error) {
+// headOf is how the file at path, symlinks followed, starts: its first scriptHead bytes at most.
+func headOf(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var head [len(shebang)]byte
-	switch _, err := io.ReadFull(f, head[:]); {
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	return string(head[:]) == shebang, nil
+	return io.ReadAll(io.LimitReader(f, scriptHead))
 }

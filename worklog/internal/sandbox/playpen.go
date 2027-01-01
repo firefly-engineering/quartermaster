@@ -25,6 +25,7 @@
 // store, macOS only; agy.go runs antigravity on playpen's session phantom (its five routes, the
 // generated launch wrapper that writes the phantom into agy's login file, the removal of a login
 // an earlier version kept, and Lock, one launch of a profile at a time until its first status);
+// needs.go asks the nix store what a program needs, which a launch is granted too, and reads what a script runs;
 // preflight.go checks what a playpen launch lacks on the PATH of the run's machine, and of its minters on
 // this one's, reached through the environment's
 // Preflight (dispatch.launch runs it before starting any new agent—a fresh dispatch, a rework, a
@@ -116,6 +117,9 @@ type Run struct {
 	Harness, AccountName string
 	// Toolchain is the harness's sandbox_toolchain, granted read-only beside its program.
 	Toolchain []string
+	// NoNix is true when the run's machine declares no nix: what Program and Toolchain need of its store is then
+	// not asked (storeNeeds).
+	NoNix bool
 	// Devshells is the project's sandbox_devshell key as flake references (config.DevshellRefs),
 	// which win over its own flake; Library is the developer's [sandbox_devshell] table, which a
 	// project with neither picks from by the markers at its trunk's root (devshells).
@@ -274,6 +278,16 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			if gitConfig, err = writeGitConfig(ctx, m, filepath.Join(given, "gitconfig"), name, email); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if r.Contained == nil {
+		needs := p.storeNeeds(ctx, r.NoNix)
+		for _, path := range append([]string{exe}, r.Toolchain...) {
+			n, err := needs(path) // one that is not known, preflight says
+			if err != nil {
+				return nil, fmt.Errorf("asking what %s needs of the nix store: %w", path, err)
+			}
+			cl = cl.union(closureOf{Paths: n.paths})
 		}
 	}
 	launch, wrapDir := exe, ""
@@ -616,14 +630,19 @@ func (p Playpen) realise(ctx context.Context, flake, cache, root string) (closur
 	if cache == "" {
 		return c, nil
 	}
+	return c, p.keep(ctx, cache, c)
+}
+
+// keep writes c to the file cache, as kept reads it.
+func (p Playpen) keep(ctx context.Context, cache string, c closureOf) error {
 	b, err := json.Marshal(c)
 	if err != nil {
-		return closureOf{}, err
+		return err
 	}
 	if err := machine.MkdirAll(ctx, p.machine(), filepath.Dir(cache)); err != nil {
-		return closureOf{}, err
+		return err
 	}
-	return c, p.machine().WriteFile(ctx, cache, b, 0o644)
+	return p.machine().WriteFile(ctx, cache, b, 0o644)
 }
 
 // ownFlake is the trunk of r's project and its flake.lock; ok is false when none of r's devshells is the
@@ -935,8 +954,8 @@ func (r Run) roots(ctx context.Context, m machine.Machine) ([]root, error) {
 }
 
 // policy is the policy of run r under profile name: the directories granted (Run.roots), the run's
-// checkout with the main checkout's store when the run is a workspace of it, the closure c, empty for a
-// reviewer, the harness's executable exe, its extra toolchain and the generated identity configs
+// checkout with the main checkout's store when the run is a workspace of it, the closure c, of the devshells, none for a
+// reviewer, and of what the program and its toolchain need of the nix store, the harness's executable exe, its extra toolchain and the generated identity configs
 // as the toolchain, a shared home area, the environment, and the model-API and GitHub routes with
 // the account's minters, or those of r.Tokens (Run.authenticated). gitConfig is empty for a jj project, leaving its policy unchanged. A
 // reviewer's has neither identity config, both empty, and no GitHub route: it reads the run as
@@ -953,7 +972,9 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 	if r.Contained == nil {
 		toolchain = append(toolchain, root{Path: exe})
 		for _, p := range r.Toolchain {
-			toolchain = append(toolchain, root{Path: p})
+			if !slices.Contains(c.Paths, p) {
+				toolchain = append(toolchain, root{Path: p})
+			}
 		}
 	}
 	if wrapDir != "" {

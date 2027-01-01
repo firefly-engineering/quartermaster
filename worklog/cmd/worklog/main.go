@@ -469,8 +469,8 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
 // that each sandboxed harness can be launched (environment.Environment.Preflight), and that each configured
 // machine answers and has what it declares, and that the github_minter of each identity in use is there, prints one line per thing
-// missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
-// state directory or checkout.
+// missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault
+// or checkout; of the state directory, only what a nix store said a program needs is read and kept.
 func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -498,6 +498,9 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		for _, line := range p.Failures {
 			_, _ = fmt.Fprintf(stdout, "machine %s: %s\n", p.Machine, line)
 			code = 1
+		}
+		for _, line := range p.Warnings {
+			_, _ = fmt.Fprintf(stdout, "warning: machine %s: %s\n", p.Machine, line)
 		}
 	}
 	for _, p := range tools.PreflightIdentities(cfg, ht.Env) {
