@@ -2,6 +2,8 @@
 # only sh, as on NixOS: a test fixture that assumes more fails there (the rule is in `go doc
 # ./internal/exectest`). The command sees nothing of the host's but the nix store, /etc, the directory it
 # starts in and Go's caches; its PATH is the caller's, of which only what is in the store is left.
+# /run/current-system/sw/bin, where NixOS keeps the system's programs, holds coreutils: the worklog looks
+# there itself (NixOSPath in worklog/internal/machine), and exectest.Path does not name it.
 # It fails, and runs nothing, when it cannot set that up.
 {
   writeShellApplication,
@@ -44,6 +46,7 @@ writeShellApplication {
       --ro-bind /etc /etc \
       --symlink ${bash}/bin/sh /bin/sh \
       --symlink ${coreutils}/bin/env /usr/bin/env \
+      --symlink ${coreutils}/bin /run/current-system/sw/bin \
       --symlink ${openssh}/bin/ssh-keygen /signing/ssh-keygen \
       --bind "$tmp" /tmp \
       --bind "$gocache" "$gocache" \
