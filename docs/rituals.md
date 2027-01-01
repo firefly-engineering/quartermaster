@@ -13,10 +13,10 @@ the item's summary, so each script below prints a one-line reason on stderr when
 
 A check runs with the `PATH` of the timer that runs `bosun tick`, not your shell's: the
 home-manager profile's `bin`, then the `extraPath` entries of `programs.quartermaster.bosun`,
-then `/usr/bin:/bin:/usr/sbin:/sbin` ([bosun packaging](bosun.md#packaging)). A tool installed
-elsewhere, Homebrew's `/opt/homebrew/bin` for instance, must be added to `extraPath`, or the
-check reads as due with `command not found` (exit non-zero means due) and bosun holds the
-dispatches its scope covers.
+then `/usr/bin:/bin:/usr/sbin:/sbin` and NixOS's `/run/current-system/sw/bin`
+([bosun packaging](bosun.md#packaging)). A tool installed elsewhere, Homebrew's
+`/opt/homebrew/bin` for instance, must be added to `extraPath`, or the check reads as due with
+`command not found` (exit non-zero means due) and bosun holds the dispatches its scope covers.
 
 ## Claude Code
 

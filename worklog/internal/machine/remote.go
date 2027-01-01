@@ -51,7 +51,7 @@ import (
 // --no-fs). That server's --max-panes, 64 a window unless set, bounds the commands at once there, of all
 // processes together: one less than it, for the pane that stays. One more fails with rex's error.
 func Remote(c rex.Client, host, temp, lock string, leftBehind func(error)) Machine {
-	return remote{host: host, client: c.On(host), temp: temp, lock: lock, leftBehind: leftBehind}
+	return remote{host: host, client: c.On(host), temp: temp, lock: lock, leftBehind: leftBehind, system: systemPath}
 }
 
 // Session is the label of the rex session commands run in, made when there is none. A project's tabs
@@ -68,6 +68,7 @@ type remote struct {
 	host, temp, lock string
 	client           rex.Client
 	leftBehind       func(error)
+	system           []string // systemPath
 }
 
 // Rex implements Machine.
@@ -88,20 +89,22 @@ const (
 
 // script runs the command of the directory $1: `take` keeps one output, its first $2 bytes when $2
 // is not 0, and drains the rest. File descriptor 3 carries standard error past the first pipe.
-const script = `d=$1 max=$2
+// The command gets the PATH the script was given, and not the system's directories the script adds for itself.
+const script = `d=$1 max=$2 path=$PATH
+` + findPrograms + `
 mkdir "$d/result" || exit 1
 take() {
 	if [ "$max" = 0 ]; then cat; else head -c "$max"; cat >/dev/null; fi
 }
 {
-	{ /bin/sh "$d/command" "$d" "$PATH" <"$d/stdin" 2>&3 3>&-; echo $? >"$d/status"; } | take >"$d/result/stdout"
+	{ PATH=$path /bin/sh "$d/command" "$d" "$path" <"$d/stdin" 2>&3 3>&-; echo $? >"$d/status"; } | take >"$d/result/stdout"
 } 3>&1 | take >"$d/result/stderr"
 mv "$d/status" "$d/result/status"
 `
 
 // Run implements Machine.
 func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
-	text, err := commandText(c)
+	text, err := commandText(c, r.system)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +138,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 		}
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanWait)
 		defer cancel()
-		if e := r.runBeside(clean, &pane, []string{"/bin/sh", "-c", `rm -rf "$HOME/$1"`, "sh", name}); e != nil {
+		if e := r.runBeside(clean, &pane, []string{"/bin/sh", "-c", findPrograms + `; rm -rf "$HOME/$1"`, "sh", name}); e != nil {
 			left = fmt.Errorf("~/%s is left on %s: %w", name, r.host, e)
 		}
 	}()
@@ -203,12 +206,13 @@ func outcome(c Command, dir string) ([]byte, error) {
 	return Outcome(c, stdout, stderr, code)
 }
 
-// commandText is the script that becomes c, given its directory and the script's PATH. It first
-// removes itself and the input, both open by then, and leaves why it cannot become c in unstarted.
+// commandText is the script that becomes c, given its directory and the script's PATH; system is
+// where its program is looked up after that. It first removes itself and the input, both open by then,
+// and leaves why it cannot become c in unstarted.
 //
 // With an environment of its own, the first shell runs a second under an empty one. What a shell
 // sets by itself is unset again, but for `_`, which some set as they exec.
-func commandText(c Command) (string, error) {
+func commandText(c Command, system []string) (string, error) {
 	if c.Program == "" || strings.HasPrefix(c.Program, "-") {
 		return "", fmt.Errorf("%q is not a program", c.Program)
 	}
@@ -225,7 +229,7 @@ func commandText(c Command) (string, error) {
 	if c.Env != nil {
 		path = Quote(command.PathOf(c.Env))
 	}
-	b.WriteString("rm -f \"$0\" \"$1/stdin\"\n")
+	b.WriteString("(" + findPrograms + "; rm -f \"$0\" \"$1/stdin\")\n")
 	b.WriteString("fail() { printf '%s\\n' \"$2\" >\"$1/result/unstarted\"; exit 127; }\n")
 	if c.Dir != "" {
 		dir := Quote(c.Dir)
@@ -239,7 +243,7 @@ func commandText(c Command) (string, error) {
 		fmt.Fprintf(&b, "{ [ -f %[1]s ] && [ -x %[1]s ]; } || fail \"$1\" %[2]s\nset -- \"$1\" %[1]s\n", Quote(c.Program), Quote("no program "+c.Program))
 	} else {
 		fmt.Fprintf(&b, "set -- \"$1\" \"$(%s\n)\"\n[ -n \"$2\" ] || fail \"$1\" %s\n",
-			fmt.Sprintf(lookUpScript, path, Quote(c.Program), " "+strings.Join(systemPath, " ")), Quote(command.NotFound(c.Program).Error()))
+			fmt.Sprintf(lookUpScript, path, Quote(c.Program), " "+strings.Join(system, " ")), Quote(command.NotFound(c.Program).Error()))
 	}
 	if c.Env != nil {
 		b.WriteString("unset PATH PWD OLDPWD SHLVL\n")
@@ -393,7 +397,7 @@ const exitDirectory = 68
 
 // makeWayScript readies $1 for a copy: rex cp would put it in a directory that is there, or merge the
 // two, and call it done, and would write through a link.
-var makeWayScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin
+var makeWayScript = fmt.Sprintf(findPrograms+`
 if [ -d "$1" ]; then exit %d; fi
 if [ -L "$1" ]; then exec rm -f -- "$1"; fi`, exitDirectory)
 
@@ -434,7 +438,8 @@ func (r remote) WriteFile(ctx context.Context, path string, data []byte, perm fs
 }
 
 // readScript writes the first $2 bytes of the file $1. rex cp has no bound of its own.
-var readScript = fmt.Sprintf(`if [ -L "$1" ]; then exit %[2]d; fi
+var readScript = fmt.Sprintf(findPrograms+`
+if [ -L "$1" ]; then exit %[2]d; fi
 if [ ! -e "$1" ]; then exit %[1]d; fi
 if [ ! -f "$1" ]; then exit %[2]d; fi
 exec head -c "$2" <"$1"`, ExitMissing, ExitNotRegular)

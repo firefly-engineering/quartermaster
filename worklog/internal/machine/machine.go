@@ -94,7 +94,7 @@ var (
 
 // MkdirScript is the script of the sh that MkdirAll runs, given the path. The mode of mkdir's -m would
 // not be the parents'.
-const MkdirScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin; umask g-w,o-w; exec mkdir -p -- "$1"`
+const MkdirScript = findPrograms + `; umask g-w,o-w; exec mkdir -p -- "$1"`
 
 // MkdirAll makes the directory path on m, and its parents, unless it is there, none of which others
 // than its user can write.
@@ -135,7 +135,7 @@ func Within(ctx context.Context, name string, wait time.Duration, do func(contex
 
 // RenameScript is the script of the sh that Rename runs, given the paths. A mv to a directory that is
 // there would move into it.
-const RenameScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+const RenameScript = findPrograms + `
 if [ -e "$2" ] || [ -L "$2" ]; then printf '%s is there already\n' "$2" >&2; exit 1; fi
 exec mv -- "$1" "$2"`
 
@@ -150,7 +150,7 @@ func Rename(ctx context.Context, m Machine, from, to string) error {
 }
 
 // ReplaceScript is the script of the sh that Replace runs, given the paths.
-const ReplaceScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+const ReplaceScript = findPrograms + `
 if [ -d "$2" ]; then printf '%s is a directory\n' "$2" >&2; exit 1; fi
 exec mv -f -- "$1" "$2"`
 
@@ -176,7 +176,7 @@ type Facts struct {
 
 // FactsScript is the script of the sh that FactsOf runs: a line each for two directories, "" for one not
 // set, the kernel's name and the processor's.
-const FactsScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+const FactsScript = findPrograms + `
 printf '%s\n' "$XDG_STATE_HOME" "$HOME" && uname -s && uname -m`
 
 // FactsOf asks m for its Facts.
@@ -240,7 +240,7 @@ func (f Found) Leads() bool { return f.Dir || f.File || f.Other }
 // LookScript is the script of the sh that Look runs, given the paths: a line of two letters for each.
 // A link that seems to lead to nothing is told from one to what cannot be reached by the nearest
 // directory above its target that is there.
-const LookScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+const LookScript = findPrograms + `
 for p; do
 	l=-; if [ -L "$p" ]; then l=l; fi
 	if [ -d "$p" ]; then k=d; elif [ -f "$p" ]; then k=f; elif [ -e "$p" ]; then k=o; else k=-; fi
@@ -303,7 +303,7 @@ func Dirs(ctx context.Context, m Machine, path string) ([]string, error) {
 }
 
 // MkdirInScript is the script of the sh that MkdirIn runs, given the mode, the root and the names.
-const MkdirInScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin; mode=$1 d=$2; shift 2
+const MkdirInScript = findPrograms + `; mode=$1 d=$2; shift 2
 for n; do
 	d=$d/$n
 	if [ ! -L "$d" ] && [ ! -e "$d" ]; then mkdir -m "$mode" -- "$d"; fi
@@ -322,7 +322,7 @@ func MkdirIn(ctx context.Context, m Machine, root string, perm fs.FileMode, name
 
 // RealPathScript is the script of the sh that RealPath runs, given the path. A link that is not to a directory is
 // followed by hand, as few systems have a program for it in common.
-var RealPathScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin; p=$1 n=0
+var RealPathScript = fmt.Sprintf(findPrograms+`; p=$1 n=0
 while [ ! -d "$p" ]; do
 	if [ ! -L "$p" ]; then
 		if [ ! -e "$p" ]; then exit %d; fi
@@ -357,7 +357,7 @@ const (
 // name, the private directory, the path in that for the file, and how many bytes to write. What it is in
 // once it has entered the directory is a directory of the root's, whatever is put in its place after, and
 // the hard link is to what is at the name then, a link itself included, where no agent can change which.
-var TakeScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin
+var TakeScript = fmt.Sprintf(findPrograms+`
 cd -P -- "$1" 2>/dev/null && at=$(pwd -P) || exit %[1]d
 if [ -L "./$2" ]; then exit %[3]d; fi
 cd -P -- "./$2" 2>/dev/null || exit %[1]d
