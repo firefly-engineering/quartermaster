@@ -2130,8 +2130,7 @@ alone, not `prompt_send`'s. Then, in one switch:
    takes no prompt about any other record, so no other send picks it. A send the developer makes
    picks its agent as above, and may also pick the record's own triage agent.
 4. With no available agent, none at all or only busy ones of the harness, spawn one of the
-   harness. In a workspace step 1 just created, it takes the workspace's initial shell pane;
-   in any other, a new tab (`rex window new --focus=false`) in the workspace, its cwd at the
+   harness in a new tab (`rex window new --focus=false`) of the workspace, its cwd at the
    checkout, labelled with the agent's name. Then it starts the agent in the pane: it labels
    the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`; `<args>` the harness's `args` followed by the channel's) into
    the pane's shell as one line, each word single-quoted unless plainly safe, and presses
@@ -2151,9 +2150,7 @@ alone, not `prompt_send`'s. Then, in one switch:
    agent does not take its prompt or the claim cannot be written. A spawn that fails is an error. A start that
    is given up on closes the pane it was typed into, which the send opened, and its tab, unless
    the tab holds another pane too, which stays and is named; so a `fresh` dispatch's and a
-   reviewer's (§9.2). A workspace the tool created is not closed by it: closing a workspace's last
-   tab (`session.close_window`) leaves the workspace empty in rex, with no tabs and no bare
-   shell, so a later send or run finds it by its label. A pane that was there before is never closed.
+   reviewer's (§9.2). A workspace the tool created is not closed by it (§9.2 step 4). A pane that was there before is never closed.
 5. Paste the text into the agent's pane (`block.event`) and press Enter (`rex send-key`),
    with no shell in between, the text ending with the closing line the skill relies on
    (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
@@ -2284,19 +2281,20 @@ The **project's workspace** is resolved at use, from rex's live state, the first
    there is an error naming both and asking for an override;
 3. the workspace labelled with the repo's name (`session.list`);
 4. none of these: create one, labelled with the `workspace` override when set, else the
-   repo's name, so step 1 or 3 finds it next time. A `session` send and `workspace_open` run
-   `rex new <label> -c <checkout>`, which shows the workspace in no app and whose initial shell
-   pane a session spawn takes. A `fresh` run (on this machine or another) and a review tab
-   (`worklog review`) open a tab of their own, so they create the workspace with no initial
-   tab (`session.create`), making their tab its first and only tab with no bare shell
-   beside it. A workspace that existed before is never touched: none of its tabs is closed. A
-   set override labelling no workspace creates one with that label. A missing checkout is an
-   error, and nothing is cloned. Panes of two workspaces in the checkout stay step 2's error:
-   a third workspace would not settle it. Nothing locks against two concurrent resolves each
-   creating one; the next resolve reports both as duplicate workspaces. The tool never closes
-   a workspace it created; when a run's tab closes and leaves the workspace with no tabs,
-   `session.close_window` keeps the workspace empty with no tabs and no bare shell, and the
-   next run reuses it by its label.
+   repo's name, so step 1 or 3 finds it next time. Sends, `fresh` runs (on this machine or
+   another) and review tabs (`worklog review`) open a tab of their own, so they create the
+   workspace with no initial tab (`session.create`), making their tab its first and only tab
+   with no bare shell beside it; `workspace_open` alone runs `rex new <label> -c <checkout>`
+   (showing the workspace in no app), so the project's shell starts there. A workspace that
+   existed before is never touched: none of its tabs is closed. A set override labelling no
+   workspace creates one with that label. A missing checkout is an error, and nothing is
+   cloned. Panes of two workspaces in the checkout stay step 2's error: a third workspace would
+   not settle it. Nothing locks against two concurrent resolves each creating one; the next
+   resolve reports both as duplicate workspaces. The tool never closes a workspace it created;
+   whenever a workspace's last tab closes — by `session.close_window`, by closing its pane
+   (`block.close`), or when a tab's program exits (as a review tab opened without `--keep-open`)
+   — rex keeps the workspace empty with no tabs and no bare shell, and a later send or run reuses
+   it by its label.
 
 A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 (§9.1).
@@ -2412,7 +2410,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        which ends it. The `--max-panes` of the rex server there, 64 a window by default, bounds how many run at once.
      - **The project's workspace there** is found by its label (the `workspace` override, else the repo's name) and created empty
        (`session.create`, no initial tab) when there is none, so a run's tab is its first and only tab; an existing workspace's tabs
-       are left alone. Closing the run's tab when no other remains leaves the workspace empty with no bare shell.
+       are left alone, and an emptied workspace stays empty as in the project's workspace resolution above (step 4).
      - **The checkout** is always a clone of its own, whatever the project's `sandbox_checkout`. A git bundle of
        trunk's history, and nothing else of the project's store, is made here, copied there and fetched into a new
        repository, whose `origin` is the same HTTPS URL as a sandboxed clone's, with any user or password taken out of

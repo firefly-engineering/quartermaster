@@ -984,7 +984,7 @@ func TestProjectWorkspace(t *testing.T) {
 				}
 			})
 			projects := config.Projects{Root: "/src", Repos: map[string]config.Project{c.repo: c.override}}
-			got, _, err := send.ProjectWorkspace(context.Background(), f.Client(), projects, c.repo)
+			got, err := send.ProjectWorkspace(context.Background(), f.Client(), projects, c.repo)
 			if c.want == "" {
 				if err == nil {
 					t.Fatalf("got %+v, want an error", got)

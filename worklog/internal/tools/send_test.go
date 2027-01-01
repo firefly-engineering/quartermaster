@@ -314,9 +314,9 @@ func TestTaskDispatchSession(t *testing.T) {
 }
 
 // TestPromptSendToRepo resolves a block's to=owner/repo through the project's workspace
-// (spec §9.2): one found is sent to as a label's is, and with none, one is created at the
-// checkout, labelled with the override or the repo's name, without focus, and the spawn takes
-// its initial shell pane rather than a new tab.
+// (spec §9.2): one found is sent to as a label's is, and with none, an empty workspace is created
+// labelled with the override or the repo's name, and the spawn opens the agent's tab as its first
+// and only tab at the checkout, without focus.
 func TestPromptSendToRepo(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -329,9 +329,9 @@ func TestPromptSendToRepo(t *testing.T) {
 	}{
 		{name: "a workspace labelled with the repo's name", spaces: []rex.Workspace{{ID: "w1", Label: "web"}},
 			agents: mixed(), to: "web", pane: "w1/p6"},
-		{name: "none: created with the repo's name", create: "web", to: "web", pane: "w9/p1"},
+		{name: "none: created with the repo's name", create: "web", to: "web", pane: "w9/p10"},
 		{name: "none: created with the override", override: "site", spaces: []rex.Workspace{{ID: "w1", Label: "web"}},
-			create: "site", to: "site", pane: "w9/p1"},
+			create: "site", to: "site", pane: "w9/p10"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -357,8 +357,10 @@ func TestPromptSendToRepo(t *testing.T) {
 			calls := h.Writes()
 			want := prompt(c.pane, "/grill-with-docs https://github.com/acme/web/issues/14\n\n"+send.Closing(send.Item("session-store"), path, "", config.Flags{}))
 			if c.create != "" {
-				want = "new " + c.create + " " + checkout + "\n" + start("w9/p1", "web-claude-claude", "claude") + want +
-					"tab-label w9/t1 session-store which session store?\n"
+				want = "session.create " + c.create + "\n" +
+					"window new w9 web-claude-claude " + checkout + "\n" +
+					start("w9/p10", "web-claude-claude", "claude") + want +
+					"tab-label w9/t10 session-store which session store?\n"
 			}
 			if calls != want {
 				t.Errorf("rex got\n%s\nwant\n%s", calls, want)

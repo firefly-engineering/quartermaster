@@ -1210,9 +1210,11 @@ func TestWhichRepoStartsOwnAgent(t *testing.T) {
 	}
 }
 
-// TestWorkspaceEmptyForRunAndReview verifies ProjectWorkspaceForTab, WorkspaceElsewhere, and
-// openReview when no project workspace exists yet: each creates an empty workspace with no bare
-// shell tab, and leaves an existing workspace's tabs untouched.
+// TestWorkspaceEmptyForRunAndReview verifies ProjectWorkspace, WorkspaceElsewhere, OpenWorkspace,
+// openReview, and triage sends when no project workspace exists yet: sends, runs, and reviews
+// create an empty workspace with no bare shell tab, closeUntold closes an untold triage tab even
+// in a newly created workspace, OpenWorkspace keeps rex new's initial shell, and an existing
+// workspace's tabs are never touched.
 func TestWorkspaceEmptyForRunAndReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1220,7 +1222,7 @@ func TestWorkspaceEmptyForRunAndReview(t *testing.T) {
 		resolve func(context.Context, rex.Client, config.Projects, string) (Workspace, error)
 		needDir bool
 	}{
-		{"ProjectWorkspaceForTab", ProjectWorkspaceForTab, true},
+		{"ProjectWorkspace", ProjectWorkspace, true},
 		{"WorkspaceElsewhere", WorkspaceElsewhere, false},
 	} {
 		t.Run(tc.name+" creates an empty workspace and preserves existing ones", func(t *testing.T) {
@@ -1249,6 +1251,24 @@ func TestWorkspaceEmptyForRunAndReview(t *testing.T) {
 		})
 	}
 
+	t.Run("OpenWorkspace creates a shell once and reuses an existing workspace", func(t *testing.T) {
+		t.Parallel()
+		f := rextest.New(t)
+		checkout := t.TempDir()
+		projects := config.Projects{Repos: map[string]config.Project{"o/r": {Path: checkout}}}
+		ws, opened, err := OpenWorkspace(t.Context(), f.Client(), projects, "o/r")
+		if err != nil || !opened || ws != (Workspace{ID: "w9", Label: "r"}) {
+			t.Fatalf("first OpenWorkspace = %+v, opened=%v, err=%v", ws, opened, err)
+		}
+		if panes, err := f.Client().PaneList(t.Context()); err != nil || len(panes) != 1 || panes[0].Cwd != checkout {
+			t.Errorf("PaneList = %+v, %v; want one initial shell at %s", panes, err, checkout)
+		}
+		ws2, opened2, err := OpenWorkspace(t.Context(), f.Client(), projects, "o/r")
+		if err != nil || opened2 || ws2 != ws {
+			t.Fatalf("second OpenWorkspace = %+v, opened=%v, err=%v", ws2, opened2, err)
+		}
+	})
+
 	t.Run("openReview creates an empty workspace so only the review tab exists", func(t *testing.T) {
 		t.Parallel()
 		vault, s, f := setup(t, rex.Idle)
@@ -1265,6 +1285,37 @@ func TestWorkspaceEmptyForRunAndReview(t *testing.T) {
 		panes, err := f.Client().PaneList(t.Context())
 		if err != nil || len(panes) != 1 || panes[0].ID != got.Pane {
 			t.Errorf("PaneList = %+v, %v; want only review pane %s\nwrites:\n%s", panes, err, got.Pane, f.Writes())
+		}
+	})
+
+	t.Run("triage in a new workspace closes untold tab and leaves only the retry tab", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := setup(t, rex.Idle)
+		checkout := t.TempDir()
+		s.Config.Projects.Repos["o/trunk"] = config.Project{Path: checkout}
+		s.Unattended = true
+		f.Edit(func(st *rextest.State) {
+			st.Sessions = nil
+			st.Fail = map[string]string{"prompt": ""}
+		})
+		writeRecord(t, vault, "tri", "state: TODO\nkind: triage\ntitle: t\nrepo: o/trunk\n", "o/trunk", "/triage x")
+
+		if _, err := s.Claim(t.Context(), vault, date, "tri", "", "dispatched"); err == nil {
+			t.Fatal("expected prompt failure")
+		}
+		if panes, err := f.Client().PaneList(t.Context()); err != nil || len(panes) != 0 {
+			t.Fatalf("PaneList after failed triage prompt = %+v, %v; want 0 panes\nwrites:\n%s", panes, err, f.Writes())
+		}
+
+		// Retrying reuses the empty workspace and leaves only the new triage tab.
+		f.Edit(func(st *rextest.State) { st.Fail = nil })
+		got, err := s.Claim(t.Context(), vault, date, "tri", "", "dispatched")
+		if err != nil {
+			t.Fatalf("retry Claim = %v", err)
+		}
+		panes, err := f.Client().PaneList(t.Context())
+		if err != nil || len(panes) != 1 || panes[0].ID != got.Pane {
+			t.Errorf("PaneList after retry = %+v, %v; want only triage pane %s\nwrites:\n%s", panes, err, got.Pane, f.Writes())
 		}
 	})
 }

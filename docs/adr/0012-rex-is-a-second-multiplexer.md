@@ -81,6 +81,9 @@ whitespace, `--` or `>`, so they fit a dispatch marker as they are.
 - **Raw `api call` for every step.** Rejected for creating sessions and windows: the raw
   layout schema needs a block flavor and options, while `rex new` and `rex window new` take a
   cwd and a label. Everything else uses `rex api call`, whose errors carry a code.
+  Amended by #845: creating a session with no initial windows (`WorkspaceCreateEmpty`) uses
+  `session.create` directly, since no block layout is passed and `rex new` would leave an
+  unused shell window beside the tab opened next.
 
 ## Consequences
 
