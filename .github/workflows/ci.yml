@@ -71,3 +71,34 @@ jobs:
           GOCACHEPROG: ""
           GOCACHE: ${{ runner.temp }}/go-build
           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint
+
+  # The tests where /usr/bin holds only env and /bin only sh, as on NixOS: a fixture that assumes more
+  # passes `just check` on this runner.
+  bare:
+    name: just test-bare
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/nix-installer-action@v22
+        with:
+          extra-conf: |
+            extra-substituters = https://firefly-toolbox.cachix.org
+            extra-trusted-public-keys = firefly-toolbox.cachix.org-1:4RgCoc0+CS7QhRarG109VmWlnlYi+rQ5JYrCsRP5aK8=
+      # Reads the dev shell that the `check` job pushes.
+      - uses: firefly-engineering/nix-cache/substituter@main
+      # Go's build cache only, in effect: the recipe never takes a test result from it. Its objects are
+      # not those of `just check`, which builds with -race.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/go-build
+          key: go-bare-${{ runner.os }}-${{ hashFiles('flake.lock', 'go.sum') }}-${{ github.sha }}
+          restore-keys: go-bare-${{ runner.os }}-${{ hashFiles('flake.lock', 'go.sum') }}-
+      # Ubuntu's AppArmor refuses bwrap the user namespace it needs. A kernel without the setting allows it.
+      - run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: nix develop --quiet --command just test-bare
+        env:
+          GOCACHEPROG: ""
+          GOCACHE: ${{ runner.temp }}/go-build
