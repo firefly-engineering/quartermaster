@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,23 @@ func TestRemoveVolume(t *testing.T) {
 	}
 	if err := f.Remove(t.Context(), name); err != nil {
 		t.Fatal(err)
+	}
+	if left := append(f.docker.Volumes(), f.m.Files(f.Dir)...); len(left) != 0 {
+		t.Errorf("left %q", left)
+	}
+}
+
+// A removal that was given up on leaves no record, as Docker may finish it with nobody there: what is left of the volume is not ready.
+func TestRemoveVolumeGivenUpOn(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	if err := f.prepare(lock1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	f.docker.Removed = cancel
+	if err := f.Remove(ctx, f.Volume("o/r", lock1)); err == nil {
+		t.Error("no error")
 	}
 	if left := append(f.docker.Volumes(), f.m.Files(f.Dir)...); len(left) != 0 {
 		t.Errorf("left %q", left)

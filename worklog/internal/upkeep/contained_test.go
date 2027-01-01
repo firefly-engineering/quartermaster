@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,7 +241,7 @@ func TestPruneContainersLastBase(t *testing.T) {
 	f.has("", nil, nil)
 }
 
-// What a container uses stays, and its time starts once it does not; so does the current volume of a project that has an open run
+// What a container uses stays, though its time goes on; so does the current volume of a project that has an open run
 // in containers, and the last one made while the current one is not.
 func TestPruneContainersKeeps(t *testing.T) {
 	t.Parallel()
@@ -266,7 +267,10 @@ func TestPruneContainersKeeps(t *testing.T) {
 	if _, err := d.store("").Machine.Run(t.Context(), machine.Command{Program: "docker", Args: []string{"rm", "--force", "run"}}); err != nil {
 		t.Fatal(err)
 	}
-	f.goes("", tag(base1), first)
+	if out := f.removes(); len(out.Removed) != 2 {
+		t.Errorf("removed %q, want what the container used", out.Removed)
+	}
+	f.has("", nil, []string{second})
 	current := f.make("", repo, lock2, base2)
 	f.goes("", second)
 
@@ -392,9 +396,168 @@ func TestPruneContainersUnlisted(t *testing.T) {
 	if err := os.Symlink(owner+"-unmounted", owner); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := f.k.Tend(t.Context(), vocab.Tend{}); err != nil || len(out.Removed)+len(f.removals) != 0 || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], owner+" in projects.root does not read") {
+	unread := func(at string) {
+		t.Helper()
+		if out, err := f.k.Tend(t.Context(), vocab.Tend{}); err != nil || len(out.Removed)+len(f.removals) != 0 || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], at+" in projects.root does not read") {
+			t.Errorf("%+v, %v", out, err)
+		}
+	}
+	unread(owner)
+	if err := errors.Join(os.Remove(owner), os.Mkdir(owner, 0o755), os.Symlink(owner+"-unmounted", filepath.Join(owner, ".github"))); err != nil {
+		t.Fatal(err)
+	}
+	unread(filepath.Join(owner, ".github"))
+}
+
+// What is of use again when its turn comes stays: by the trunk, by the configuration as it is then, or as that has the pruning off.
+func TestRemoveLooksAgain(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]func(f *docks, old string) Keeper{
+		"the lock is back": func(f *docks, _ string) Keeper { f.locks[repo] = lock1; return f.k },
+		"the base is back": func(f *docks, _ string) Keeper {
+			k := f.k
+			k.Config.Environment = map[string]config.Environment{"ship": {Kind: config.KindContainer, Base: base1}}
+			k.Contained = func(_, _, m string) (environment.Preparer, error) { return volumeOf{f, f.at[m].store(base1)}, nil }
+			return k
+		},
+		"off": func(f *docks, _ string) Keeper { k := f.k; k.Config.Prepare.Auto = false; return k },
+		"in use": func(f *docks, old string) Keeper {
+			f.at[""].Start("run", "volume="+old, "ancestor=sha256:"+base1)
+			return f.k
+		},
+		"cannot tell": func(f *docks, _ string) Keeper { f.locks[repo] = ""; return f.k },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := dockside(t)
+			old, next := f.make("", repo, lock1, base1), base2
+			if name == "the lock is back" {
+				f.locks[repo], next = lock2, base1
+			}
+			f.base(next)
+			both := []string{old, f.make("", repo, f.locks[repo], next)}
+			slices.Sort(both)
+			f.tend(nil)
+			f.now = f.now.Add(keepUnused)
+			f.tend(nil)
+			if len(f.removals) != 1 {
+				t.Fatalf("removals on %q", f.removals)
+			}
+			k := again(f, old)
+			f.k.Afresh = func() (Keeper, error) { return k, nil }
+			if f.remove() {
+				t.Error("something went")
+			}
+			if got := f.at[""].Volumes(); !slices.Equal(got, both) || !slices.Contains(f.at[""].Images(), tag(base1)) {
+				t.Errorf("volumes %q, want %q; images %q", got, both, f.at[""].Images())
+			}
+		})
+	}
+}
+
+// One that cannot be removed keeps none of the others from going, and is tried again after a while, as it is told each time.
+func TestRemoveFails(t *testing.T) {
+	t.Parallel()
+	f := dockside(t)
+	v := f.make("", repo, lock1, base1)
+	f.k.Config.Environment, f.k.Config.Projects.Environment = nil, nil
+	f.tend(nil)
+	f.now = f.now.Add(keepUnused)
+	slow := context.DeadlineExceeded
+	f.k.Containers = func(m string) (Containers, error) { return stuck{f.at[m], v, slow}, nil }
+	tick := func(removed, warned, removals int) {
+		t.Helper()
+		out, err := f.k.Tend(t.Context(), vocab.Tend{})
+		if err != nil || len(out.Removed) != removed || len(out.Warnings) != warned || len(f.removals) != removals {
+			t.Errorf("%+v, %v, %d removals", out, err, len(f.removals))
+		}
+		f.remove()
+	}
+	tick(0, 0, 1) // the volume, by name the first, takes all the time
+	tick(0, 1, 1) // so the base is next
+	tick(1, 0, 0)
+	if got := f.at[""].Volumes(); !slices.Equal(got, []string{v}) || len(f.at[""].Images()) != 0 {
+		t.Errorf("volumes %q, images %q", got, f.at[""].Images())
+	}
+	f.now = f.now.Add(2 * vocab.DefaultRetryBase)
+	slow = nil
+	tick(0, 0, 1)
+	tick(1, 0, 0)
+	f.has("", nil, nil)
+	if failed, err := filepath.Glob(filepath.Join(f.k.Dir, "failed", "*")); err != nil || len(failed) != 0 {
+		t.Errorf("failures %q, %v", failed, err)
+	}
+}
+
+// stuck fails to remove one thing, unless err is nil.
+type stuck struct {
+	*dock
+	name string
+	err  error
+}
+
+func (s stuck) Remove(ctx context.Context, name string) error {
+	if name == s.name && s.err != nil {
+		return s.err
+	}
+	return s.dock.Remove(ctx, name)
+}
+
+// What a removal did that no tick told yet is told with what the next did.
+func TestRemoveKeepsUntold(t *testing.T) {
+	t.Parallel()
+	f := dockside(t)
+	f.make("", repo, lock1, base1)
+	f.base(base2)
+	f.tend(nil)
+	f.now = f.now.Add(keepUnused)
+	f.tend(nil)
+	if err := write(filepath.Join(f.k.outcomes(), here+".json"), outcome{Removed: []string{"before"}, Warnings: []string{"careful"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.remove()
+	out, err := f.k.Tend(t.Context(), vocab.Tend{})
+	if err != nil || len(out.Removed) != 2 || out.Removed[0] != "before" || !slices.Equal(out.Warnings, []string{"careful"}) {
 		t.Errorf("%+v, %v", out, err)
 	}
+}
+
+// A preparation by hand that comes while a tick looks at the Docker waits for nothing, and the tick then starts no removal beside it.
+func TestPreparationWhileTickLooks(t *testing.T) {
+	t.Parallel()
+	f := dockside(t)
+	f.make("", repo, lock1, base1)
+	f.base(base2)
+	f.tend(nil)
+	f.now = f.now.Add(keepUnused)
+	u := vocab.Unprepared{Environment: "ship", Repo: repo}
+	entered, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	f.k.Containers = func(m string) (Containers, error) {
+		return looked{f.at[m], func() {
+			once.Do(func() {
+				go func() {
+					done <- f.k.ByHand(t.Context(), u, func(l string) { t.Errorf("said %q", l) }, func() error { close(entered); <-end; return nil })
+				}()
+				<-entered
+			})
+		}}, nil
+	}
+	f.tend(nil)
+	close(end)
+	if err := <-done; err != nil || len(f.removals) != 0 {
+		t.Errorf("removals on %q, %v", f.removals, err)
+	}
+}
+
+type looked struct {
+	*dock
+	looks func()
+}
+
+func (l looked) Look(ctx context.Context, do func(context.Context, container.Store) error) error {
+	l.looks()
+	return l.dock.Look(ctx, do)
 }
 
 // A Docker that hangs, on a machine that answers else, is told of, and no other removal waits for it.
@@ -419,7 +582,7 @@ func TestPruneContainersHangs(t *testing.T) {
 	if f.remove() {
 		t.Error("something went")
 	}
-	tells(hangs{f.at[""], nil, hung}, 1) // with its time kept, so that it is tried again
+	tells(hangs{f.at[""], nil, hung}, 1) // for the base: the volume, which failed, is tried again later
 }
 
 type hangs struct {

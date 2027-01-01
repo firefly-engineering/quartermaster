@@ -42,7 +42,9 @@ type Keeper struct {
 	Start func(u vocab.Unprepared, log string) error
 	// StartRemoval starts Remove on machine, "" for this one, likewise.
 	StartRemoval func(machine, log string) error
-	Now          func() time.Time
+	// Afresh is the Keeper of the configuration as it is when called, for a removal, which goes on for minutes; nil for this one still.
+	Afresh func() (Keeper, error)
+	Now    func() time.Time
 }
 
 const (
@@ -51,6 +53,9 @@ const (
 	longest = 6 * time.Hour
 	// removing is how long a removal goes on to the next thing: a preparation that work waits for may wait for it.
 	removing = 10 * time.Minute
+	// looking bounds all the looks at one machine's Docker that say what is unused, however many projects have volumes there: bosun's
+	// pass lock is held for a tick's.
+	looking = 5 * time.Minute
 	// handover is how long a process that Tend started has to take its machine's place.
 	handover = time.Minute
 )

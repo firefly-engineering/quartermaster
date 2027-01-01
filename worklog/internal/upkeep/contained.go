@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/container"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
@@ -32,30 +33,67 @@ func (t *tending) pruneContainers(ctx context.Context) {
 	if err := t.tell(); err != nil {
 		t.warn("%v", err)
 	}
-	machines := []string{""}
-	for name := range t.Config.Machine {
-		if t.Config.Elsewhere(name) && t.Config.Declares(name, config.KindContainer) {
-			machines = append(machines, name)
-		}
-	}
+	machines := t.pruned()
 	if err := t.forgetTimes(machines); err != nil {
 		t.warn("%v", err)
 	}
 	var all sync.WaitGroup
 	for _, m := range machines {
 		all.Go(func() {
-			err := t.pruneOn(ctx, m)
-			// That a machine is not reachable, the refresh says. One that did not finish in time may answer all but its Docker.
-			if err != nil && (!errors.Is(err, machine.ErrNotReachable) || errors.Is(err, context.DeadlineExceeded)) {
-				where := "this machine"
-				if m != "" {
-					where = "machine " + m
-				}
-				t.warn("no base or volume of containers is removed on %s: %v", where, err)
+			if err := t.pruneOn(ctx, m); err != nil && !away(err) {
+				t.warn("%s", unpruned(m, err))
 			}
 		})
 	}
 	all.Wait()
+}
+
+// pruned is the machines whose containers' bases and volumes are pruned, "" for this one.
+func (t *tending) pruned() []string {
+	machines := []string{""}
+	for name := range t.Config.Machine {
+		if t.Config.Elsewhere(name) && t.Config.Declares(name, config.KindContainer) {
+			machines = append(machines, name)
+		}
+	}
+	return machines
+}
+
+// away reports whether err is that a machine is not reachable, which the refresh says. One that did not finish in time may answer
+// all but its Docker.
+func away(err error) bool {
+	return errors.Is(err, machine.ErrNotReachable) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// unpruned says that nothing is removed on machine m for err.
+func unpruned(m string, err error) string {
+	where := "this machine"
+	if m != "" {
+		where = "machine " + m
+	}
+	return fmt.Sprintf("no base or volume of containers is removed on %s: %v", where, err)
+}
+
+// named is name, of a base or a volume on machine m, as it is told.
+func named(m, name string) string {
+	if m != "" {
+		return m + ":" + name
+	}
+	return name
+}
+
+// removalOf is what the failures to remove name from machine m are kept by, apart from those to prepare it.
+func removalOf(m, name string) string { return "the removal of " + named(m, name) }
+
+// looks is do, all the looks at one machine, for no longer than looking.
+func looks(ctx context.Context, do func(context.Context) error) error {
+	bounded, stop := context.WithTimeout(ctx, looking)
+	defer stop()
+	err := do(bounded)
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("the looks at what is there did not finish within %s: %w: %w", looking, bounded.Err(), err)
+	}
+	return err
 }
 
 // outcome is what a removal did, kept for the next Tend to tell.
@@ -112,7 +150,8 @@ func (t *tending) forgetTimes(machines []string) error {
 }
 
 // pruneOn is prune for the containers of machine m, "" for this one, but that it starts a process for the removal, which takes minutes for a
-// whole nix store, and hands it the machine's place, so that no preparation runs beside it. While something has the place, or is about to, the times go on and nothing is
+// whole nix store, and hands it the machine's place, so that no preparation runs beside it. The place is not held for the looks before, so
+// Remove looks again. While something has the place, or is about to, the times go on and nothing is
 // removed. An err is that nothing could be told, and then the times stay as they are.
 func (t *tending) pruneOn(ctx context.Context, m string) error {
 	c, err := t.Containers(m)
@@ -124,27 +163,45 @@ func (t *tending) pruneOn(ctx context.Context, m string) error {
 	if err != nil {
 		return err
 	}
-	if busy {
-		release()
-	} else {
-		defer release()
-	}
+	release()
 	if busy && now.removal() {
 		return nil // its Docker may be slow to answer meanwhile
 	}
-	unused, err := t.unusedContained(ctx, m, c)
+	removes := map[string]time.Time{}
+	if err := looks(ctx, func(ctx context.Context) error {
+		unused, err := t.unusedContained(ctx, m, c)
+		if err != nil {
+			return err
+		}
+		since, due := t.expired(t.unusedOn(m), unused)
+		if err := write(t.unusedOn(m), since); err != nil || busy {
+			return err
+		}
+		for _, name := range due {
+			if t.Now().Before(t.failure(removalOf(m, name)).retry(t.in)) {
+				continue
+			}
+			used, err := inUse(ctx, c, name)
+			if err != nil {
+				return err
+			}
+			if !used {
+				removes[name] = since[name]
+			}
+		}
+		return nil
+	}); err != nil || len(removes) == 0 {
+		return err
+	}
+	_, busy, release, err = t.underWay(at)
 	if err != nil {
 		return err
 	}
-	since, due := t.expired(t.unusedOn(m), unused)
-	if err := write(t.unusedOn(m), since); err != nil {
-		return err
+	defer release()
+	if busy {
+		return nil // a preparation came meanwhile
 	}
-	if busy || len(due) == 0 {
-		return nil
-	}
-	maps.DeleteFunc(since, func(name string, _ time.Time) bool { return !slices.Contains(due, name) })
-	if err := at.set(running{Since: t.Now(), Auto: true, Starting: true, Removes: since}); err != nil {
+	if err := at.set(running{Since: t.Now(), Auto: true, Starting: true, Removes: removes, Projects: t.repos}); err != nil {
 		return err
 	}
 	log := filepath.Join(t.Dir, "logs", "removals", filepath.Base(at.at)+".log")
@@ -158,7 +215,9 @@ func (t *tending) pruneOn(ctx context.Context, m string) error {
 }
 
 // Remove removes the bases and volumes on machine m, "" for this one, that Tend started it for, saying each, and keeps what it
-// did for the next Tend to tell. went is whether something went. It starts on none once it has run for removing: the next Tend finds the rest. It
+// did for the next Tend to tell. went is whether something went. Each is looked at again just before, and stays when a run can use it again. It starts on
+// none once it has run for removing: the next Tend finds the rest. One that fails is tried again only after a while, as a preparation is, so that
+// it does not keep the others from going. It
 // does nothing when something else took the machine's place meanwhile.
 func (k Keeper) Remove(ctx context.Context, m string, say func(line string)) (went bool, err error) {
 	wait, stop := context.WithTimeout(ctx, handover/2) // the Tend that started it may hold the place still
@@ -184,39 +243,100 @@ func (k Keeper) Remove(ctx context.Context, m string, say func(line string)) (we
 		return false, err
 	}
 	defer func() { err = errors.Join(err, p.clear()) }()
-	c, err := k.Containers(m)
-	if c == nil || err != nil {
-		return false, err
-	}
-	on := ""
-	if m != "" {
-		on = m + ":"
-	}
+	over := func() bool { return ctx.Err() != nil || k.Now().Sub(start) >= removing }
+	file := filepath.Join(k.outcomes(), filepath.Base(p.at)+".json")
 	var did outcome
+	read(file, &did) // what the removal before did, when no Tend has told it yet
+	warn := func(line string) error {
+		line, _, _ = strings.Cut(line, "\n")
+		say(line)
+		did.Warnings = append(did.Warnings, line)
+		return write(file, did)
+	}
 	for _, name := range slices.Sorted(maps.Keys(r.Removes)) {
-		if ctx.Err() != nil || k.Now().Sub(start) >= removing {
+		if over() {
 			break
 		}
-		failed := c.Remove(ctx, name)
-		line := removedLine(on+name, r.Removes[name])
-		if failed == nil {
-			did.Removed = append(did.Removed, line)
-		} else {
-			line, _, _ = strings.Cut(fmt.Sprintf("%s%s, unused, is not removed: %v", on, name, failed), "\n")
-			did.Warnings = append(did.Warnings, line)
+		c, err := k.unusedStill(ctx, m, name, r.Projects)
+		if err != nil {
+			if ctx.Err() == nil && !away(err) {
+				return went, warn(unpruned(m, err))
+			}
+			say(unpruned(m, err))
+			break
 		}
+		if c == nil {
+			say(named(m, name) + ": not unused any more, or gone")
+			continue
+		}
+		if over() { // the look took the time that was left
+			break
+		}
+		if failed := c.Remove(ctx, name); failed != nil {
+			if ctx.Err() == nil && !away(failed) {
+				err = k.fail(removalOf(m, name), failed.Error())
+			}
+			if err := errors.Join(err, warn(fmt.Sprintf("%s, unused, is not removed: %v", named(m, name), failed))); err != nil {
+				return went, err
+			}
+			if errors.Is(failed, machine.ErrNotReachable) || errors.Is(failed, context.DeadlineExceeded) {
+				break // the rest would wait as long
+			}
+			continue
+		}
+		went = true
+		line := removedLine(named(m, name), r.Removes[name])
 		say(line)
-		if err := write(filepath.Join(k.outcomes(), filepath.Base(p.at)+".json"), did); err != nil {
-			return len(did.Removed) > 0, err
-		}
-		if errors.Is(failed, machine.ErrNotReachable) || errors.Is(failed, context.DeadlineExceeded) {
-			break // the rest would wait as long
+		did.Removed = append(did.Removed, line)
+		if err := errors.Join(write(file, did), k.forget(removalOf(m, name))); err != nil {
+			return went, err
 		}
 	}
-	return len(did.Removed) > 0, ctx.Err()
+	return went, ctx.Err()
 }
 
-// unusedContained is the bases and volumes on machine m that no run can start from any more and no container uses. An err is
+// unusedStill is the Containers of machine m to remove name from, nil when that is not unused any more, by the configuration, the
+// trunks and the containers as they are now. projects are known beside those found here.
+func (k Keeper) unusedStill(ctx context.Context, m, name string, projects []string) (c Containers, err error) {
+	if k.Afresh != nil {
+		if k, err = k.Afresh(); err != nil {
+			return nil, err
+		}
+	}
+	t := &tending{Keeper: k, in: vocab.Tend{Projects: projects}}
+	if !k.Config.Prepare.Auto || !slices.Contains(t.pruned(), m) {
+		return nil, nil
+	}
+	if c, err = k.Containers(m); c == nil || err != nil {
+		return nil, err
+	}
+	t.repos = t.known()
+	still := false
+	err = looks(ctx, func(ctx context.Context) error {
+		unused, err := t.unusedContained(ctx, m, c)
+		if err != nil || !slices.Contains(unused, name) {
+			return err
+		}
+		used, err := inUse(ctx, c, name)
+		still = !used
+		return err
+	})
+	if err != nil || !still {
+		return nil, err
+	}
+	return c, nil
+}
+
+// inUse reports whether a container uses name, a base or a volume. Its time goes on meanwhile.
+func inUse(ctx context.Context, c Containers, name string) (used bool, err error) {
+	err = c.Look(ctx, func(ctx context.Context, s container.Store) (err error) {
+		used, err = s.InUse(ctx, name)
+		return err
+	})
+	return used, err
+}
+
+// unusedContained is the bases and volumes on machine m that no run can start from any more; a container may use one still (inUse). An err is
 // that this cannot be told.
 func (t *tending) unusedContained(ctx context.Context, m string, c Containers) ([]string, error) {
 	keep := map[string]bool{}
@@ -259,23 +379,7 @@ func (t *tending) unusedContained(ctx context.Context, m string, c Containers) (
 			return nil, err // the project of any other may have its checkout there
 		}
 	}
-	var out []string
-	for _, name := range slices.Concat(stock.Bases, stock.Volumes) {
-		if keep[name] {
-			continue
-		}
-		used := false
-		if err := c.Look(ctx, func(ctx context.Context, s container.Store) (err error) {
-			used, err = s.InUse(ctx, name)
-			return err
-		}); err != nil {
-			return nil, err
-		}
-		if !used {
-			out = append(out, name)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(slices.Concat(stock.Bases, stock.Volumes), func(name string) bool { return keep[name] }), nil
 }
 
 // keepVolumes adds to keep the volumes on m that are kept for the runs of repo in the environments envs: the current one of

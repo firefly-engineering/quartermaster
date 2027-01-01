@@ -44,6 +44,8 @@ type running struct {
 	Starting bool `json:"starting,omitempty"`
 	// Removes makes it a removal: the names of the bases and volumes of containers that go, and since when each is unused.
 	Removes map[string]time.Time `json:"removes,omitempty"`
+	// Projects are those that the Tend which starts a removal knew: a volume of one of them may be of use again.
+	Projects []string `json:"projects,omitempty"`
 }
 
 func (r running) removal() bool { return len(r.Removes) > 0 }

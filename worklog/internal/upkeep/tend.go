@@ -126,8 +126,8 @@ func subdirectories(dir string) (names []string) {
 	return names
 }
 
-// listed is why known may lack a project that has a checkout under the projects' root, nil when it lacks none: the root or an owner's
-// directory does not read, as on a disk that is not mounted. It says which, and what to do.
+// listed is why known may lack a project that has a checkout under the projects' root, nil when it lacks none: the root, an owner's
+// directory or an entry of one does not read, as on a disk that is not mounted. It says which, and what to do.
 func (t *tending) listed() error {
 	root := t.Config.Projects.Root
 	unread := func(at string, err error) error {
@@ -143,11 +143,18 @@ func (t *tending) listed() error {
 			continue
 		}
 		fi, err := os.Stat(at)
+		var repos []os.DirEntry
 		if err == nil && fi.IsDir() {
-			_, err = os.ReadDir(at)
+			repos, err = os.ReadDir(at)
 		}
 		if err != nil {
 			return unread(at, err)
+		}
+		for _, r := range repos {
+			checkout := filepath.Join(at, r.Name())
+			if _, err := os.Stat(checkout); err != nil {
+				return unread(checkout, err)
+			}
 		}
 	}
 	return nil

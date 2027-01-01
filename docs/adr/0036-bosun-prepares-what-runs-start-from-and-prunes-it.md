@@ -79,9 +79,13 @@ on 2026-12-31 ([#830](https://github.com/firefly-engineering/quartermaster/issue
 
 - Each such machine is asked a few things of its Docker at each tick. Since when a thing is unused is kept here, for each machine. One that is not reachable is left alone, and its times go on.
 - **A removal is a process of its own**, as a preparation is, one at a time on each machine. A volume is a whole nix store of small files, which takes minutes to remove, and the first prune may find several: inside the tick,
-  bosun's pass lock would be held for all of them. The tick waits only for its look at each Docker, which is bounded. It decides what goes, and a later tick tells what did.
+  bosun's pass lock would be held for all of them. The tick waits only for its looks at each Docker, all of a machine's for five minutes at most. It decides what goes, and a later tick tells what did.
 - A removal holds the machine's place for a preparation, so neither runs beside the other, and what waits says which of them it waits for. It starts on nothing more after ten minutes, and gives up on one thing after ten,
-  so a preparation that work waits for is held up for twenty at most. What is left goes with the next.
+  so a preparation that work waits for is held up for twenty at most. What is left goes with the next. The tick takes the place only to start a removal, not for its looks.
+- **The removal looks again just before each thing it removes**, at the configuration, the trunks and the containers as they are then, as a `flake.lock` or a base may be reverted after the tick decided. What is left is the
+  moment between that look and Docker's removal: a launch that found the volume ready in it fails or starts on an empty one. That is accepted, as it takes a volume that was unused for all of `keep_unused`.
+- One that could not be removed is tried again only after a while, as a preparation that failed is, so that one which always takes too long does not keep the others from going.
+- What a container uses stays, but its time goes on: it goes once no container does, when nothing else keeps it.
 - The images of a `vm` are still removed inside the tick: Tart deletes a disk image, one directory of a few files, at once.
 - **Two worklogs on one Docker daemon, each with a config of its own, delete each other's images and volumes**, as each sees the other's as unused. A state directory of its own does not
   prevent that, as it does for a `vm`: only one of them may have `auto` on, or declare `container` for that machine.

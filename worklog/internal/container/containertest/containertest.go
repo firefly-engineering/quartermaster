@@ -27,6 +27,7 @@ type Docker struct {
 	Programs []string // what a prepared devshell has
 	Fails    string   // why entering a devshell fails, "" when it does not
 	Image    string   // the id of the image that is loaded next
+	Removed  func()   // called as a volume is gone, before the command ends; nil for nothing
 
 	mu         sync.Mutex
 	images     map[string]string // the id of each name
@@ -115,6 +116,9 @@ func (d *Docker) do(args []string) (string, error) {
 		}
 		if _, ok := d.volumes[last]; ok {
 			delete(d.volumes, last)
+			if d.Removed != nil {
+				d.Removed()
+			}
 			return last, nil
 		}
 	case args[0] == "ps":

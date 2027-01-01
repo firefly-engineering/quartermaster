@@ -70,7 +70,7 @@ func tendVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // removeVerb is `worklog environment remove-unused [--config <file>] [<machine>]`, which only a tend starts: upkeep.Keeper.Remove. It
-// wakes bosun when something went, as work may wait for the machine; not after a failure alone, which the next tick would start anew at once.
+// wakes bosun when something went, as work may wait for the machine; not after a failure alone, which is not tried again at once.
 func removeVerb(args []string, stdout, stderr io.Writer, h host) int {
 	flags := flag.NewFlagSet("environment remove-unused", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -80,15 +80,26 @@ func removeVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	cfg, err := config.Load(config.Options{
-		Home:        h.home,
-		DefaultPath: defaultConfigPath(h.getenv, h.home),
-		Config:      absolute(*cfgFile, h.cwd),
-		NoCheckouts: true,
-	})
+	load := func() (config.Config, error) {
+		return config.Load(config.Options{
+			Home:        h.home,
+			DefaultPath: defaultConfigPath(h.getenv, h.home),
+			Config:      absolute(*cfgFile, h.cwd),
+			NoCheckouts: true,
+		})
+	}
+	cfg, err := load()
 	if err == nil {
+		k := keeper(cfg, h, deps(cfg, h))
+		k.Afresh = func() (upkeep.Keeper, error) {
+			cfg, err := load()
+			if err != nil {
+				return upkeep.Keeper{}, err
+			}
+			return keeper(cfg, h, deps(cfg, h)), nil
+		}
 		var went bool
-		went, err = keeper(cfg, h, deps(cfg, h)).Remove(ctx, flags.Arg(0), func(line string) { _, _ = fmt.Fprintln(stdout, line) })
+		went, err = k.Remove(ctx, flags.Arg(0), func(line string) { _, _ = fmt.Fprintln(stdout, line) })
 		if went && h.wake != nil {
 			h.wake.path, h.wake.dirty = cfg.Bosun.Wake, true
 		}

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -218,16 +220,32 @@ func (s Store) Last(ctx context.Context, repo, next string) (name string, err er
 	return name, err
 }
 
-// removeVolume removes volume, if it is there, then its record. Docker refuses one that a container has mounted.
+// removeVolume removes volume's record, then volume, if it is there. Docker refuses one that a container has mounted, which then keeps its
+// record. One whose removal was given up on has none, as Docker may go on and finish it: it is half made until then, to be made again or removed.
 func (s Store) removeVolume(ctx context.Context, volume string) error {
 	there, err := s.volumes(ctx, "name="+volume)
-	if err == nil && slices.Contains(there, volume) {
-		_, err = s.docker(ctx, "volume", "rm", volume)
-	}
 	if err != nil {
 		return err
 	}
-	return machine.Remove(ctx, s.Machine, s.record(volume))
+	kept, err := s.Machine.CopyOut(ctx, s.record(volume), maxSaid)
+	recorded := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := machine.Remove(ctx, s.Machine, s.record(volume)); err != nil || !slices.Contains(there, volume) {
+		return err
+	}
+	rm := []string{"volume", "rm", volume}
+	_, err = s.Machine.Run(ctx, machine.Command{Program: "docker", Args: rm, MaxOutput: maxSaid})
+	refused := (*command.ExitError)(nil)
+	back := recorded && errors.As(err, &refused)
+	err = command.Failure("docker", rm[:2], err)
+	if back {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoWait)
+		defer cancel()
+		err = errors.Join(err, s.Machine.WriteFile(ctx, s.record(volume), kept, 0o644))
+	}
+	return err
 }
 
 func (s Store) lock(ctx context.Context, name string) (release func(), err error) {
