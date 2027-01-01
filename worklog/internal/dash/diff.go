@@ -26,7 +26,10 @@ type diffs struct {
 }
 
 // diffMsg is a diff read.
-type diffMsg struct{ diff *diff }
+type diffMsg struct {
+	want *diff // the placeholder o.diff was set to when this read began
+	diff *diff
+}
 
 // readDiff has the diff of the opened record read, when it has one not read or being read yet.
 func (m *program) readDiff() tea.Cmd {
@@ -42,21 +45,21 @@ func (m *program) readDiff() tea.Cmd {
 	if o.diff != nil && o.diff.of.Equal(f) {
 		return nil
 	}
-	d, rec := &diff{of: f}, o.record
+	d, rec, diffFn := &diff{of: f}, o.record, m.o.Diff
 	o.diff = d
 	done := make(chan diffMsg, 1)
 	m.diffs.wait.Go(func() {
 		read := diff{of: f, read: true}
-		read.lines, read.err = m.o.Diff(m.diffs.ctx, rec)
-		done <- diffMsg{&read}
+		read.lines, read.err = diffFn(m.diffs.ctx, rec)
+		done <- diffMsg{want: d, diff: &read}
 	})
 	return func() tea.Msg { return <-done }
 }
 
-// tookDiff shows d in the detail it was read for, if that is still open.
-func (m *program) tookDiff(d *diff) {
-	if o := m.opened; o != nil && o.diff != nil && o.diff.of == d.of {
-		o.diff = d
+// tookDiff shows msg's diff in the detail it was read for, if that read is still the current one.
+func (m *program) tookDiff(msg diffMsg) {
+	if o := m.opened; o != nil && o.diff == msg.want {
+		o.diff = msg.diff
 		m.drawOpened()
 	}
 }

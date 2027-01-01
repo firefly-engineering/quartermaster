@@ -4,11 +4,13 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/skills"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 )
@@ -169,5 +171,87 @@ func TestPhaseUnknown(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("want an error for an unknown phase")
+	}
+}
+
+func TestAddToolHookReloadsBeforeCallAndAppendsWarnings(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	deps := tools.Deps{Config: config.Defaults()}
+	var wantNotices []string
+	var nextRepo string
+
+	srv, err := server.New("test", tools.AllFrom(func() tools.Deps {
+		mu.Lock()
+		defer mu.Unlock()
+		return deps
+	})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.AddToolHook(srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if nextRepo != "" {
+			cfg := config.Defaults()
+			cfg.Projects.Repos[nextRepo] = config.Project{}
+			deps = tools.Deps{Config: cfg}
+			nextRepo = ""
+		}
+		return slices.Clone(wantNotices)
+	})
+
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(t.Context(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Clean call: single JSON text content, no warnings.
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("projects_read: %v %+v", err, res)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("clean call got %d content items, want 1", len(res.Content))
+	}
+
+	// Reload adds a project and surfaces warnings on the same call, keeping primary content intact.
+	mu.Lock()
+	nextRepo = "acme/web"
+	wantNotices = []string{"warning: restart to run the new version"}
+	mu.Unlock()
+
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("projects_read after reload: %v %+v", err, res)
+	}
+	if len(res.Content) != 2 {
+		t.Fatalf("warned call got %d content items, want 2: %+v", len(res.Content), res.Content)
+	}
+	primary := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(primary, `"acme/web"`) {
+		t.Errorf("tool did not observe reloaded config before call: %s", primary)
+	}
+	if got := res.Content[1].(*mcp.TextContent).Text; got != "warning: restart to run the new version" {
+		t.Errorf("warning content %q", got)
+	}
+	if res.StructuredContent == nil {
+		t.Error("StructuredContent lost")
+	}
+
+	// Clearing notices returns to 1 content item.
+	mu.Lock()
+	wantNotices = nil
+	mu.Unlock()
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "projects_read", Arguments: map[string]any{}})
+	if err != nil || res.IsError || len(res.Content) != 1 {
+		t.Fatalf("cleared notices: err=%v len=%d", err, len(res.Content))
 	}
 }

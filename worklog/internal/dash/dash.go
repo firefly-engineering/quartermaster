@@ -40,6 +40,17 @@ const (
 	PollEvery  = 30 * time.Second
 )
 
+// Reloaded is the subset of Options built from the configuration, replaced as a unit when the
+// configuration file changes.
+type Reloaded struct {
+	Read     func() (in viewmodel.In, warnings []error, err error)
+	Sources  []string
+	Diff     func(ctx context.Context, r *record.Record) ([]string, error)
+	Vault    string
+	Flags    config.Flags
+	Warnings []string // non-fatal findings of the loaded config (e.g. disabled private trackers)
+}
+
 // Options are what the dashboard needs from outside, all resolved by main.
 type Options struct {
 	// Read reads what the view is made from; warnings are what could not be read of it, a
@@ -51,6 +62,17 @@ type Options struct {
 	// control character, none when its refusal names no file; nil shows none. It may take a while.
 	Diff func(ctx context.Context, r *record.Record) ([]string, error)
 	Now  func() time.Time // its zone is the one ages are counted in
+
+	// Reload checks whether the configuration file has changed since the last check, returning the
+	// rebuilt configuration-dependent fields with changed true when it has, or keeping the last good
+	// ones with an error when the changed file does not load. Nil never reloads.
+	Reload func() (next Reloaded, changed bool, err error)
+	// StaleProgram reports whether the executable this dashboard started from is no longer the one
+	// on its path, so the status line tells the developer to restart. Nil never reports stale.
+	StaleProgram func() bool
+	// ConfigWarnings are non-fatal findings of the initial configuration (e.g. disabled private
+	// trackers), shown as alert lines until a reload replaces them.
+	ConfigWarnings []string
 
 	// What the actions of Run need; Print offers none.
 
@@ -158,3 +180,7 @@ func stamp(sources []string) string {
 }
 
 func (o Options) watch() time.Duration { return cmp.Or(o.Watch, WatchEvery) }
+
+func (o *Options) apply(r Reloaded) {
+	o.Read, o.Sources, o.Diff, o.Vault, o.Flags = r.Read, r.Sources, r.Diff, r.Vault, r.Flags
+}

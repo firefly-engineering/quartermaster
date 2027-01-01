@@ -250,6 +250,7 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			want := wantDefaults()
 			tt.want(&want)
 			want.File = cmp.Or(opts.Config, opts.DefaultPath)
+			want.fileDigest = digestFile(want.File)
 			want.Flags.Config = opts.Config
 			if opts.Vault != "" {
 				want.Flags.Vault = want.Vault.Repo

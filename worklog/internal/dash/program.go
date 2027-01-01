@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
@@ -22,8 +23,9 @@ type program struct {
 
 	view    viewmodel.Model
 	records map[string]*record.Record
-	at      time.Time // when view was read
-	problem string    // what is wrong with the last read, "" for nothing
+	at      time.Time  // when view was read
+	problem string     // what is wrong with the last read, "" for nothing
+	watch   watchState // config reload error and stale-binary state
 
 	stamp string // the sources as the last read found them, "" to read again
 	again bool   // to read whatever the sources look like: the developer asked, or a command ended
@@ -52,22 +54,51 @@ type opened struct {
 	top    int
 }
 
-// The messages: it is time to look at the sources, a look that found nothing to read, and a read.
+// watchState is what the periodic watch found besides the vault files.
+type watchState struct {
+	configErr      string   // why the changed config did not load, "" when current
+	configWarnings []string // non-fatal findings of the active config (e.g. disabled private trackers)
+	staleExe       bool     // the binary on its path is no longer the one started
+}
+
+func (w watchState) equal(other watchState) bool {
+	return w.configErr == other.configErr && w.staleExe == other.staleExe && slices.Equal(w.configWarnings, other.configWarnings)
+}
+
+func cleanAll(ss []string) []string {
+	if len(ss) == 0 {
+		return nil
+	}
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = clean(s)
+	}
+	return out
+}
+
+// The messages: it is time to look at the sources, a look that found nothing to read, a status
+// change with no vault read needed, and a read.
 type (
-	lookMsg struct{}
-	sameMsg struct{}
-	readMsg struct {
+	lookMsg  struct{}
+	sameMsg  struct{}
+	watchMsg struct{ watch watchState }
+	readMsg  struct {
 		in       viewmodel.In
 		warnings []error
 		err      error
 		stamp    string
 		at       time.Time
-		after    []*run // the commands that had ended before it
+		after    []*run    // the commands that had ended before it
+		reloaded *Reloaded // non-nil when the configuration was reloaded before this read
+		watch    watchState
 	}
 )
 
 func newModel(o Options) *program {
-	m := &program{o: o, width: o.Width, height: o.Height, drafts: map[string]draft{}}
+	m := &program{
+		o: o, width: o.Width, height: o.Height, drafts: map[string]draft{},
+		watch: watchState{configWarnings: cleanAll(o.ConfigWarnings)},
+	}
 	m.diffs.ctx, m.diffs.stop = context.WithCancel(context.Background())
 	return m
 }
@@ -80,10 +111,13 @@ func (m *program) next() tea.Cmd {
 	return tea.Tick(m.o.watch(), func(time.Time) tea.Msg { return lookMsg{} })
 }
 
-// look reads when the sources changed, the developer asked or the last read is old.
+// look reads when the sources or configuration changed, the developer asked or the last read is old.
 func (m *program) look() tea.Cmd {
 	was, due := m.stamp, m.again || m.o.Now().Sub(m.at) >= PollEvery
 	m.again = false
+	sources, readFn, nowFn := m.o.Sources, m.o.Read, m.o.Now
+	reloadFn, staleFn := m.o.Reload, m.o.StaleProgram
+	wasWatch := m.watch
 	var after []*run
 	for _, r := range m.runs {
 		if r.ended {
@@ -91,13 +125,31 @@ func (m *program) look() tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
-		is := stamp(m.o.Sources)
-		if is == was && !due {
-			return sameMsg{}
+		var reloaded *Reloaded
+		ws := watchState{configWarnings: wasWatch.configWarnings}
+		if reloadFn != nil {
+			next, changed, err := reloadFn()
+			if err != nil {
+				ws.configErr = clean(err.Error())
+			} else if changed {
+				reloaded = &next
+				sources, readFn = next.Sources, next.Read
+				ws.configWarnings = cleanAll(next.Warnings)
+			}
 		}
-		r := m.read(is)
-		r.after = after
-		return r
+		ws.staleExe = staleFn != nil && staleFn()
+		is := stamp(sources)
+		if reloaded == nil && is == was && !due {
+			if ws.equal(wasWatch) {
+				return sameMsg{}
+			}
+			return watchMsg{watch: ws}
+		}
+		in, warnings, err := readFn()
+		return readMsg{
+			in: in, warnings: warnings, err: err, stamp: is, at: nowFn(), after: after,
+			reloaded: reloaded, watch: ws,
+		}
 	}
 }
 
@@ -210,15 +262,35 @@ func (m *program) drawOpened() {
 // maxNotices is how many commands are told of at once.
 const maxNotices = 3
 
-// bars are the lines under the view: what was invoked, then the status and the keys, when there is
-// room for them.
+// bars are the lines under the view: what was invoked, then each active alert on its own line (or
+// the read time when none), and the keys, when there is room for them.
 func (m *program) bars() []line {
 	if m.height < 4 {
 		return m.notices(min(m.height-1, 1))
 	}
-	status := line{text: "read at " + m.at.Format(time.TimeOnly), style: dim}
+	var status []line
+	addAlert := func(s string) {
+		status = append(status, line{text: "! " + s, style: alert})
+	}
 	if m.problem != "" {
-		status = line{text: "! " + m.problem, style: alert}
+		addAlert(m.problem)
+	}
+	if m.watch.configErr != "" {
+		addAlert("config not reloaded: " + m.watch.configErr)
+	}
+	for _, w := range m.watch.configWarnings {
+		addAlert(w)
+	}
+	if m.watch.staleExe {
+		addAlert(config.RestartNotice)
+	}
+	if len(status) == 0 {
+		status = []line{{text: "read at " + m.at.Format(time.TimeOnly), style: dim}}
+	}
+	// Reserve 1 line for the view and 1 for the keys line; status lines take precedence over notices.
+	budget := m.height - 2
+	if len(status) > budget {
+		status = status[:budget]
 	}
 	keys := "up/down row  tab section  enter detail  a act  p profile  v view  r read  q quit"
 	if m.opened != nil {
@@ -227,7 +299,9 @@ func (m *program) bars() []line {
 	if m.dialog != nil {
 		keys = m.dialog.keys()
 	}
-	return append(m.notices(min(m.height-3, maxNotices)), status, line{text: keys, style: dim})
+	out := m.notices(min(budget-len(status), maxNotices))
+	out = append(out, status...)
+	return append(out, line{text: keys, style: dim})
 }
 
 // room is how many lines of the view are shown.
@@ -341,7 +415,17 @@ func (m *program) update(msg tea.Msg) tea.Cmd {
 		return m.look()
 	case sameMsg:
 		return m.next()
+	case watchMsg:
+		m.watch = msg.watch
+		return m.next()
 	case readMsg:
+		if msg.reloaded != nil {
+			m.o.apply(*msg.reloaded)
+			if m.opened != nil {
+				m.opened.diff = nil
+			}
+		}
+		m.watch = msg.watch
 		m.took(msg)
 		cmd := m.readDiff()
 		if m.opened != nil {
@@ -349,7 +433,7 @@ func (m *program) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(m.next(), cmd)
 	case diffMsg:
-		m.tookDiff(msg.diff)
+		m.tookDiff(msg)
 	case endMsg:
 		m.finished(msg.run)
 	case editedMsg:

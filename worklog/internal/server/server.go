@@ -64,6 +64,36 @@ func New(version string, ts ...tools.Tool) (*mcp.Server, error) {
 	return s, nil
 }
 
+// AddToolHook attaches receiving middleware to s that runs before prior to each tool call (for
+// example, to reload configuration) and appends any non-empty warnings it returns as extra text
+// content on the tool's result, leaving StructuredContent and the tool's primary JSON content
+// untouched.
+func AddToolHook(s *mcp.Server, before func() []string) {
+	if before == nil {
+		return
+	}
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/call" {
+				return next(ctx, method, req)
+			}
+			ws := before()
+			res, err := next(ctx, method, req)
+			if err != nil || len(ws) == 0 {
+				return res, err
+			}
+			if tr, ok := res.(*mcp.CallToolResult); ok && tr != nil {
+				for _, w := range ws {
+					if w != "" {
+						tr.Content = append(tr.Content, &mcp.TextContent{Text: w})
+					}
+				}
+			}
+			return res, err
+		}
+	})
+}
+
 // userMessages is a prompt result of one user message per text, in order.
 func userMessages(texts ...string) *mcp.GetPromptResult {
 	msgs := make([]*mcp.PromptMessage, len(texts))
