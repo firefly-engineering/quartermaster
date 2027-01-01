@@ -227,7 +227,7 @@ func (o *outcome) apply(r *record.Record, date string) error {
 	}
 	if a := o.agent; a != nil {
 		r.SetPane(a.Pane, a.PaneMachine)
-		r.Model, r.Harness, r.Session, r.Account = a.Model, a.Harness, a.Session, a.Account
+		r.Model, r.Harness, r.HarnessVersion, r.Session, r.Account = a.Model, a.Harness, a.HarnessVersion, a.Session, a.Account
 		r.Unattended = true
 		if a.Workspace != "" {
 			r.StartRework(a.Workspace, o.heads)

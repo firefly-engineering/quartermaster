@@ -204,13 +204,18 @@ func TestScripts(t *testing.T) {
 		t.Skip("no sh")
 	}
 	for name, script := range map[string]string{
-		"prepare": prepareScript,
-		"launch":  string(Launch("claude", "/work/it's/issue-1", false)),
-		"impure":  string(Launch("cl'aude", "/work/o/r/issue-1", true)),
+		"prepare":       prepareScript,
+		"version":       versionScript,
+		"volumeVersion": volumeVersionScript,
+		"launch":        string(Launch("claude", "/work/it's/issue-1", false)),
+		"impure":        string(Launch("cl'aude", "/work/o/r/issue-1", true)),
 	} {
 		if out, err := exec.CommandContext(t.Context(), sh, "-n", "-c", script).CombinedOutput(); err != nil {
 			t.Errorf("%s: %v: %s\n%s", name, err, out, script)
 		}
+	}
+	if !strings.Contains(volumeVersionScript, "bash -c ") {
+		t.Errorf("volumeVersionScript does not source devshell in bash: %s", volumeVersionScript)
 	}
 }
 

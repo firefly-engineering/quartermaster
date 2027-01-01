@@ -38,8 +38,8 @@ type StageRun struct {
 // Started is the agent a stage started: what its record keeps of it.
 type Started struct {
 	// PaneMachine is the machine of Pane, as the record keeps it (record.AgentRun): "" is this one.
-	Pane, PaneMachine                string
-	Model, Harness, Session, Account string
+	Pane, PaneMachine                                string
+	Model, Harness, HarnessVersion, Session, Account string
 	// Workspace is the checkout made for the agent, a rework's; "" when it works in the run's.
 	Workspace string
 	Warnings  []string

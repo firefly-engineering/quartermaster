@@ -1,6 +1,7 @@
 package container
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -50,6 +51,14 @@ nix print-dev-env --quiet "$1" --profile ` + kept + `/profile "tarball+file://` 
 mv -f ` + devshell + `.new ` + devshell + `
 exec bash -c '. "$0" >&2; IFS=:; for d in $PATH; do for f in "$d"/*; do [ -f "$f" ] && [ -x "$f" ] && printf "%s\n" "${f##*/}"; done; done; true' ` + devshell + `
 `
+
+// versionScript prints a program's version inside a container, or exits with machine.ExitMissing
+// when the program is not on PATH there.
+var versionScript = fmt.Sprintf(`command -v "$1" >/dev/null 2>&1 || exit %d; exec "$@"`, machine.ExitMissing)
+
+// volumeVersionScript enters the volume's devshell in bash (as nix print-dev-env writes bash)
+// and prints a program's version, or exits with machine.ExitMissing when the program is not on PATH there.
+var volumeVersionScript = fmt.Sprintf(`exec bash -c '. "$0" >/dev/null 2>&1; command -v "$1" >/dev/null 2>&1 || exit %d; exec "$@"' %s "$@"`, machine.ExitMissing, devshell)
 
 // evaluationWait bounds, in seconds, the evaluation of a devshell at a launch: less than the worklog's patience with an
 // agent that is starting.

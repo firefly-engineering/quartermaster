@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -643,6 +644,132 @@ func TestPreflight(t *testing.T) {
 
 	check(newFixture(t, func(e *config.Environment) { e.Base, e.SSHUser = "", "" }), `environment "far" lacks base, ssh_user`)
 	check(newFixture(t, func(e *config.Environment) { e.SSHKey = "/nowhere/key" }), "the public half of ssh_key")
+}
+
+// A vm base records the versions of harnesses installed in it when built; Preflight compares them with this
+// machine's without booting the base. Stderr is not merged into stdout, and ssh/command failures are recorded
+// as errors so preflight warns.
+func TestPreflightBaseHarnessVersion(t *testing.T) {
+	t.Parallel()
+	hereBin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(hereBin, "claude"), "echo '2.1.358 (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := exectest.WriteScript(filepath.Join(hereBin, "mint"), "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		says     string
+		fail     string
+		wantWarn string
+	}{
+		"older":       {says: baseVersionOK + "2.1.318 (Claude Code)\n", wantWarn: "has version 2.1.318, older than this machine's 2.1.358"},
+		"equal":       {says: baseVersionOK + "2.1.358 (Claude Code)\n"},
+		"newer":       {says: baseVersionOK + "2.1.400 (Claude Code)\n"},
+		"unparseable": {says: baseVersionOK + "not-a-version\n", wantWarn: "could not be read"},
+		"cmd fails":   {fail: "broken", wantWarn: "could not be read: ssh: broken"},
+		"not in base": {says: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, nil)
+			f.vm.at.Host.Env = []string{"PATH=" + hereBin}
+			f.vm.cfg.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
+			f.Edit(func(s *vmtest.State) {
+				if c.says != "" {
+					s.Says = map[string]string{"--version": c.says}
+				}
+				if c.fail != "" {
+					s.Fail = map[string]string{"--version": c.fail}
+				}
+			})
+			f.build(t, "")
+			for _, call := range f.Calls() {
+				if strings.Contains(call, "--version") && strings.Contains(call, "2>&1") && strings.Contains(call, "exec ") {
+					// Ensure the version command itself does not merge stderr into stdout.
+					if _, after, ok := strings.Cut(call, "exec "); ok && strings.Contains(after, "2>&1") {
+						t.Errorf("version probe merges stderr into stdout: %s", call)
+					}
+				}
+			}
+			f.Forget()
+			r := f.vm.Preflight(t.Context(), testHarness)[0]
+			if len(r.Failures) != 0 {
+				t.Fatalf("unexpected failures: %q", r.Failures)
+			}
+			if calls := f.Calls(); len(calls) != 1 {
+				t.Errorf("preflight booted or made extra calls: %q", calls)
+			}
+			if c.wantWarn == "" {
+				if len(r.Warnings) != 0 {
+					t.Errorf("got warnings %q, want none", r.Warnings)
+				}
+				return
+			}
+			if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], c.wantWarn) {
+				t.Errorf("got warnings %q, want one containing %q", r.Warnings, c.wantWarn)
+			}
+		})
+	}
+}
+
+// Prepare reads the guest's harness version before writing the launch credentials to the guest.
+func TestPrepareVersionBeforeTokens(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	f.Edit(func(s *vmtest.State) {
+		s.Says = map[string]string{
+			"--version": "2.1.318 (Claude Code)\n",
+			`"$HOME"`:   "/home/devbox\n",
+			"rev-parse": vmtest.Rev + "\n",
+		}
+	})
+	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}
+	// Wrap the host git so Prepare's populate succeeds while trunk's flake.lock still matches the built template.
+	origGit := f.vm.at.Host.Git
+	f.vm.at.Host.Git = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "remote.origin.url"):
+			return []byte("https://github.com/o/r.git\n"), nil
+		case slices.Contains(args, "for-each-ref"):
+			return nil, nil
+		case slices.Contains(args, "bundle"):
+			return nil, nil
+		case slices.Contains(args, "symbolic-ref"):
+			return []byte("main\n"), nil
+		case slices.Contains(args, "user.name"):
+			return []byte("Dev\n"), nil
+		case slices.Contains(args, "user.email"):
+			return []byte("dev@example.com\n"), nil
+		default:
+			return origGit(ctx, dir, args...)
+		}
+	}
+	f.vm.at.Host.JJ = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		return []byte("dev@example.com\n"), nil
+	}
+	f.Forget()
+	line, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c, Harness: testHarness})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line.Started()
+	if line.HarnessVersion != "2.1.318" {
+		t.Errorf("HarnessVersion = %q, want 2.1.318", line.HarnessVersion)
+	}
+	verIdx, tokIdx := -1, -1
+	for i, call := range f.Calls() {
+		if strings.Contains(call, "--version") && verIdx < 0 {
+			verIdx = i
+		}
+		if strings.Contains(call, "cat >"+tokens) && tokIdx < 0 {
+			tokIdx = i
+		}
+	}
+	if verIdx < 0 || tokIdx < 0 || verIdx > tokIdx {
+		t.Errorf("version probe at %d, tokens write at %d; want version before tokens\ncalls:\n%s", verIdx, tokIdx, strings.Join(f.Calls(), "\n"))
+	}
 }
 
 // The kind allows nix and every host and keeps a run's checkout itself. A run whose template is not ready,

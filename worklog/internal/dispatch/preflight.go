@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/identity"
@@ -111,7 +112,7 @@ func PreflightIdentity(who identity.Identity, env []string) string {
 // what a nix store said a program needs.
 func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.Environments, host hosttools.Tools, name string, m machine.Machine) MachinePreflight {
 	if cfg.Elsewhere(name) {
-		return preflightAway(ctx, cfg, envs, name, m, "", nil)
+		return preflightAway(ctx, cfg, envs, host, name, m, "", nil, true)
 	}
 	out := MachinePreflight{Missing: map[string]string{}}
 	for _, n := range needsOf(cfg, name, nil, []string{""}) {
@@ -129,8 +130,9 @@ func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.E
 }
 
 // preflightAway is PreflightMachine of another machine than this one, for the runs of repo claimed in each of
-// claims: nil is one in each isolation it declares, or on its bare host when it declares none.
-func preflightAway(ctx context.Context, cfg config.Config, envs environment.Environments, name string, m machine.Machine, repo string, claims []string) MachinePreflight {
+// claims: nil is one in each isolation it declares, or on its bare host when it declares none. When checkVersions
+// is true, each declared harness whose kind has a version command is also compared with this machine's.
+func preflightAway(ctx context.Context, cfg config.Config, envs environment.Environments, host hosttools.Tools, name string, m machine.Machine, repo string, claims []string, checkVersions bool) MachinePreflight {
 	out := MachinePreflight{Missing: map[string]string{}}
 	if m == nil {
 		out.Silent = errors.New("it cannot be reached from here")
@@ -184,9 +186,99 @@ func preflightAway(ctx context.Context, cfg config.Config, envs environment.Envi
 		if !out.grounded(ctx, envs, at, kinds[i]) {
 			continue // for any harness
 		}
-		out.start(ctx, envs, at, harnesses)
+		out.start(ctx, envs, at, harnesses, checkVersions)
+	}
+	if checkVersions {
+		out.checkVersions(ctx, cfg, host, name, m, kinds)
 	}
 	return out
+}
+
+// checkVersions asks m, the other machine called name, for the version of each harness it declares (and is not
+// missing) in its non-container isolations, compares it with this machine's, and adds a warning to p when older
+// or unreadable. Container images are checked by their own environment's CheckVersions in start.
+func (p *MachinePreflight) checkVersions(ctx context.Context, cfg config.Config, host hosttools.Tools, name string, m machine.Machine, kinds []string) {
+	type probe struct {
+		harness   string
+		where     string
+		kind      string
+		thereProg string
+		hereProgs []string
+		args      []string
+	}
+	var probes []probe
+	declared := slices.Clone(cfg.Machine[name].Capabilities)
+	slices.Sort(declared)
+	for _, c := range slices.Compact(declared) {
+		h, ok := cfg.Harness[c]
+		if !ok || p.Missing[c] != "" {
+			continue
+		}
+		args, ok := environment.VersionArgs(h.Kind)
+		if !ok {
+			continue
+		}
+		var forHarness []probe
+		seen := map[string]bool{}
+		for _, kind := range kinds {
+			if kind == environment.KindContainer {
+				continue
+			}
+			thereProg := h.Program()
+			hereProgs := []string{h.Program(), h.SandboxProgram()}
+			if kind != environment.KindHost {
+				thereProg, _ = cfg.Sandboxed(name, c)
+				hereProgs = []string{h.SandboxProgram(), h.Program()}
+			}
+			if seen[thereProg] {
+				continue
+			}
+			seen[thereProg] = true
+			forHarness = append(forHarness, probe{harness: c, kind: h.Kind, thereProg: thereProg, hereProgs: hereProgs, args: args})
+		}
+		if len(forHarness) > 1 {
+			for i := range forHarness {
+				forHarness[i].where = "program " + forHarness[i].thereProg
+			}
+		}
+		probes = append(probes, forHarness...)
+	}
+	if len(probes) == 0 {
+		return
+	}
+	type answer struct {
+		out []byte
+		err error
+	}
+	there := make([]answer, len(probes))
+	var wg sync.WaitGroup
+	for i, pr := range probes {
+		wg.Go(func() {
+			there[i].out, there[i].err = environment.ReadVersionOutput(ctx, m, pr.thereProg, pr.args)
+		})
+	}
+	wg.Wait()
+
+	type localResult struct {
+		out   []byte
+		found bool
+		err   error
+	}
+	localCache := map[string]localResult{}
+	for i, pr := range probes {
+		key := pr.kind + "\x00" + strings.Join(pr.hereProgs, "\x00")
+		w := environment.CompareVersionWarning(pr.harness, pr.where, pr.kind, there[i].out, there[i].err, func() ([]byte, bool, error) {
+			if res, ok := localCache[key]; ok {
+				return res.out, res.found, res.err
+			}
+			out, found, err := environment.ReadLocalVersion(ctx, host, pr.hereProgs, pr.args)
+			localCache[key] = localResult{out, found, err}
+			return out, found, err
+		})
+		if w != "" && !slices.Contains(p.Warnings, w) {
+			p.Warnings = append(p.Warnings, w)
+		}
+	}
 }
 
 // grounded reports whether the machine has what the environment of a run placed as at, of kind, rests on
@@ -214,7 +306,8 @@ func (p *MachinePreflight) grounded(ctx context.Context, envs environment.Enviro
 }
 
 // start adds to p those of harnesses that cannot be started in the environment of a run placed as at, and what it warns of.
-func (p *MachinePreflight) start(ctx context.Context, envs environment.Environments, at environment.Placed, harnesses []string) {
+// When checkVersions is true, an environment implementing environment.VersionChecker also compares harness versions.
+func (p *MachinePreflight) start(ctx context.Context, envs environment.Environments, at environment.Placed, harnesses []string, checkVersions bool) {
 	if envs == nil || len(harnesses) == 0 {
 		return
 	}
@@ -223,6 +316,7 @@ func (p *MachinePreflight) start(ctx context.Context, envs environment.Environme
 		p.Broken = err
 		return
 	}
+	var okHarnesses []string
 	for i, r := range env.Preflight(ctx, harnesses...) {
 		for _, line := range r.Warnings {
 			if !slices.Contains(p.Warnings, line) { // of another isolation
@@ -231,6 +325,19 @@ func (p *MachinePreflight) start(ctx context.Context, envs environment.Environme
 		}
 		if len(r.Failures) > 0 {
 			p.Missing[harnesses[i]] = strings.Join(r.Failures, "; ")
+		} else {
+			okHarnesses = append(okHarnesses, harnesses[i])
+		}
+	}
+	if checkVersions && len(okHarnesses) > 0 {
+		if vc, ok := env.(environment.VersionChecker); ok {
+			for _, ws := range vc.CheckVersions(ctx, okHarnesses...) {
+				for _, line := range ws {
+					if !slices.Contains(p.Warnings, line) {
+						p.Warnings = append(p.Warnings, line)
+					}
+				}
+			}
 		}
 	}
 }

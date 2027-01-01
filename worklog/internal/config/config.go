@@ -716,7 +716,7 @@ func (h Harness) SandboxName() string { return path.Base(h.SandboxProgram()) }
 // leading `/<name>` becomes that. Text led by a path or an already-qualified command is kept.
 func (h Harness) Prompt(text string) string {
 	rest, ok := strings.CutPrefix(text, "/")
-	if h.Kind != "omp" || !ok {
+	if h.Kind != quota.KindOmp || !ok {
 		return text
 	}
 	name := rest

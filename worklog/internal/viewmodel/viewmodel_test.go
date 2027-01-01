@@ -245,7 +245,7 @@ func TestRowSaysWhatItWaitsFor(t *testing.T) {
 func TestRowFields(t *testing.T) {
 	t.Parallel()
 	front := map[string]string{"a": "state: TODO\nkind: issue\ntitle: T\nrepo: o/r\nref: o/r#7\nbatch: b\ntier: basic\nroute: /implement\nsummary: S\npr: o/r#8\nlinks: [https://x.test]\nnext: 3\n" +
-		"pane: s/p\nmodel: big\nstage: implement\nwaiting_since: 2026-12-20 10:00:00\n"}
+		"pane: s/p\nmodel: big\nharness: claude\nharness_version: 2.1.318\nstage: implement\nwaiting_since: 2026-12-20 10:00:00\n"}
 	cfg := config.Config{Models: []config.Model{{Name: "small"}, {Name: "big"}}, TierMinimum: map[string]string{"basic": "small"}}
 	r := vm.Of(vm.In{Records: records(t, front, "a"), Config: cfg}).Section(vm.SectionBacklog).Rows[0]
 	if r.State != note.Todo || r.Kind != record.KindIssue || r.Title != "T" || r.Repo != "o/r" || r.Ref != "o/r#7" || r.Batch != "b" || r.Tier != "basic" ||

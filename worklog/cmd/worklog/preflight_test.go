@@ -145,10 +145,13 @@ func TestPreflightMachineWarning(t *testing.T) {
 	h := testHost(t)
 	bin, work := t.TempDir(), t.TempDir()
 	wrapper := filepath.Join(bin, "claude")
-	for _, name := range []string{"claude", "nix", "playpen", "mint"} {
+	for _, name := range []string{"nix", "playpen", "mint"} {
 		if err := exectest.WriteScript(filepath.Join(bin, name), "exit 0\n"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := exectest.WriteScript(wrapper, "echo '2.1.358 (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
 	}
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) { s.Home, s.Path = t.TempDir(), bin+":"+os.Getenv("PATH") })
@@ -188,4 +191,70 @@ capabilities = ["nix", "playpen", "claude"]
 		t.Fatal(err)
 	}
 	check(1, "machine shirka: claude: harness claude: program "+wrapper+" is a script that runs /opt/none/bash, which the launch does not grant: name it in "+key+"\n")
+}
+
+// worklog preflight warns when another machine's harness is older or unreadable, stays quiet when equal or newer,
+// and exits 0 in all cases.
+func TestPreflightMachineHarnessVersion(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		thereScript string
+		wantOut     string
+	}{
+		"older":      {"echo '2.1.318 (Claude Code)'\n", "warning: machine shirka: harness claude: version 2.1.318 is older than this machine's 2.1.358\n"},
+		"equal":      {"echo '2.1.358 (Claude Code)'\n", ""},
+		"newer":      {"echo '2.1.400 (Claude Code)'\n", ""},
+		"unreadable": {"echo 'oops'\n", "warning: machine shirka: harness claude: its version could not be read:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := testHost(t)
+			hereBin, thereBin, work := t.TempDir(), t.TempDir(), t.TempDir()
+			if err := exectest.WriteScript(filepath.Join(hereBin, "claude"), "echo '2.1.358 (Claude Code)'\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := exectest.WriteScript(filepath.Join(hereBin, "mint"), "exit 0\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := exectest.WriteScript(filepath.Join(thereBin, "claude"), c.thereScript); err != nil {
+				t.Fatal(err)
+			}
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) { s.Home, s.Path = t.TempDir(), thereBin+":"+os.Getenv("PATH") })
+			h.lookPath = func(name string) (string, error) {
+				if name == "rex" {
+					return rx.Bin, nil
+				}
+				return "", errors.New("not found")
+			}
+			h.environ = []string{"PATH=" + hereBin + ":" + os.Getenv("PATH")}
+			cfg := filepath.Join(h.cwd, "worklog.toml")
+			if err := os.WriteFile(cfg, []byte(`[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.shirka]
+rex = "shirka"
+workspace_root = "`+work+`"
+capabilities = ["host", "claude"]
+`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, errb bytes.Buffer
+			code := run([]string{"preflight", "--config", cfg}, &out, &errb, h)
+			if code != 0 || errb.Len() != 0 {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+			}
+			if c.wantOut == "" {
+				if out.String() != "" {
+					t.Errorf("got %q, want empty", out.String())
+				}
+				return
+			}
+			if !strings.HasPrefix(out.String(), c.wantOut) || strings.Count(out.String(), "\n") != 1 {
+				t.Errorf("got %q, want one line starting %q", out.String(), c.wantOut)
+			}
+		})
+	}
 }

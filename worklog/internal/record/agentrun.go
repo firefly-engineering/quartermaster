@@ -31,9 +31,10 @@ type AgentRun struct {
 	// Machine is the configured machine the run was claimed on (ADR 0033), by its name; "" is the main
 	// machine with no name of its own, a session's, or a record from before the key. A rework is made on
 	// its run's machine, so it is SpareWS's too, and known while either checkout is left.
-	Machine string
-	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
-	Harness string // the harness it runs through, by its config name
+	Machine        string
+	Model          string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness        string // the harness it runs through, by its config name
+	HarnessVersion string // the version of Harness the run's last agent started on, "" when unknown
 	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
 	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
 	// antigravity too.
@@ -408,7 +409,7 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 	a.PaneMachine = str(KeyPaneMachine)
 	a.Environment, a.SpareEnvironment = str(KeyEnvironment), str(KeySpareEnv)
 	a.Machine = str(KeyMachine)
-	a.Model, a.Harness = str(KeyModel), str(KeyHarness)
+	a.Model, a.Harness, a.HarnessVersion = str(KeyModel), str(KeyHarness), str(KeyHarnessVersion)
 	a.Session, a.Account = str(KeySession), str(KeyAccount)
 	a.Report = str(KeyReport)
 	a.Gate, a.ReviewerStopped = str(KeyGate), str(KeyStopped)

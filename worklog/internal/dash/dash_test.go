@@ -804,3 +804,25 @@ func TestDetailShowsTheAnswers(t *testing.T) {
 		t.Errorf("the detail lacks %q:\n%s", want, b.String())
 	}
 }
+
+// The detail shows the harness version beside the model and harness when recorded, and omits it when empty.
+func TestDetailShowsHarnessVersion(t *testing.T) {
+	t.Parallel()
+	render := func(r *record.Record, row viewmodel.Row) string {
+		var b strings.Builder
+		for _, l := range detailOf(r, row, nil, time.Time{}, 0) {
+			b.WriteString(l.text + "\n")
+		}
+		return b.String()
+	}
+	r := &record.Record{ID: "a", Title: "T"}
+	r.Model, r.Harness, r.HarnessVersion = "claude-sonnet", "claude", "2.1.318"
+	got := render(r, viewmodel.Row{Model: r.Model})
+	if want := "model: claude-sonnet\nharness: claude\nharness_version: 2.1.318\n"; !strings.Contains(got, want) {
+		t.Errorf("detail lacks %q:\n%s", want, got)
+	}
+	r.HarnessVersion = ""
+	if got := render(r, viewmodel.Row{Model: r.Model}); strings.Contains(got, "harness_version") {
+		t.Errorf("empty version shown:\n%s", got)
+	}
+}

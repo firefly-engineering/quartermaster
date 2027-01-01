@@ -588,12 +588,12 @@ func (d Dispatcher) probe(ctx context.Context, name, repo, claimed string) Machi
 		if claimed != "" {
 			claims = []string{claimed}
 		}
-		return preflightAway(ctx, d.Config, d.Environment, name, d.Machines[name], repo, claims)
+		return preflightAway(ctx, d.Config, d.Environment, d.Host, name, d.Machines[name], repo, claims, false)
 	}
 	found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, name, nil)
 	if claimed != "" {
 		found.start(ctx, d.Environment, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed},
-			d.Config.Candidate(name).Harnesses)
+			d.Config.Candidate(name).Harnesses, false)
 	}
 	return found
 }

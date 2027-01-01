@@ -17,12 +17,19 @@ import (
 // it back is not known, nor all that a home and /var gather, so neither is left to grow for ever.
 const maxSteps = 10
 
+// recordedVersion is what a harness program's version command answered when a base was built.
+type recordedVersion struct {
+	Output string `json:"output,omitempty"`
+	Err    string `json:"err,omitempty"`
+}
+
 // image is what the state directory keeps of a base or a template, beside what its name says.
 type image struct {
-	Kin    string // VM.kin as it was made
-	System string // the NixOS system it runs, "" when it was made before this was kept
-	Steps  int    // how many times in a row one was made from the one before it, this one included
-	Seq    int    // order in which it was made, 0 when it was adopted or made before this was kept
+	Kin      string                     // VM.kin as it was made
+	System   string                     // the NixOS system it runs, "" when it was made before this was kept
+	Steps    int                        // how many times in a row one was made from the one before it, this one included
+	Seq      int                        // order in which it was made, 0 when it was adopted or made before this was kept
+	Versions map[string]recordedVersion `json:",omitempty"` // harness program -> version output recorded when the base was made
 }
 
 // kin is what an image must share with one made from it, as nothing changes it later: the disk's size, the

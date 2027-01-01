@@ -138,17 +138,18 @@ type Dispatcher struct {
 
 // Result is a dispatch's outcome.
 type Result struct {
-	Ref       string // the ref; "" for a batch
-	Mode      string
-	Item      string // the record; "" when a ref has none (session only)
-	Path      string // the record's file, or the records' directory when there is none
-	To        string // the workspace label prompted
-	Pane      string // the pane prompted
-	Workspace string // fresh: the ref's or the batch's workspace
-	Reused    bool   // fresh: the workspace existed already
-	Closed    string // fresh: the tab of the record's previous worker, closed first; "" for none
-	Model     string // the model of the channel the agent runs on (ADR 0024), by its config name
-	Harness   string // the harness of that channel
+	Ref            string // the ref; "" for a batch
+	Mode           string
+	Item           string // the record; "" when a ref has none (session only)
+	Path           string // the record's file, or the records' directory when there is none
+	To             string // the workspace label prompted
+	Pane           string // the pane prompted
+	Workspace      string // fresh: the ref's or the batch's workspace
+	Reused         bool   // fresh: the workspace existed already
+	Closed         string // fresh: the tab of the record's previous worker, closed first; "" for none
+	Model          string // the model of the channel the agent runs on (ADR 0024), by its config name
+	Harness        string // the harness of that channel
+	HarnessVersion string // the version of Harness the agent started on; "" when unknown
 	// Warnings are one line each: a quota ahead of pace that the dispatch used anyway, as no
 	// qualifying channel had headroom, a session tab rename that failed, or a trunk that could not be fetched.
 	Warnings []string
@@ -650,7 +651,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				if j.back != nil && j.back.review != nil {
 					r.DevReview = j.back.review
 				}
-				r.Model, r.Harness = a.Model, a.Harness
+				r.Model, r.Harness, r.HarnessVersion = a.Model, a.Harness, a.HarnessVersion
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended
 				claimed = r
@@ -753,7 +754,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
-	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, append(unfetched, a.Warnings...)
+	res.Model, res.Harness, res.HarnessVersion, res.Warnings = a.Model, a.Harness, a.HarnessVersion, append(unfetched, a.Warnings...)
 	aside.discard()
 	if from != nil {
 		if brought {

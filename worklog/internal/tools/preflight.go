@@ -101,6 +101,21 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 		env, err := envs.Named(at)
 		if err == nil {
 			ready = env.Preflight(ctx, harnesses...)
+			if vc, ok := env.(environment.VersionChecker); ok {
+				var okIdx []int
+				var okHarnesses []string
+				for i, h := range harnesses {
+					if (name != "" || review || cfg.Harness[h].Sandbox != "") && len(ready[i].Failures) == 0 {
+						okIdx = append(okIdx, i)
+						okHarnesses = append(okHarnesses, h)
+					}
+				}
+				if len(okHarnesses) > 0 {
+					for j, ws := range vc.CheckVersions(ctx, okHarnesses...) {
+						ready[okIdx[j]].Warnings = append(ready[okIdx[j]].Warnings, ws...)
+					}
+				}
+			}
 		}
 		for i, h := range harnesses {
 			p := HarnessPreflight{Harness: h, Environment: name, ReviewOnly: review}
