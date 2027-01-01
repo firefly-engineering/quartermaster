@@ -498,6 +498,18 @@ func (e *NotStartedError) Error() string {
 	return fmt.Sprintf("rex: %s did not start in pane %s within %s", e.Command, e.Pane, e.Patience)
 }
 
+// NotSettledError is an AgentStart whose program is in the foreground and reporting,
+// but stayed working or did not stay quiet for Settle within Patience.
+type NotSettledError struct {
+	Command, Pane string
+	Patience      time.Duration
+	Status        string
+}
+
+func (e *NotSettledError) Error() string {
+	return fmt.Sprintf("rex: %s in pane %s did not settle within %s (last status %s)", e.Command, e.Pane, e.Patience, e.Status)
+}
+
 // AgentStart labels pane's block name, then types command and args into its shell and presses
 // Enter: rex has no agent kinds, so command is the program to run. It returns once the program is
 // in the foreground and has reported idle or done unchanged for Settle. Not by Patience is an
@@ -510,7 +522,8 @@ func (e *NotStartedError) Error() string {
 // whether they mean the launch is over: the first error one returns ends the wait, as it is.
 // With no over, the pane is not read.
 //
-// A wait that ends with no agent in the foreground is a *NotStartedError.
+// A wait that ends with no agent in the foreground is a *NotStartedError; one whose agent is
+// running and reporting, but did not settle, is a *NotSettledError.
 func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string, over ...func(screen []byte) error) error {
 	s, b, err := split(pane)
 	if err != nil {
@@ -575,7 +588,7 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 			if status == "" || status == Blocked {
 				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: if its screen asks a question, as a folder-trust one, start it there by hand to answer it, else check that it reports OSC 7501", command, pane, patience)
 			}
-			return fmt.Errorf("rex: %s in pane %s did not settle within %s (last status %s)", command, pane, patience, status)
+			return &NotSettledError{Command: command, Pane: pane, Patience: patience, Status: status}
 		}
 		select {
 		case <-ctx.Done():

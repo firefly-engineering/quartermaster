@@ -2532,8 +2532,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `the account changed`, `the checkout changed`, `the checkout was recreated`, `no session to
      resume`). A resumed agent that does not start (it exits, or reports no status within the
      start patience) has its tab closed and is replaced, once, by a new agent with a new session
-     and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal is
-     not retried. A harness of another kind than these two gets no flag, and the claim drops
+     and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal and a
+     running agent that did not settle are not retried. A harness of another kind than these two gets no flag, and the claim drops
      `session` and `account`. How often a session is resumed is not limited here.
      On a harness of kind `antigravity` there is no id: the claim writes `account` alone, which
      marks that the checkout has a conversation, and drops `session`. The same rule decides

@@ -113,7 +113,7 @@ type Block struct {
 	Kind       string   // the program in its foreground; "" for its shell
 	App        string   // the app in program_status, as "claude-code"; "" omits it
 	Status     string   // what Kind last reported; "" for nothing
-	Reports    int      // how many reports rex recorded: a paste into an agent is one more
+	Reports    int      // how many reports rex recorded: a paste into an agent is one more by default; with StartReports or PromptReports set, each non-empty scripted status adds one when program_status is next called
 	Screen     string   // its screen and scrollback, as `capture` prints them
 	pending    []string // scripted statuses popped by successive program_status calls
 }

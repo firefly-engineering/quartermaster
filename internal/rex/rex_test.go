@@ -361,7 +361,7 @@ func TestAgentStartSettle(t *testing.T) {
 			t.Fatalf("done held %s, want at least %s", held, settle)
 		}
 	})
-	checkUnsettled := func(t *testing.T, err error) {
+	checkUnsettled := func(t *testing.T, err error, wantStatus string) {
 		t.Helper()
 		if err == nil {
 			t.Fatal("succeeded without settling")
@@ -371,12 +371,16 @@ func TestAgentStartSettle(t *testing.T) {
 			strings.Contains(err.Error(), "reported no status") || strings.Contains(err.Error(), "waiting on a question") {
 			t.Fatalf("misleading error: %v", err)
 		}
+		var notSettled *NotSettledError
+		if !errors.As(err, &notSettled) || notSettled.Command != "agy" || notSettled.Pane != sess+"/"+agent || notSettled.Status != wantStatus {
+			t.Fatalf("got %T (%v), want *NotSettledError with status %q", err, err, wantStatus)
+		}
 	}
 	t.Run("still working at patience", func(t *testing.T) {
 		t.Parallel()
 		f := &fakeRex{t: t, status: status("working", 22)}
 		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 20 * time.Millisecond, Settle: 5 * time.Millisecond}
-		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil))
+		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil), Working)
 	})
 	t.Run("never quiet at patience", func(t *testing.T) {
 		t.Parallel()
@@ -386,7 +390,7 @@ func TestAgentStartSettle(t *testing.T) {
 			return statusAt("idle", 22, fmt.Sprintf("2026-11-09T10:00:%02dZ", n))
 		}}
 		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 25 * time.Millisecond, Settle: 10 * time.Millisecond}
-		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil))
+		checkUnsettled(t, c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil), Idle)
 	})
 }
 
