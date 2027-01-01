@@ -2,12 +2,13 @@
 // the bases and templates of the vm environments, the volumes of the container ones, and the devshells of projects on other machines.
 //
 // [Keeper.Tend] is `worklog environment tend`, which each of bosun's ticks calls: of what work waits for, it starts
-// at most one preparation on each machine, in a process of its own, and removes the images that nothing has used
-// for a time. It waits for no preparation. [Keeper.Make] is that process, and [Keeper.ByHand] a preparation that
-// the developer asked for. Either holds its machine's place (place.go), so there is never a second one there.
+// at most one preparation on each machine, in a process of its own, and has the images and volumes removed that nothing has
+// used for a time, a container's in a process of its own too. It waits for neither. [Keeper.Make] and [Keeper.Remove] are those processes, and
+// [Keeper.ByHand] a preparation that the developer asked for. Each holds its machine's place (place.go), so there is never a second one there.
 //
-// tend.go decides; place.go keeps, in files of Keeper.Dir, what runs on each machine and what failed. What an
-// image is, and how one is made and deleted, is package vm's and package sandbox's to know.
+// tend.go decides, and contained.go what is removed of the containers', on every machine; place.go keeps, in files of
+// Keeper.Dir, what runs on each machine and what failed. What an image is, and how one is made and deleted, is package
+// vm's, package container's and package sandbox's to know.
 package upkeep
 
 import (
@@ -29,21 +30,32 @@ type Keeper struct {
 	VM     vm.Paths
 	// Elsewhere is what prepares project repo on the configured machine, another than this one.
 	Elsewhere func(repo, machine string) (environment.Preparer, error)
-	// Contained is what prepares project repo in the environment of kind container called name, on this machine.
-	Contained func(repo, name string) (environment.Preparer, error)
+	// Contained is what prepares project repo in the environment of kind container called name, on machine, "" for this one.
+	Contained func(repo, name, machine string) (environment.Preparer, error)
+	// Containers is what the containers of machine, "" for this one, start from; nil when there never was any.
+	Containers func(machine string) (Containers, error)
 	// OpenRunIn reports whether an open run of project repo was claimed in the environment called name.
 	OpenRunIn func(repo, name string) (bool, error)
 	Dir       string                 // its own state, "" when there is nowhere for one
 	Free      func() (uint64, error) // the bytes free on the disk of the vms
 	// Start starts Make of u in a process that outlives this one, and writes to the file log.
 	Start func(u vocab.Unprepared, log string) error
-	Now   func() time.Time
+	// StartRemoval starts Remove on machine, "" for this one, likewise.
+	StartRemoval func(machine, log string) error
+	// Afresh is the Keeper of the configuration as it is when called, for a removal, which goes on for minutes; nil for this one still.
+	Afresh func() (Keeper, error)
+	Now    func() time.Time
 }
 
 const (
 	// longest is how long a preparation that nobody watches may take: a hung one would keep its machine's place
 	// for good. A devshell built from source takes hours.
 	longest = 6 * time.Hour
+	// removing is how long a removal goes on to the next thing: a preparation that work waits for may wait for it.
+	removing = 10 * time.Minute
+	// looking bounds all the looks at one machine's Docker that say what is unused, however many projects have volumes there: bosun's
+	// pass lock is held for a tick's.
+	looking = 5 * time.Minute
 	// handover is how long a process that Tend started has to take its machine's place.
 	handover = time.Minute
 )
@@ -126,7 +138,7 @@ func (k Keeper) preparer(u vocab.Unprepared) (environment.Preparer, error) {
 	case u.Machine != "":
 		return k.Elsewhere(u.Repo, u.Machine)
 	case k.Config.Environment[u.Environment].Kind == config.KindContainer:
-		return k.Contained(u.Repo, u.Environment)
+		return k.Contained(u.Repo, u.Environment, "")
 	}
 	return nil, nil
 }

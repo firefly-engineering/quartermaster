@@ -23,12 +23,14 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/upkeep"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
-// environmentVerb is `worklog environment prepare` (prepareVerb) and `worklog environment tend` (tendVerb).
+// environmentVerb is `worklog environment prepare` (prepareVerb), `worklog environment tend` (tendVerb) and what the latter starts,
+// `worklog environment remove-unused` (removeVerb).
 func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -36,6 +38,8 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 			return prepareVerb(args[1:], stdout, stderr, h)
 		case "tend":
 			return tendVerb(args[1:], stdout, stderr, h)
+		case "remove-unused":
+			return removeVerb(args[1:], stdout, stderr, h)
 		}
 	}
 	return usage(stderr)
@@ -65,16 +69,82 @@ func tendVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return 0
 }
 
-// keeper is the upkeep of cfg's images. What it starts is `worklog environment prepare --auto`, which writes to a
-// log of its own.
+// removeVerb is `worklog environment remove-unused [--config <file>] [<machine>]`, which only a tend starts: upkeep.Keeper.Remove. It
+// wakes bosun when something went, as work may wait for the machine; not after a failure alone, which is not tried again at once.
+func removeVerb(args []string, stdout, stderr io.Writer, h host) int {
+	flags := flag.NewFlagSet("environment remove-unused", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	cfgFile := flags.String("config", "", "the config file, instead of the default one")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 1 {
+		return usage(stderr)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	load := func() (config.Config, error) {
+		return config.Load(config.Options{
+			Home:        h.home,
+			DefaultPath: defaultConfigPath(h.getenv, h.home),
+			Config:      absolute(*cfgFile, h.cwd),
+			NoCheckouts: true,
+		})
+	}
+	cfg, err := load()
+	if err == nil {
+		k := keeper(cfg, h, deps(cfg, h))
+		k.Afresh = func() (upkeep.Keeper, error) {
+			cfg, err := load()
+			if err != nil {
+				return upkeep.Keeper{}, err
+			}
+			return keeper(cfg, h, deps(cfg, h)), nil
+		}
+		var went bool
+		went, err = k.Remove(ctx, flags.Arg(0), func(line string) { _, _ = fmt.Fprintln(stdout, line) })
+		if went && h.wake != nil {
+			h.wake.path, h.wake.dirty = cfg.Bosun.Wake, true
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog environment remove-unused:", err)
+		return 1
+	}
+	return 0
+}
+
+// keeper is the upkeep of cfg's images. What it starts is `worklog environment prepare --auto` and `worklog environment
+// remove-unused`, each of which writes to a log of its own.
 func keeper(cfg config.Config, h host, d tools.Deps) upkeep.Keeper {
 	dir := stateDir(h, "quartermaster", "worklog", "upkeep")
 	now := h.now
 	if now == nil {
 		now = time.Now
 	}
+	// start starts this executable on `environment <verb>`, with cfg's config file.
+	start := func(log string, verb []string, args ...string) error {
+		if h.exe == "" {
+			return errors.New("cannot find this worklog executable to run")
+		}
+		all := append([]string{"environment"}, verb...)
+		if cfg.Flags.Config != "" {
+			all = append(all, "--config", cfg.Flags.Config)
+		}
+		_, err := command.Call{Path: h.exe, Dir: dir, Env: h.environ, Args: append(all, args...)}.Detach(log)
+		return err
+	}
 	return upkeep.Keeper{Config: cfg, VM: vmPaths(h, d.Host), Dir: dir, Now: now, OpenRunIn: d.OpenRunIn,
-		Contained: func(repo, name string) (environment.Preparer, error) { return prepares(d, repo, name, "") },
+		Contained: func(repo, name, machine string) (environment.Preparer, error) {
+			return prepares(d, repo, name, machine)
+		},
+		Containers: func(machine string) (upkeep.Containers, error) {
+			env, err := d.Environment.For(environment.Placed{Claimed: environment.BySandbox, Machine: machine})
+			if err != nil {
+				return nil, err
+			}
+			if c, ok := sandbox.ContainersOf(env); ok {
+				return c, nil
+			}
+			return nil, nil
+		},
 		Elsewhere: func(repo, machine string) (environment.Preparer, error) { return preparer(cfg, d, repo, machine) },
 		Free: func() (uint64, error) {
 			free, err := freeBytes(cmp.Or(h.getenv("TART_HOME"), filepath.Join(h.home, ".tart")))
@@ -84,13 +154,7 @@ func keeper(cfg config.Config, h host, d tools.Deps) upkeep.Keeper {
 			return free, err
 		},
 		Start: func(u vocab.Unprepared, log string) error {
-			if h.exe == "" {
-				return errors.New("cannot find this worklog executable to run")
-			}
-			args := []string{"environment", "prepare", "--auto"}
-			if cfg.Flags.Config != "" {
-				args = append(args, "--config", cfg.Flags.Config)
-			}
+			var args []string
 			if u.Machine != "" {
 				args = append(args, "--machine", u.Machine)
 			} else {
@@ -99,8 +163,13 @@ func keeper(cfg config.Config, h host, d tools.Deps) upkeep.Keeper {
 			if u.Repo != "" {
 				args = append(args, u.Repo)
 			}
-			_, err := command.Call{Path: h.exe, Dir: dir, Env: h.environ, Args: args}.Detach(log)
-			return err
+			return start(log, []string{"prepare", "--auto"}, args...)
+		},
+		StartRemoval: func(machine, log string) error {
+			if machine == "" {
+				return start(log, []string{"remove-unused"})
+			}
+			return start(log, []string{"remove-unused"}, machine)
 		}}
 }
 

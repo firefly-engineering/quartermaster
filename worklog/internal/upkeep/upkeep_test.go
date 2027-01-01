@@ -79,11 +79,12 @@ func setup(t *testing.T) *fixture {
 	f.k = Keeper{Config: cfg, Dir: filepath.Join(dir, "upkeep"),
 		VM: vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
 			Bounds: vm.Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}},
-		Elsewhere: func(string, string) (environment.Preparer, error) { return f.shirka, nil },
-		OpenRunIn: func(repo, _ string) (bool, error) { return f.open[repo], nil },
-		Free:      func() (uint64, error) { return f.free, nil },
-		Start:     func(u vocab.Unprepared, _ string) error { f.started = append(f.started, u); return nil },
-		Now:       func() time.Time { return f.now },
+		Elsewhere:  func(string, string) (environment.Preparer, error) { return f.shirka, nil },
+		Containers: func(string) (Containers, error) { return nil, nil },
+		OpenRunIn:  func(repo, _ string) (bool, error) { return f.open[repo], nil },
+		Free:       func() (uint64, error) { return f.free, nil },
+		Start:      func(u vocab.Unprepared, _ string) error { f.started = append(f.started, u); return nil },
+		Now:        func() time.Time { return f.now },
 	}
 	f.checkout(repo)
 	return f
@@ -337,9 +338,9 @@ func TestTendContainer(t *testing.T) {
 	f := setup(t)
 	f.k.Config.Environment["ship"] = config.Environment{Kind: config.KindContainer, Base: "path:/g#agent"}
 	ship := &shirka{lock: "1", prepared: map[string]bool{}}
-	f.k.Contained = func(_, name string) (environment.Preparer, error) {
-		if name != "ship" {
-			t.Errorf("asked for environment %q", name)
+	f.k.Contained = func(_, name, machine string) (environment.Preparer, error) {
+		if name != "ship" || machine != "" {
+			t.Errorf("asked for environment %q on machine %q", name, machine)
 		}
 		return ship, nil
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -45,8 +46,43 @@ func (b boundary) asContainer(name string) boundary {
 
 // store is the images and volumes of b, a container's.
 func (b boundary) store() container.Store {
-	return container.Store{Machine: b.p.machine(), Base: b.container.base, Dir: filepath.Join(b.p.Dir, "containers"),
+	s := container.Store{Machine: b.p.machine(), Dir: filepath.Join(b.p.Dir, "containers"),
 		Locks: filepath.Join(b.p.local(), "locks", "container", cmp.Or(b.on, "+here"))}
+	if b.container != nil {
+		s.Base = b.container.base
+	}
+	return s
+}
+
+// Containers is what the containers of a machine start from, whatever their environment and project, for package upkeep to
+// prune.
+type Containers struct{ b boundary }
+
+// ContainersOf is the Containers of the machine that e, a playpen or a container, is on. ok is false when there is nothing of the
+// worklog's to look for: this machine, where no preparation ever ran, so that one with no Docker is not asked for it, or another
+// that has nowhere for a run.
+func ContainersOf(e environment.Environment) (c Containers, ok bool) {
+	b, ok := e.(boundary)
+	if !ok || b.p.Dir == "" || b.p.local() == "" {
+		return c, false
+	}
+	b.container = nil
+	if b.p.Machine == nil {
+		if _, err := os.Stat(b.store().Locks); err != nil {
+			return c, false
+		}
+	}
+	return Containers{b}, true
+}
+
+// Look has do look at them, bounded. The Store has no Base.
+func (c Containers) Look(ctx context.Context, do func(context.Context, container.Store) error) error {
+	return c.b.step(ctx, func(ctx context.Context) error { return do(ctx, c.b.store()) })
+}
+
+// Remove is container.Store.Remove, bounded: a volume is a whole nix store of small files, which takes a while.
+func (c Containers) Remove(ctx context.Context, name string) error {
+	return c.b.bounded(ctx, machine.TransferWait, machine.TransferWait, func(ctx context.Context) error { return c.b.store().Remove(ctx, name) })
 }
 
 // hereWait bounds a look at this machine's Docker, as the vm kind's at Tart is: a daemon that hangs would hold up bosun's
@@ -55,17 +91,22 @@ const hereWait = 10 * time.Second
 
 // step is do, a look at b's machine, bounded.
 func (b boundary) step(ctx context.Context, do func(context.Context) error) error {
+	return b.bounded(ctx, hereWait, machine.StepWait, do)
+}
+
+// bounded is do, on b's machine, for no longer than here on this one, and there on another.
+func (b boundary) bounded(ctx context.Context, here, there time.Duration, do func(context.Context) error) error {
 	if b.p.Machine == nil {
-		bounded, cancel := context.WithTimeout(ctx, hereWait)
+		bounded, cancel := context.WithTimeout(ctx, here)
 		defer cancel()
 		err := do(bounded)
 		if err != nil && bounded.Err() != nil && ctx.Err() == nil {
-			return fmt.Errorf("the look at this machine's Docker did not finish within %s, so its daemon may hang: %w", hereWait, err)
+			return fmt.Errorf("what was asked of this machine's Docker did not finish within %s, so its daemon may hang: %w", here, errors.Join(bounded.Err(), err))
 		}
 		return err
 	}
 	a := b.there()
-	return a.said(a.within(ctx, machine.StepWait, do))
+	return a.said(a.within(ctx, there, do))
 }
 
 // containerSystem ends the nix system of a machine whose Docker playpen can supervise.

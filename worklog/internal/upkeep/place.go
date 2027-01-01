@@ -16,8 +16,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 )
 
-// place is a machine's room for one preparation: a lock, which the process that prepares holds to its end, and a
-// file that says what it prepares. A file with no holder is of one that was killed.
+// place is a machine's room for one preparation or removal: a lock, which the process that does it holds to its end, and a
+// file that says what it does. A file with no holder is of one that was killed.
 type place struct{ at string }
 
 // here names this machine's place: no machine can be called so.
@@ -34,7 +34,7 @@ func (p place) take(ctx context.Context) (release func(), err error) {
 // try is take, but a filelock.ErrHeld when another has the place.
 func (p place) try() (release func(), err error) { return filelock.Try(p.at + ".lock") }
 
-// running is a preparation under way.
+// running is a preparation under way, or a removal.
 type running struct {
 	vocab.Unprepared
 	Name  string    `json:"name"` // the image's, "" when it is not known
@@ -42,10 +42,19 @@ type running struct {
 	Auto  bool      `json:"auto"` // Tend started it
 	// Starting is written by Tend, for the process it is about to start, which writes its own.
 	Starting bool `json:"starting,omitempty"`
+	// Removes makes it a removal: the names of the bases and volumes of containers that go, and since when each is unused.
+	Removes map[string]time.Time `json:"removes,omitempty"`
+	// Projects are those that the Tend which starts a removal knew: a volume of one of them may be of use again.
+	Projects []string `json:"projects,omitempty"`
 }
+
+func (r running) removal() bool { return len(r.Removes) > 0 }
 
 // what names r, which may not have said yet what it is.
 func (r running) what() string {
+	if r.removal() {
+		return "the removal of unused bases and volumes"
+	}
 	if r.Unprepared == (vocab.Unprepared{}) {
 		return "another preparation"
 	}
@@ -86,9 +95,9 @@ func (k Keeper) forget(name string) error { return remove(k.failed(name)) }
 func (k Keeper) awaited(r running) bool { return r.Starting && k.Now().Sub(r.Since) < handover }
 
 // died counts what p says is under way as failed, when it is one that Tend started and that is gone with no word: it
-// was killed, by a restart perhaps. One still awaited did not. The caller holds the place.
+// was killed, by a restart perhaps. One still awaited did not, and a removal has no failure to keep: what is left is found again. The caller holds the place.
 func (k Keeper) died(p place) error {
-	if r, ok := p.get(); ok && r.Auto && !k.awaited(r) {
+	if r, ok := p.get(); ok && r.Auto && !r.removal() && !k.awaited(r) {
 		return k.fail(r.Name, "it ended with no word: it was killed, or could not start")
 	}
 	return nil

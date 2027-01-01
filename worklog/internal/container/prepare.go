@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -65,10 +67,17 @@ func (s Store) PrepareBase(ctx context.Context, say func(string)) (id string, er
 	if id, err = s.image(ctx); err == nil && id == "" {
 		err = errors.New("the base: Docker does not list the image it loaded")
 	}
-	if err == nil {
-		say(s.Tag() + ": made")
+	if err != nil {
+		return "", err
 	}
-	return id, err
+	// With its Tag alone, the image is freed when that goes. An id is no name to drop.
+	if !strings.HasPrefix(loaded, "sha256:") && loaded != s.Tag() {
+		if _, err := s.docker(ctx, "image", "rm", loaded); err != nil {
+			say(fmt.Sprintf("%s: it keeps the name %s too: %v", s.Tag(), loaded, err))
+		}
+	}
+	say(s.Tag() + ": made")
+	return id, nil
 }
 
 // loadedImage is the name, or the id, of the image that `docker load` says it loaded.
@@ -113,7 +122,7 @@ func (s Store) Prepare(ctx context.Context, p Project, say func(string)) (err er
 	if err := undo(ctx); err != nil {
 		return fmt.Errorf("removing what an earlier preparation left: %w", err)
 	}
-	last, err := s.last(ctx, p.Repo)
+	last, err := s.Last(ctx, p.Repo, volume)
 	if err != nil {
 		return err
 	}
@@ -165,7 +174,7 @@ func (s Store) Prepare(ctx context.Context, p Project, say func(string)) (err er
 }
 
 // Prune removes the volumes of p's project for another flake.lock than p's, but one that a container has mounted. One of
-// p's lock and another base may be another environment's, and is told of.
+// p's lock and another base may be another environment's, and is told of: package upkeep removes it once it is none's.
 func (s Store) Prune(ctx context.Context, p Project, say func(string)) error {
 	all, err := s.volumes(ctx, "label="+projectLabel+"="+digest(p.Repo))
 	if err != nil {
@@ -176,7 +185,7 @@ func (s Store) Prune(ctx context.Context, p Project, say func(string)) error {
 		switch {
 		case !ok || v == s.Volume(p.Repo, p.Lock):
 		case lock == lockKey(p.Lock):
-			say(fmt.Sprintf("%s: kept, of another base: `docker volume rm %s` if no environment uses that base", v, v))
+			say(fmt.Sprintf("%s: kept, of another base: once no environment uses that, bosun's ticks remove it, or, with [prepare] auto off, `docker volume rm %s` does", v, v))
 		default:
 			if err := s.removeVolume(ctx, v); err != nil {
 				if ctx.Err() != nil {
@@ -191,11 +200,15 @@ func (s Store) Prune(ctx context.Context, p Project, say func(string)) error {
 	return nil
 }
 
-// last is the volume of repo that was finished last, "" for none.
-func (s Store) last(ctx context.Context, repo string) (name string, err error) {
+// Last is the volume of repo that was finished last, of any base, but the one called next: what next is filled from. It is
+// "" for none.
+func (s Store) Last(ctx context.Context, repo, next string) (name string, err error) {
 	all, err := s.volumes(ctx, "label="+projectLabel+"="+digest(repo))
 	var made time.Time
 	for _, v := range all {
+		if v == next {
+			continue
+		}
 		kept, ok, err := s.recall(ctx, v)
 		if err != nil {
 			return "", err
@@ -207,16 +220,32 @@ func (s Store) last(ctx context.Context, repo string) (name string, err error) {
 	return name, err
 }
 
-// removeVolume removes volume, if it is there, then its record. Docker refuses one that a container has mounted.
+// removeVolume removes volume's record, then volume, if it is there. Docker refuses one that a container has mounted, which then keeps its
+// record. One whose removal was given up on has none, as Docker may go on and finish it: it is half made until then, to be made again or removed.
 func (s Store) removeVolume(ctx context.Context, volume string) error {
 	there, err := s.volumes(ctx, "name="+volume)
-	if err == nil && slices.Contains(there, volume) {
-		_, err = s.docker(ctx, "volume", "rm", volume)
-	}
 	if err != nil {
 		return err
 	}
-	return machine.Remove(ctx, s.Machine, s.record(volume))
+	kept, err := s.Machine.CopyOut(ctx, s.record(volume), maxSaid)
+	recorded := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := machine.Remove(ctx, s.Machine, s.record(volume)); err != nil || !slices.Contains(there, volume) {
+		return err
+	}
+	rm := []string{"volume", "rm", volume}
+	_, err = s.Machine.Run(ctx, machine.Command{Program: "docker", Args: rm, MaxOutput: maxSaid})
+	refused := (*command.ExitError)(nil)
+	back := recorded && errors.As(err, &refused)
+	err = command.Failure("docker", rm[:2], err)
+	if back {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoWait)
+		defer cancel()
+		err = errors.Join(err, s.Machine.WriteFile(ctx, s.record(volume), kept, 0o644))
+	}
+	return err
 }
 
 func (s Store) lock(ctx context.Context, name string) (release func(), err error) {

@@ -443,3 +443,67 @@ func TestEnvironmentTend(t *testing.T) {
 	runHost(t, h, 2, "environment", "tend", "--config", cfg, "{}", "{}")
 	runHost(t, h, 1, "environment", "tend", "--config", cfg, "{")
 }
+
+// A tick starts this executable to remove a base that no container environment names any more, from the Docker of this machine, once it has been so for
+// keep_unused. It wakes bosun, whose next tick tells of it. A machine where no container was ever prepared is not asked.
+func TestEnvironmentTendPrunesContainers(t *testing.T) {
+	t.Parallel()
+	h, bin, cfg := guestHost(t, "[bosun]\nwake = \"~/wake\"\n[environment.ship]\nkind = \"container\"\nbase = \"path:/g#agent\"\n")
+	old := "qm-container-base:0123456789"
+	if err := exectest.WriteScript(filepath.Join(bin, "docker"), `echo "$*" >> "$0.log"
+case "$*" in
+"image ls --format"*) echo `+old+`;;
+"image ls --quiet"*) echo sha256:abc;;
+esac
+`); err != nil {
+		t.Fatal(err)
+	}
+	h.wake = &waker{}
+	h.exe = filepath.Join(bin, "worklog")
+	started := filepath.Join(bin, "started")
+	if err := exectest.WriteScript(h.exe, `echo "$*" > "$0.new"; mv "$0.new" "${0%/*}/started"`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	log := func() string {
+		b, _ := os.ReadFile(filepath.Join(bin, "docker.log"))
+		return string(b)
+	}
+	tend := func() string {
+		t.Helper()
+		out, _ := runHost(t, h, 0, "environment", "tend", "--config", cfg)
+		return out
+	}
+	if tend(); log() != "" {
+		t.Errorf("docker was asked %q", log())
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir(h, "quartermaster", "worklog", "sandbox"), "locks", "container", "+here"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := tend(); strings.Contains(out, "removed "+old) {
+		t.Errorf("stdout %s", out)
+	}
+	now = now.Add(24 * time.Hour)
+	if out := tend(); strings.Contains(out, "removed "+old) || strings.Contains(log(), "image rm") {
+		t.Errorf("the tick itself removed it: stdout %s, docker %q", out, log())
+	}
+	want := "environment remove-unused --config " + cfg
+	var got []byte
+	for end := time.Now().Add(10 * time.Second); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		got, _ = os.ReadFile(started)
+	}
+	if string(got) != want+"\n" {
+		t.Fatalf("started %q, want %q", got, want)
+	}
+	if out, _ := runHost(t, h, 0, strings.Fields(want)...); !strings.Contains(out, "removed "+old) || !strings.HasSuffix(log(), "image rm "+old+"\n") {
+		t.Errorf("stdout %s, docker %q", out, log())
+	}
+	if _, err := os.Stat(filepath.Join(h.home, "wake")); err != nil {
+		t.Errorf("bosun is not woken: %v", err)
+	}
+	if out := tend(); !strings.Contains(out, "removed "+old+", unused since ") {
+		t.Errorf("stdout %s", out)
+	}
+	runHost(t, h, 2, "environment", "remove-unused", "--config", cfg, "ash", "elm")
+}
