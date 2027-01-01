@@ -125,14 +125,16 @@ func TestFreshIdentityRefusalSaysWhatWouldHelp(t *testing.T) {
 	}
 }
 
-// stocked gives m nix and the directory root.
+// stocked gives m nix, /bin/sh and the directory root.
 func stocked(t *testing.T, m *machinetest.Fake, root string) {
 	t.Helper()
 	m.Path = "/bin"
 	m.Mkdir("/bin")
 	m.Mkdir(root)
-	if err := m.WriteFile(t.Context(), "/bin/nix", nil, 0o755); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"/bin/nix", "/bin/sh"} {
+		if err := m.WriteFile(t.Context(), p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -10,9 +10,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 )
 
 // A wrapper in the store as nixpkgs writes one, by its paths there: its own, its interpreter's and its target's.
@@ -265,4 +267,288 @@ func TestStoreScriptHere(t *testing.T) {
 			t.Errorf("with %q: %q and %q, want %d warnings", closure, failures, warnings, want)
 		}
 	}
+}
+
+// symlinkThere places a symlink at dst pointing to target on the fake machine m.
+func symlinkThere(t *testing.T, m *machinetest.Fake, target, dst string) {
+	t.Helper()
+	src := t.TempDir()
+	name := filepath.Base(dst)
+	if err := os.Symlink(target, filepath.Join(src, name)); err != nil {
+		t.Fatal(err)
+	}
+	m.Mkdir(filepath.Dir(dst))
+	stage := "/link-stage-" + name
+	if err := m.CopyIn(t.Context(), src, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Rename(t.Context(), m, stage+"/"+name, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Remove(t.Context(), m, stage); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// agyOn is wrapped with h switched to an antigravity harness whose program is a plain binary
+// (no nix store wrapper of its own), and /bin/sh linked to target on the fake machine.
+func agyOn(t *testing.T, shTarget string) (*shells, boundary, environment.Checkout) {
+	t.Helper()
+	s, env, c := wrapped(t)
+	h := env.cfg.Harness["h"]
+	h.Kind = quota.KindAntigravity
+	env.cfg.Harness["h"] = h
+	env.cfg.Account[quota.KindAntigravity] = env.cfg.Account["claude"]
+	putThere(t, s.m, "/bin/agent", "\x7fELF")
+	s.m.Mkdir(c.Path)
+	named(env, "/bin/agent")
+	if shTarget != "" {
+		symlinkThere(t, s.m, shTarget, "/bin/sh")
+	}
+	return s, env, c
+}
+
+// An antigravity launch grants agy-phantom's interpreter (/bin/sh) as it resolves on the machine,
+// with its nix store closure when it is in the store, with no sandbox_toolchain set; naming /bin/sh
+// in sandbox_toolchain is still harmless; a non-store interpreter outside systemDirs is granted;
+// and a system /bin/sh (as on macOS) adds nothing to the policy.
+func TestLaunchScriptInterpreterGranted(t *testing.T) {
+	t.Parallel()
+	const glibcPath = "/nix/store/ggg-glibc-2.40"
+	const shClosure = bashPath + "\n" + glibcPath + "\n"
+
+	t.Run("nix store closure", func(t *testing.T) {
+		t.Parallel()
+		s, env, c := agyOn(t, bashPath+"/bin/sh")
+		putThere(t, s.m, bashPath+"/bin/sh", "\x7fELF")
+		s.needs[bashPath] = shClosure
+		if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			got := launched(t, s, env, c)
+			for _, p := range []string{bashPath, glibcPath} {
+				if n := len(slices.DeleteFunc(slices.Clone(got), func(g string) bool { return g != p })); n != 1 {
+					t.Errorf("%s is granted %d times: %q", p, n, got)
+				}
+			}
+			if slices.Contains(got, "/bin/sh") {
+				t.Errorf("/bin/sh redundantly granted alongside its store closure: %q", got)
+			}
+		}
+		if !slices.Equal(s.asked, []string{bashPath}) {
+			t.Errorf("the store was asked for %q, want [%s] once", s.asked, bashPath)
+		}
+		// Naming /bin/sh in sandbox_toolchain is still harmless and grants no duplicate closure paths.
+		named(env, "/bin/agent", "/bin/sh")
+		got := launched(t, s, env, c)
+		for _, p := range []string{bashPath, glibcPath, "/bin/sh"} {
+			if n := len(slices.DeleteFunc(slices.Clone(got), func(g string) bool { return g != p })); n != 1 {
+				t.Errorf("with sandbox_toolchain: %s is granted %d times: %q", p, n, got)
+			}
+		}
+	})
+
+	t.Run("non-store outside system dirs", func(t *testing.T) {
+		t.Parallel()
+		const custom = "/opt/shell/bin/sh"
+		s, env, c := agyOn(t, custom)
+		putThere(t, s.m, custom, "\x7fELF")
+		if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		got := launched(t, s, env, c)
+		if !slices.Contains(got, custom) {
+			t.Errorf("custom interpreter %s not granted: %q", custom, got)
+		}
+	})
+
+	t.Run("system /bin/sh unchanged", func(t *testing.T) {
+		t.Parallel()
+		s, env, c := agyOn(t, "")
+		putThere(t, s.m, "/bin/sh", "\x7fELF")
+		if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		got := launched(t, s, env, c)
+		if slices.Contains(got, "/bin/sh") || len(s.asked) != 0 {
+			t.Errorf("system /bin/sh changed launch: granted %q, asked %q", got, s.asked)
+		}
+	})
+
+	t.Run("unknown store closure grants no bare interpreter path", func(t *testing.T) {
+		t.Parallel()
+		s, env, c := agyOn(t, bashPath+"/bin/sh")
+		putThere(t, s.m, bashPath+"/bin/sh", "\x7fELF")
+		declare(env) // no nix capability declared -> unknown closure
+		if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		got := launched(t, s, env, c)
+		if slices.Contains(got, bashPath) || slices.Contains(got, bashPath+"/bin/sh") {
+			t.Errorf("unknown store closure granted interpreter without closure: %q", got)
+		}
+	})
+}
+
+// Preflight fails for a machine when a generated launch script's interpreter cannot be resolved
+// or is in the nix store with an unknown closure, naming the script and the path; it passes when
+// the interpreter resolves and its closure (if in the store) is known.
+func TestPreflightLaunchScriptInterpreter(t *testing.T) {
+	t.Parallel()
+	const glibcPath = "/nix/store/ggg-glibc-2.40"
+	const shClosure = bashPath + "\n" + glibcPath + "\n"
+
+	for name, c := range map[string]struct {
+		shTarget string
+		putSh    bool
+		setup    func(s *shells, env boundary)
+		wantFail []string
+		wantWarn []string
+	}{
+		"missing /bin/sh": {
+			wantFail: []string{"agy-phantom", "/bin/sh"},
+		},
+		"dangling /bin/sh symlink": {
+			shTarget: bashPath + "/bin/sh",
+			wantFail: []string{"agy-phantom", "/bin/sh"},
+		},
+		"store /bin/sh with no nix declared": {
+			shTarget: bashPath + "/bin/sh",
+			putSh:    true,
+			setup:    func(_ *shells, env boundary) { declare(env) },
+			wantFail: []string{"agy-phantom", "/bin/sh", bashPath + "/bin/sh", "the machine declares no nix", "add nix to the capabilities of machine shirka"},
+		},
+		"store /bin/sh with nix not answering": {
+			shTarget: bashPath + "/bin/sh",
+			putSh:    true,
+			setup:    func(s *shells, _ boundary) { s.needs[bashPath] = "" },
+			wantFail: []string{"agy-phantom", "/bin/sh", bashPath + "/bin/sh", "cannot connect to the daemon", "have the nix store of machine shirka answer"},
+		},
+		"store /bin/sh with no nix declared still fails with sandbox_toolchain": {
+			shTarget: bashPath + "/bin/sh",
+			putSh:    true,
+			setup: func(_ *shells, env boundary) {
+				declare(env)
+				named(env, "/bin/agent", bashPath)
+			},
+			wantFail: []string{"agy-phantom", "/bin/sh", bashPath + "/bin/sh", "the machine declares no nix", "add nix to the capabilities of machine shirka"},
+			wantWarn: []string{"what " + bashPath + " needs of the nix store is not known"},
+		},
+		"store /bin/sh with nix not answering still fails with sandbox_toolchain": {
+			shTarget: bashPath + "/bin/sh",
+			putSh:    true,
+			setup: func(s *shells, env boundary) {
+				s.needs[bashPath] = ""
+				named(env, "/bin/agent", bashPath)
+			},
+			wantFail: []string{"agy-phantom", "/bin/sh", bashPath + "/bin/sh", "cannot connect to the daemon", "have the nix store of machine shirka answer"},
+			wantWarn: []string{"what " + bashPath + " needs of the nix store is not known"},
+		},
+		"store /bin/sh with closure known": {
+			shTarget: bashPath + "/bin/sh",
+			putSh:    true,
+			setup:    func(s *shells, _ boundary) { s.needs[bashPath] = shClosure },
+		},
+		"system /bin/sh": {
+			putSh: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, env, _ := agyOn(t, c.shTarget)
+			if c.putSh {
+				target := c.shTarget
+				if target == "" {
+					target = "/bin/sh"
+				}
+				putThere(t, s.m, target, "\x7fELF")
+			}
+			if c.setup != nil {
+				c.setup(s, env)
+			}
+			r := env.Preflight(t.Context(), "h")[0]
+			if len(c.wantFail) == 0 {
+				if len(r.Failures) != 0 {
+					t.Errorf("got failures %q, want none", r.Failures)
+				}
+				if len(c.wantWarn) == 0 {
+					if len(r.Warnings) != 0 {
+						t.Errorf("got warnings %q, want none", r.Warnings)
+					}
+				} else {
+					for _, want := range c.wantWarn {
+						if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, want) }) {
+							t.Errorf("warnings %q missing %q", r.Warnings, want)
+						}
+					}
+				}
+				return
+			}
+			if len(r.Failures) != 1 {
+				t.Fatalf("got failures %q, want 1", r.Failures)
+			}
+			for _, want := range c.wantFail {
+				if !strings.Contains(r.Failures[0], want) {
+					t.Errorf("failure %q missing %q", r.Failures[0], want)
+				}
+			}
+			if strings.Contains(r.Failures[0], "sandbox_toolchain") {
+				t.Errorf("failure %q must not offer sandbox_toolchain as a remedy", r.Failures[0])
+			}
+			for _, want := range c.wantWarn {
+				if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, want) }) {
+					t.Errorf("warnings %q missing %q", r.Warnings, want)
+				}
+			}
+		})
+	}
+
+	// On this machine: unresolved or unknown-closure /bin/sh fails (offering only the nix remedy,
+	// not silenced by naming the store path in sandbox_toolchain), and system /bin/sh passes unchanged.
+	t.Run("local machine", func(t *testing.T) {
+		t.Parallel()
+		_, env, _ := agyOn(t, "")
+		mk := func(findSh error, shNeed storeNeed) programs {
+			return programs{
+				find: func(name string) (string, error) {
+					if name == "/bin/sh" {
+						if findSh != nil {
+							return "", findSh
+						}
+						return "/bin/sh", nil
+					}
+					return "/opt/" + filepath.Base(name), nil
+				},
+				head: func(string) ([]byte, error) { return []byte("\x7fELF"), nil },
+				real: func(p string) (string, error) { return p, nil },
+				needs: func(p string) (storeNeed, error) {
+					if p == "/bin/sh" {
+						return shNeed, nil
+					}
+					if p == bashPath {
+						return storeNeed{real: bashPath, unknown: shNeed.unknown}, nil
+					}
+					return storeNeed{real: p}, nil
+				},
+			}
+		}
+		if f, w := lacks(env.cfg, "playpen", "", "h", mk(nil, storeNeed{real: "/bin/sh"}), mk(nil, storeNeed{real: "/bin/sh"})); len(f) != 0 || len(w) != 0 {
+			t.Errorf("system /bin/sh here: failures %q, warnings %q", f, w)
+		}
+		p := mk(&os.PathError{Op: "stat", Path: "/bin/sh", Err: os.ErrNotExist}, storeNeed{})
+		if f, _ := lacks(env.cfg, "playpen", "", "h", p, p); len(f) != 1 || !strings.Contains(f[0], "agy-phantom") || !strings.Contains(f[0], "/bin/sh") {
+			t.Errorf("missing /bin/sh here: failures %q", f)
+		}
+		p = mk(nil, storeNeed{real: bashPath + "/bin/sh", unknown: errNoNix})
+		if f, _ := lacks(env.cfg, "playpen", "", "h", p, p); len(f) != 1 || !strings.Contains(f[0], "agy-phantom") || !strings.Contains(f[0], "/bin/sh") || strings.Contains(f[0], "sandbox_toolchain") {
+			t.Errorf("unknown store closure here: failures %q", f)
+		}
+		h := env.cfg.Harness["h"]
+		h.SandboxToolchain = []string{bashPath}
+		env.cfg.Harness["h"] = h
+		if f, w := lacks(env.cfg, "playpen", "", "h", p, p); len(f) != 1 || len(w) != 1 || !strings.Contains(f[0], "agy-phantom") {
+			t.Errorf("unknown store closure here with sandbox_toolchain still fails: failures %q, warnings %q", f, w)
+		}
+	})
 }

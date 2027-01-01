@@ -13,8 +13,49 @@ import (
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
+
+// launchShell is the interpreter named by the #! line of the launch scripts quartermaster writes
+// (agy-phantom and a bare-host run's token wrapper).
+const launchShell = "/bin/sh"
+
+// launchScript is a script quartermaster generates for a launch, by its name (as errors name it)
+// and its interpreter (from its #! line).
+type launchScript struct {
+	name        string
+	interpreter string
+}
+
+// playpenScripts are the generated scripts a playpen launch of harness kind runs inside the boundary.
+func playpenScripts(kind string) []launchScript {
+	if kind == quota.KindAntigravity {
+		return []launchScript{{name: wrapperName, interpreter: launchShell}}
+	}
+	return nil
+}
+
+// scriptGrants is what a playpen launch grants for a generated script's interpreter whose storeNeed
+// is n, and whether those grants are complete. A path under systemDirs needs no grant of its own
+// (playpen's floor covers it); one in the nix store needs its whole closure, so an unknown closure
+// grants nothing and is incomplete; any other resolved path is granted as itself; an unresolved path
+// is incomplete.
+func scriptGrants(n storeNeed) (paths []string, complete bool) {
+	switch {
+	case n.real == "":
+		return nil, false
+	case n.inStore():
+		if n.unknown != nil {
+			return nil, false
+		}
+		return n.paths, true
+	case under(n.real, systemDirs):
+		return nil, true
+	default:
+		return []string{n.real}, true
+	}
+}
 
 // storeDir holds nix's store paths, each a name of its own.
 const storeDir = "/nix/store/"

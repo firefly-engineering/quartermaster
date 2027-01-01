@@ -466,7 +466,7 @@ developer.
 A config with a `dispatch` table runs `worklog note preflight` once at the start of every tick,
 before any pass, so the check sees the timer's own `PATH` and environment
 ([spec §6](spec.md)). Its result is not kept across ticks. A sandboxed harness that lacks
-something (its sandboxed program, `sandbox_command` or else `command`, an executable file; `nix`; playpen; a minter's program; with another machine configured, a path of its `sandbox_toolchain`):
+something (its sandboxed program, `sandbox_command` or else `command`, an executable file; `nix`; playpen; a minter's program; the interpreter of a launch script quartermaster generates for it, when unresolved or with an unknown nix store closure, on this machine too; with another machine configured, a path of its `sandbox_toolchain`):
 
 - raises one `preflight-<harness>` [event](#events), closed by the first tick whose check passes;
 - holds back the runs that would resolve to it: picks, batches and unblocks, each tier
@@ -496,11 +496,12 @@ closed by the first tick whose check passes or, for a harness still configured, 
 `sandbox_toolchain` and `sandbox_args`, which such a reviewer runs with, need no `sandbox` key then. It holds no work: a project with no environment, named or by default, runs on that harness on the host, and the harness of a
 `vm` project's reviewer is only known once the review starts.
 
-A program that is a `#!` script is a warning, not a failure: it raises no event and holds
+A harness's own program that is a `#!` script is a warning, not a failure: it raises no event and holds
 nothing, and the tick prints it at most once a day per harness (`preflight-warned.json` in the
 state directory keeps the day). playpen launches a wrapper script, such as Homebrew's for `agy`,
 when what it runs lies under the harness's `sandbox_toolchain`, and refuses the launch otherwise.
 A script in the nix store is granted what it needs ([spec §3](spec.md#3-configuration)) and is no warning, unless nix could not say what that is.
+(By contrast, a launch script quartermaster generates itself fails preflight on any machine when its interpreter does not resolve or has an unknown nix store closure.)
 
 Each configured machine ([spec §3](spec.md#3-configuration)) is checked in the same call, for what its table declares. One that
 lacks something, or whose harness there is a script that runs what its launch does not grant, raises a `machine-preflight-<machine>` event, closed by the first tick that finds nothing missing or

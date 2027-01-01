@@ -70,19 +70,43 @@ func (a away) Allows() environment.Allows {
 	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: noStoreThere}
 }
 
-// Preflight implements environment.Environment: whether each harness can be handed its tokens, and the
-// minters that make them here. What the machine itself has is dispatch.PreflightMachine's to look at.
-func (a away) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+// Preflight implements environment.Environment: whether each harness can be handed its tokens, the
+// minters that make them here, and the interpreter of the launch wrapper on the machine. What else
+// the machine itself has is dispatch.PreflightMachine's to look at.
+func (a away) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
 	out := make([]environment.Readiness, len(harnesses))
+	var runnable []int
 	for i, h := range harnesses {
 		if err := a.cfg.CanGoElsewhere(h, config.KindHost); err != nil {
 			out[i].Failures = []string{err.Error()}
 			continue
 		}
+		runnable = append(runnable, i)
 		for _, m := range a.minters(h, "") {
 			if _, err := resolve(m.argv[0], a.host.Env); err != nil {
 				out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: %s %v", h, m.key, err))
 			}
+		}
+	}
+	if len(runnable) == 0 || a.m == nil {
+		return out
+	}
+	var missing string
+	err := a.within(ctx, machine.StepWait, func(ctx context.Context) error {
+		_, m, err := machine.Locate(ctx, a.m, launchShell)
+		missing = m[launchShell]
+		return err
+	})
+	var why string
+	switch {
+	case err != nil:
+		why = fmt.Sprintf("token wrapper %s's interpreter %s: %v", launchFile, launchShell, a.said(err))
+	case missing != "":
+		why = fmt.Sprintf("token wrapper %s's interpreter %s", launchFile, missing)
+	}
+	if why != "" {
+		for _, i := range runnable {
+			out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: %s", harnesses[i], why))
 		}
 	}
 	return out
@@ -172,7 +196,7 @@ func (a away) Prepare(ctx context.Context, r environment.Run) (_ environment.Lau
 // unset, so the run is paid for by its account and never by a key that happens to be there.
 func tokenWrapper(tokens, dir string, names, argv []string) string {
 	var b strings.Builder
-	b.WriteString("#!/bin/sh\n")
+	b.WriteString("#!" + launchShell + "\n")
 	fmt.Fprintf(&b, "refuse() { printf '%s%%s\\n' \"$1\"; exit 1; }\n", awayRefusal)
 	fmt.Fprintf(&b, "tokens=%s\n", machine.Quote(tokens))
 	b.WriteString("{")

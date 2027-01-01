@@ -372,3 +372,40 @@ func TestAwayHangs(t *testing.T) {
 		t.Errorf("the checkout: %v", err)
 	}
 }
+
+// Preflight of a bare-host launch on another machine fails when the token wrapper's interpreter
+// (/bin/sh) does not resolve there, naming both the script and the path, and passes when it does.
+func TestAwayPreflightShell(t *testing.T) {
+	t.Parallel()
+	mint := filepath.Join(t.TempDir(), "mint")
+	if err := exectest.WriteScript(mint, "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	makeAway := func(m *machinetest.Fake) away {
+		a := awayOn(t, m, "/work")
+		a.cfg.Harness = map[string]config.Harness{"h": {Kind: quota.KindClaude}}
+		a.cfg.Account = map[string]config.Account{"claude": {ModelMinter: []string{mint}, GitHubMinter: []string{mint}}}
+		return a
+	}
+
+	// Missing /bin/sh fails, naming the token wrapper and /bin/sh.
+	m := machinetest.New(nil)
+	r := makeAway(m).Preflight(t.Context(), "h")[0]
+	if len(r.Failures) != 1 || !strings.Contains(r.Failures[0], launchFile) || !strings.Contains(r.Failures[0], "/bin/sh") {
+		t.Errorf("missing /bin/sh: failures %q", r.Failures)
+	}
+
+	// Dangling /bin/sh symlink also fails.
+	symlinkThere(t, m, "/nix/store/bbb-bash/bin/sh", "/bin/sh")
+	r = makeAway(m).Preflight(t.Context(), "h")[0]
+	if len(r.Failures) != 1 || !strings.Contains(r.Failures[0], launchFile) || !strings.Contains(r.Failures[0], "/bin/sh") {
+		t.Errorf("dangling /bin/sh: failures %q", r.Failures)
+	}
+
+	// Once the target exists and is executable, preflight passes.
+	putThere(t, m, "/nix/store/bbb-bash/bin/sh", "\x7fELF")
+	r = makeAway(m).Preflight(t.Context(), "h")[0]
+	if len(r.Failures) != 0 || len(r.Warnings) != 0 {
+		t.Errorf("resolved /bin/sh: %+v", r)
+	}
+}

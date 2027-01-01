@@ -1510,7 +1510,7 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 		playpen:                          "exit 0\n",
 		nix: `case "$1" in
 build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
-path-info) echo /nix/store/aaa-shell-env ;;
+path-info) last=; for a in "$@"; do last=$a; done; echo "${last:-/nix/store/aaa-shell-env}" ;;
 print-dev-env) echo '{"variables":{"PATH":{"value":"` + f.shellBin + `"}}}' ;;
 esac
 `,

@@ -284,8 +284,9 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			}
 		}
 	}
+	var extra []string
 	if r.Contained == nil {
-		needs := p.storeNeeds(ctx, r.NoNix)
+		needs := once(p.storeNeeds(ctx, r.NoNix))
 		for _, path := range append([]string{exe}, r.Toolchain...) {
 			n, err := needs(path) // one that is not known, preflight says
 			if err != nil {
@@ -293,6 +294,21 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			}
 			cl = cl.union(closureOf{Paths: n.paths})
 		}
+		for _, s := range playpenScripts(r.Kind) {
+			n, err := needs(s.interpreter)
+			if err != nil {
+				return nil, fmt.Errorf("asking what %s's interpreter %s needs of the nix store: %w", s.name, s.interpreter, err)
+			}
+			grants, _ := scriptGrants(n)
+			for _, g := range grants {
+				if !under(g, cl.Paths) && !under(g, r.Toolchain) && !under(g, extra) && g != exe {
+					extra = append(extra, g)
+				}
+			}
+		}
+	}
+	if len(extra) > 0 {
+		r.Toolchain = append(slices.Clone(r.Toolchain), extra...)
 	}
 	launch, wrapDir := exe, ""
 	if agy {
