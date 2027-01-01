@@ -601,9 +601,10 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 // AgentPrompt pastes text into pane's block and presses Enter: one turn, whatever its lines. It
 // returns once the agent took it: a report rex recorded after the one seen before the paste whose
 // status is working, blocked or done (a new idle is not evidence, nor is an unchanged report from
-// before the paste). Not by PromptPatience is an error quoting the screen's last lines: a screen
-// that ate the prompt, as omp's setup wizard, reporting idle, shows there. The screen's words are
-// never matched.
+// before the paste). Because a new idle is ignored, a turn that finishes with idle (rather than
+// done) between two looks is reported as not taken, and remote looks can exceed Tick. Not by
+// PromptPatience is an error quoting the screen's last lines: a screen that ate the prompt, as
+// omp's setup wizard, reporting idle, shows there. The screen's words are never matched.
 func (c Client) AgentPrompt(ctx context.Context, pane, text string) error {
 	s, b, err := split(pane)
 	if err != nil {
