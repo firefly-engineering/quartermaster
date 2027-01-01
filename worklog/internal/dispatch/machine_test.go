@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
@@ -86,7 +87,7 @@ func TestCloneTemplateLink(t *testing.T) {
 			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.Symlink(shared, path)); err != nil {
 				t.Fatal(err)
 			}
-			if err := excludeOn(t.Context(), machine.Local(hosttools.Tools{}), git); err != nil {
+			if err := excludeOn(t.Context(), machine.Local(hosttools.Tools{Env: []string{"PATH=" + exectest.Path()}}), git); err != nil {
 				t.Fatal(err)
 			}
 			if b, err := os.ReadFile(path); err != nil || string(b) != c.want {

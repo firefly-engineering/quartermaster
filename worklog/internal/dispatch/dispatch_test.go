@@ -1149,13 +1149,12 @@ func TestPublishBranchIsCheckoutName(t *testing.T) {
 func (f *fixture) failingJJ(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\n" +
-		"for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
+	script := "for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
 		"if [ -n \"$add\" ]; then\n" +
 		"  " + f.gitBin + " -C \"$QM_PROJECT\" worktree add --detach \"$last\" >/dev/null 2>&1\n" +
 		"  echo 'Error: signing failed' >&2\n  exit 1\nfi\n" +
 		"exec " + f.jjBin + " \"$@\"\n"
-	if err := exectest.WriteExecutable(bin, []byte(script)); err != nil {
+	if err := exectest.WriteScript(bin, script); err != nil {
 		t.Fatal(err)
 	}
 	return bin
@@ -1213,11 +1212,10 @@ func TestFreshGitCheckoutFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	bin := filepath.Join(t.TempDir(), "git")
-	script := "#!/bin/sh\n" +
-		"for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
+	script := "for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
 		"if [ -n \"$add\" ]; then mkdir -p \"$last\"; echo 'fatal: no' >&2; exit 128; fi\n" +
 		"exec " + f.gitBin + " \"$@\"\n"
-	if err := exectest.WriteExecutable(bin, []byte(script)); err != nil {
+	if err := exectest.WriteScript(bin, script); err != nil {
 		t.Fatal(err)
 	}
 	f.d.Host.Git = hosttools.Program(bin, f.toolchain)
@@ -1523,7 +1521,7 @@ esac
 	binary(t, claude)
 	binary(t, filepath.Join(bin, "mint"))
 	f.d.Config.Playpen.Command = playpen
-	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin)
+	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin+":"+exectest.Path())
 	dir = t.TempDir()
 	f.box = &box{d: &f.d, host: f.host(env), at: sandbox.Paths{Exe: playpen, Nix: nix, Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}}
 	f.d.Environment = f.box
@@ -1981,7 +1979,8 @@ func TestReviewPreflight(t *testing.T) {
 	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
 		t.Fatal(err)
 	}
-	f.d.Environment.(*box).at.Dir = "" // nowhere for a reviewer
+	f.d.Environment.(*box).at.Dir = ""                                                   // nowhere for a reviewer
+	f.box.host.Env = append(slices.Clone(f.box.host.Env), "PATH="+filepath.Dir(playpen)) // whatever this host has of its own
 	before := f.rex.Writes()
 	_, err = f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
 	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") ||

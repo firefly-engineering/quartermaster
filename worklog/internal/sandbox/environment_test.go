@@ -24,7 +24,7 @@ import (
 func TestEnvironmentRemove(t *testing.T) {
 	t.Parallel()
 	dir, agents := t.TempDir(), t.TempDir()
-	env := New(config.Config{}, hosttools.Tools{}, Paths{Dir: dir, Agents: agents})
+	env := New(config.Config{}, tools(), Paths{Dir: dir, Agents: agents})
 	run := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}
 	other := environment.Checkout{Repo: "o/r", Name: "issue-10", Path: "/ws/o/r/issue-10"}
 	for _, c := range []environment.Checkout{run, other} {
@@ -135,7 +135,7 @@ func TestHostRemove(t *testing.T) {
 	dir, agents := t.TempDir(), t.TempDir()
 	cfg := config.Config{Environment: map[string]config.Environment{"open": {Kind: config.KindHost}},
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Environment: config.EnvironmentNames{"open"}}}}}
-	envs := Environments(cfg, hosttools.Tools{}, func(string) Paths { return Paths{Dir: dir, Agents: agents} }, nil, "")
+	envs := Environments(cfg, tools(), func(string) Paths { return Paths{Dir: dir, Agents: agents} }, nil, "")
 	trusted := filepath.Join(agents, "qm-o-r-agy", "agy", ".gemini", "antigravity-cli", "settings.json")
 	for _, file := range []string{trusted, filepath.Join(RunDir(dir, "o/r", "issue-1"), "policy.yaml")} {
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

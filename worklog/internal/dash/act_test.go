@@ -412,8 +412,8 @@ func TestDialogKeepsItsRecord(t *testing.T) {
 	t.Run("its question changes under the editor", func(t *testing.T) {
 		t.Parallel()
 		m, c, vault := acting(t)
-		cmd := edited(t, m, "", `echo a queue > "$1"; /usr/bin/sed 's/a queue or a table?/red or blue?/' '`+item(vault, "api-4")+
-			`' > "$1.r"; /bin/mv "$1.r" '`+item(vault, "api-4")+`'`)
+		cmd := edited(t, m, "", `echo a queue > "$1"; sed 's/a queue or a table?/red or blue?/' '`+item(vault, "api-4")+
+			`' > "$1.r"; mv "$1.r" '`+item(vault, "api-4")+`'`)
 		if cmd != nil {
 			t.Error("answers a question the developer has not read")
 		}
@@ -423,7 +423,7 @@ func TestDialogKeepsItsRecord(t *testing.T) {
 	t.Run("the vault goes under the editor", func(t *testing.T) {
 		t.Parallel()
 		m, c, vault := acting(t)
-		if cmd := edited(t, m, "", `echo a queue > "$1"; /bin/mv '`+vault+`' '`+vault+`.away'`); cmd != nil {
+		if cmd := edited(t, m, "", `echo a queue > "$1"; mv '`+vault+`' '`+vault+`.away'`); cmd != nil {
 			t.Error("answers on what cannot be read")
 		}
 		c.none(t)
@@ -563,9 +563,9 @@ func edited(t *testing.T, m *program, already, script string) tea.Cmd {
 func TestEditorWritesTheAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, already, script, want string }{
-		{"one line is the answer", "a", `printf '\n  %s table \n' "$(/bin/cat "$1")" > "$1"`, "answer: a table"},
+		{"one line is the answer", "a", `printf '\n  %s table \n' "$(cat "$1")" > "$1"`, "answer: a table"},
 		{"none is typed, none sent", "a", `: > "$1"`, ""},
-		{"it writes by renaming", "", `echo renamed > "$1.new"; /bin/mv "$1.new" "$1"; echo x > "$1~"`, "answer: renamed"},
+		{"it writes by renaming", "", `echo renamed > "$1.new"; mv "$1.new" "$1"; echo x > "$1~"`, "answer: renamed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -595,7 +595,7 @@ func TestEditorLosesNothing(t *testing.T) {
 		{"it changes nothing", `:`, []string{"> typed", "changed nothing"}},
 		{"it fails", `echo half > "$1"; exit 3`, []string{"> half", "exit status 3"}},
 		{"it fails with nothing", `: > "$1"; exit 3`, []string{"> typed", "exit status 3"}},
-		{"it removes the file", `/bin/rm "$1"`, []string{"> typed", "file is not read"}},
+		{"it removes the file", `rm "$1"`, []string{"> typed", "file is not read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -37,6 +37,7 @@ func GitConfig() string {
 // reads the host's /etc/gitconfig (which a playpen sandbox denies). The jj config names the
 // test's own git (see JJGit), and the git config (see GitConfig) turns off auto maintenance
 // and auto gc so detached background processes do not race with t.TempDir cleanup.
+// Its PATH holds the system's tools (see Path); a later one in the environment stands over it.
 func VCSEnv(t *testing.T) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -54,5 +55,6 @@ func VCSEnv(t *testing.T) []string {
 		"JJ_CONFIG=" + jjCfg,
 		"GIT_CONFIG_GLOBAL=" + gitCfg,
 		"GIT_CONFIG_NOSYSTEM=1",
+		"PATH=" + Path(),
 	}
 }

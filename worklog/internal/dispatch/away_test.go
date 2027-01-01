@@ -495,7 +495,7 @@ func TestAwayCheckoutAndWrapper(t *testing.T) {
 
 	launch := func() string {
 		cmd := exec.Command(filepath.Join(run, "launch"))
-		cmd.Env = append(slices.Clone(f.toolchain), "PATH=/usr/bin:/bin", "ANTHROPIC_API_KEY=mine")
+		cmd.Env = append(slices.Clone(f.toolchain), "ANTHROPIC_API_KEY=mine")
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}

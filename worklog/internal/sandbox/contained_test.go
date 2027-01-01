@@ -223,7 +223,7 @@ func TestContainersOf(t *testing.T) {
 	if _, ok := ContainersOf(playpen); ok {
 		t.Error("some on a machine with no directory for runs")
 	}
-	here := boundary{p: Playpen{Dir: t.TempDir()}}
+	here := boundary{p: Playpen{Host: tools(), Dir: t.TempDir()}}
 	if _, ok := ContainersOf(here); ok {
 		t.Error("some here, where nothing was prepared")
 	}

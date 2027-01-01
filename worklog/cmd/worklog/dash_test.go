@@ -90,7 +90,7 @@ func dashOf(t *testing.T, h host, args ...string) dash.Options {
 // what it wrote to standard error.
 func TestDashRunsThisWorklog(t *testing.T) {
 	t.Parallel()
-	h, repo := dashHost(t, "if [ \"$1\" = fail ]; then echo out; echo why >&2; exit 1; fi\n[ \"$1\" != silent ] || exit 1\necho \"$# $1 $4 $MARK [$(/bin/cat)]\"; echo noise >&2\n")
+	h, repo := dashHost(t, "if [ \"$1\" = fail ]; then echo out; echo why >&2; exit 1; fi\n[ \"$1\" != silent ] || exit 1\necho \"$# $1 $4 $MARK [$(cat)]\"; echo noise >&2\n")
 	o := dashOf(t, h)
 	if want := filepath.Join(repo, "worklog"); o.Vault != want {
 		t.Errorf("vault %s, want %s", o.Vault, want)

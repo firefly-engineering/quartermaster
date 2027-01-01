@@ -188,7 +188,7 @@ func TestRemoveCloneRunsNothingOfTheClone(t *testing.T) {
 			ws := e.clone("issue-1", jjProject)
 			marker := filepath.Join(t.TempDir(), "ran")
 			hook := filepath.Join(t.TempDir(), "hook.sh")
-			e.write(hook, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
+			e.write(hook, "#!/bin/sh\n: > "+marker+"\nexit 1\n")
 			if err := os.Chmod(hook, 0o755); err != nil {
 				t.Fatal(err)
 			}

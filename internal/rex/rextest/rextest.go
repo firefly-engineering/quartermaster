@@ -30,11 +30,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
 
-// script is the executable: it opens a FIFO of its own for the answer's exit status, sends its
+// script is the executable's body: it opens a FIFO of its own for the answer's exit status, sends its
 // FIFO's path, its argument count and its arguments, each NUL-terminated, down the fake's
 // request FIFO, then prints the answer the fake wrote beside its FIFO.
-const script = `#!/bin/sh
-d=%s
+const script = `d=%s
 r="$d/answer.$$"
 mkfifo "$r" || exit 3
 exec 3<>"$r"
@@ -218,7 +217,7 @@ func New(t *testing.T) *Fake {
 		<-done
 		_ = req.Close()
 	})
-	if err := exectest.WriteExecutable(f.Bin, []byte(fmt.Sprintf(script, quote(dir)))); err != nil {
+	if err := exectest.WriteScript(f.Bin, fmt.Sprintf(script, quote(dir))); err != nil {
 		t.Fatal(err)
 	}
 	return f

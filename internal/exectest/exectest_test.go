@@ -183,3 +183,45 @@ func isMaintenanceOrGC(argv []string) bool {
 	}
 	return bin == "git" && len(argv) >= 2 && (argv[1] == "maintenance" || argv[1] == "gc")
 }
+
+// TestToolPath: Path holds every tool a fixture names, so a command given it alone as its environment runs them
+// wherever the host keeps them.
+func TestToolPath(t *testing.T) {
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c",
+		`for p; do command -v "$p" >/dev/null || echo "$p"; done`, "sh")
+	cmd.Args = append(cmd.Args, exectest.Tools...)
+	cmd.Env = []string{"PATH=" + exectest.Path()}
+	if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+		t.Errorf("%v, not on %s:\n%s", err, exectest.Path(), out)
+	}
+}
+
+// TestWriteScriptFindsTools runs a fake that needs cat, rm and sed with environments that do not name
+// them: a fake is started with a scrubbed one, and a shell's default PATH may hold nothing.
+func TestWriteScriptFindsTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "fake")
+	if err := exectest.WriteScript(p, `echo one | sed s/one/two/ > "$1"; cat "$1"; rm "$1"; echo "${PATH%%:*}"`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	for name, env := range map[string][]string{
+		"no environment": {},
+		"the usual PATH": {"PATH=/none:/usr/bin:/bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), p, filepath.Join(t.TempDir(), "f"))
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			first, rest, _ := strings.Cut(string(out), "\n")
+			if err != nil || first != "two" {
+				t.Errorf("%v, %s", err, out)
+			}
+			if len(env) > 0 && rest != "/none\n" {
+				t.Errorf("its PATH starts with %q, want what it was given", rest)
+			}
+		})
+	}
+}

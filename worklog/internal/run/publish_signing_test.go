@@ -37,16 +37,15 @@ func (e *pubEnv) fakeSigner(behavior string) (fail string) {
 	dir := e.t.TempDir()
 	fail = filepath.Join(dir, "fail")
 	signer := filepath.Join(dir, "signer")
-	script := `#!/bin/sh
-if [ -e '` + fail + `' ]; then
+	script := `if [ -e '` + fail + `' ]; then
 	read -r how line < '` + fail + `'
-	if [ "$how" = once ]; then /bin/rm '` + fail + `'; else line="$how $line"; fi
+	if [ "$how" = once ]; then rm '` + fail + `'; else line="$how $line"; fi
 	echo "$line" >&2
 	exit 255
 fi
 exec '` + keygen + `' "$@"
 `
-	if err := exectest.WriteExecutable(signer, []byte(script)); err != nil {
+	if err := exectest.WriteScript(signer, script); err != nil {
 		e.t.Fatal(err)
 	}
 	e.editJJConfig("[signing]\n", "[signing]\nbehavior = \""+behavior+"\"\nbackends.ssh.program = \""+signer+"\"\n")

@@ -694,8 +694,8 @@ func failingJJ(t *testing.T, body string) vault {
 	}
 	v.jjBin = filepath.Join(t.TempDir(), "jj")
 	v.Host.JJ = hosttools.Program(v.jjBin, nil)
-	script := "#!/bin/sh\n" + body + "\necho 'signing failed' >&2\nexit 1\n"
-	if err := exectest.WriteExecutable(v.jjBin, []byte(script)); err != nil {
+	script := body + "\necho 'signing failed' >&2\nexit 1\n"
+	if err := exectest.WriteScript(v.jjBin, script); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -744,8 +744,8 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 	// that restores the note fails.
 	v := failingJJ(t, "")
 	notePath := v.path
-	script := "#!/bin/sh\nrm -f '" + notePath + "'\nmkdir -p '" + notePath + "/x'\necho 'signing failed' >&2\nexit 1\n"
-	if err := exectest.WriteExecutable(v.jjBin, []byte(script)); err != nil {
+	script := "rm -f '" + notePath + "'\nmkdir -p '" + notePath + "/x'\necho 'signing failed' >&2\nexit 1\n"
+	if err := exectest.WriteScript(v.jjBin, script); err != nil {
 		t.Fatal(err)
 	}
 	_, err := v.Mutate(t.Context(), date, "t", tick("renew"))
