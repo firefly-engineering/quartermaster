@@ -31,7 +31,7 @@ and rex is now the only multiplexer
 | agent kind | the name of the block's foreground process |
 | agent name | the block's label |
 | agent status | the foreground program's own report (`program_status`, from OSC 7501) |
-| `workspace create` | `rex new` |
+| `workspace create` | `rex new` (initial shell, `workspace_open`), or `session.create` (empty, amended by #845 below) |
 | `tab create` | `rex window new --focus=false` |
 | `tab close` | `session.close_window` |
 | `agent start` | label the block, paste the harness command into its shell, press Enter, wait for a status |

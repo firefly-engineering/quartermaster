@@ -1254,6 +1254,12 @@ record is backed off ([`backoff.json`](#backoff), key `triage <id>`): twice the 
 doubling up to `[backoff] max`, being active or not, until a dispatch of it succeeds. The pane the
 start opened is closed ([spec §9.1](spec.md#91-the-button-and-worklog-send)).
 
+A project with no rex workspace gets an empty one when its first triage starts, so no bare shell
+tab is left beside the agent ([spec §9.2](spec.md#92-task_dispatch) step 4). Because the workspace
+is not pre-opened a tick early, the agent's command is typed straight into a cold shell: a project
+with a slow devshell may fail its first start (`agent start` times out after 30 s), raising a
+`triage` event and closing the tab, and is retried under the backoff above.
+
 ### The circuit breaker
 
 An agent that cannot run its prompt goes idle without a word, frees its slot and would be given
