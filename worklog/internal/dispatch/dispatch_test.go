@@ -1489,6 +1489,8 @@ func (f *fixture) inEnvironment(t *testing.T) *environmenttest.Fake {
 // sandboxed makes the fixture's harness a claude one that runs in playpen (ADR 0025): o/r's
 // trunk, its main bookmark, holds a flake, nix and playpen are fakes, and claude is found on
 // the sandbox's PATH. It returns playpen's path, claude's and the sandbox's state directory.
+// That PATH also holds the host's /usr/bin and /bin, and so any nix, gh or docker installed there: a test of
+// a program that is missing sets a PATH of its own, as TestReviewPreflight does.
 func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 	t.Helper()
 	write(t, filepath.Join(f.jjRepo, "flake.nix"), "{ outputs = _: {}; }\n")
@@ -1979,8 +1981,9 @@ func TestReviewPreflight(t *testing.T) {
 	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
 		t.Fatal(err)
 	}
-	f.d.Environment.(*box).at.Dir = ""                                                   // nowhere for a reviewer
-	f.box.host.Env = append(slices.Clone(f.box.host.Env), "PATH="+filepath.Dir(playpen)) // whatever this host has of its own
+	f.d.Environment.(*box).at.Dir = "" // nowhere for a reviewer
+	// The fake programs alone: this host may have a nix in /usr/bin.
+	f.box.host.Env = append(slices.Clone(f.box.host.Env), "PATH="+filepath.Dir(playpen))
 	before := f.rex.Writes()
 	_, err = f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
 	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") ||

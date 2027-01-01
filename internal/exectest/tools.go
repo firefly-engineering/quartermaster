@@ -12,7 +12,7 @@ import (
 // elsewhere than in /usr/bin and /bin is added here.
 var Tools = []string{
 	"cat", "chmod", "cp", "cut", "env", "grep", "head", "ls", "mkdir", "mkfifo", "mv", "readlink",
-	"rm", "sed", "sleep", "stat", "test", "touch", "uname",
+	"rm", "sed", "sleep", "stat", "sync", "test", "touch", "uname",
 }
 
 // system is where most hosts keep Tools.
@@ -20,7 +20,8 @@ var system = []string{"/usr/bin", "/bin"}
 
 // Path is a PATH that holds Tools, for a fixture whose environment is otherwise scrubbed: /usr/bin and /bin,
 // after the directories where the test's own PATH has the tools those two lack. On NixOS they lack all but
-// env, and a shell started with no PATH looks nowhere else.
+// env, and a shell started with no PATH looks nowhere else. It holds whatever else the host has in /usr/bin and
+// /bin, so a test of a program that is missing sets a PATH of its own.
 func Path() string { return strings.Join(slices.Concat(elsewhere(), system), ":") }
 
 // elsewhere are the directories of the Tools that system lacks, as the test's PATH has them.

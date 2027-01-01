@@ -128,8 +128,7 @@ type Fake struct {
 	homes string // where the guests' homes are, with Real
 	bin   string // what a guest runs in place of the real thing
 	path  string // the PATH that git and jj are found on
-	git   string // its path, as bash and cp are
-	bash  string // a guest's login shell
+	git   string // its path, as cp is
 	cp    string
 }
 
@@ -154,7 +153,7 @@ echo "args $*"`,
 }
 
 // Real has every machine made from now on keep a home, and run there what it is told over ssh, with the
-// git, jj, bash and cp that env's PATH has.
+// git, jj and cp that env's PATH has.
 func (f *Fake) Real(t testing.TB, env []string) {
 	t.Helper()
 	f.mu.Lock()
@@ -168,7 +167,7 @@ func (f *Fake) Real(t testing.TB, env []string) {
 			return nil
 		})
 	})
-	for name, at := range map[string]*string{"git": &f.git, "bash": &f.bash, "cp": &f.cp} {
+	for name, at := range map[string]*string{"git": &f.git, "cp": &f.cp} {
 		var err error
 		if *at, err = command.LookPath(name, env); err != nil {
 			t.Fatal(err)
@@ -509,9 +508,7 @@ func (f *Fake) ssh(c command.Call) ([]byte, error) {
 	if m.Home == "" {
 		return nil, nil
 	}
-	// sshd gives the line to the login shell, which is no sh: bash 5.3 run as one has kill -0 "" succeed, and
-	// so a guest with no agent seem in use.
-	cmd := exec.Command(f.bash, "-c", line)
+	cmd := exec.Command("/bin/sh", "-c", line)
 	cmd.Dir, cmd.Env, cmd.Stdin = m.Home, f.guestEnv(m), bytes.NewReader(c.Stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
