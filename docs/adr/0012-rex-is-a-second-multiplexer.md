@@ -14,9 +14,10 @@ and rex is now the only multiplexer
   GLOSSARY.md as rex's session, window and block. "herdr" stays only in ADRs and history.
 - New prompt blocks are written as `qm-prompt`, like the `qm` dispatch marker. `herdr-prompt`
   blocks in old notes still parse, and stay as written until a tool rewrites their item.
-- Every send checks its prompt was taken. The agent must report `working` or `blocked`, or a
-  status newer than the send, within 15 s. Otherwise the send fails with the last 5 lines of
-  the pane's screen, and the item stays as it was.
+- Every send checks its prompt was taken. The agent must report `working`, `blocked` or `done`
+  in a report recorded after the one read before the paste, within 15 s (a new `idle`, or an
+  unchanged report from before the paste, is not evidence). Otherwise the send fails with the
+  last 5 lines of the pane's screen, and the item stays as it was.
 
 ## How rex stands in for herdr's calls
 
@@ -34,7 +35,7 @@ and rex is now the only multiplexer
 | `workspace create` | `rex new` (initial shell, `workspace_open`), or `session.create` (empty, amended by #845 below) |
 | `tab create` | `rex window new --focus=false` |
 | `tab close` | `session.close_window` |
-| `agent start` | label the block, paste the harness command into its shell, press Enter, wait for a status |
+| `agent start` | label the block, paste the harness command into its shell, press Enter, wait for `idle` or `done` to settle |
 | `agent prompt` | a paste event, then Enter, then wait for the agent to take it |
 | `agent read` | `rex capture --trim --unwrap`, last N lines |
 
@@ -91,9 +92,11 @@ whitespace, `--` or `>`, so they fit a dispatch marker as they are.
   18.18.2 both do, and both run under a process named for their kind.
   Amended by #202: a harness may set `command`, what is typed to start it, when that differs
   from its kind, the process name rex reports.
-- `agent start` fails when its program reports nothing, or only `blocked`, within 30s, and
-  types nothing more. Claude reports nothing while it asks whether to trust a new folder, and
-  Antigravity reports `blocked` ("Trust this folder?"); a prompt's Enter would answer either.
+- `agent start` waits for `idle` or `done` to stay unchanged for 1 s, and fails when its program
+  reports nothing, stays `blocked`, stays `working`, or never stays quiet within 30 s, typing
+  nothing more. Claude reports nothing while it asks whether to trust a new folder, Antigravity
+  reports `blocked` ("Trust this folder?") and `working` then `idle` while starting; a prompt
+  typed before the program settles would answer a question or be dropped.
 - `agent start` types the command into the block's shell. Words are single-quoted, which
   covers POSIX shells and fish unless a word contains a backslash.
 - A shell started through `login`, as macOS starts one, is one process deeper than the block's

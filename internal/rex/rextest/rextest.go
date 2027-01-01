@@ -66,6 +66,14 @@ type State struct {
 	// Exits maps a word of a command line typed into a shell, its program or a flag, to the screen
 	// the program leaves as it exits at once, as a refused launch does: the pane keeps its shell. Set before a start's Fail, as rex sees one.
 	Exits map[string]string
+	// StartReports maps a program word typed into a shell to the statuses its program_status calls
+	// report in order once started, each as a new report; the last one stays once the list ends.
+	// A program it lacks reports idle at once.
+	StartReports map[string][]string
+	// PromptReports maps a foreground process name to the statuses its program_status calls report
+	// in order after a prompt paste, each as a new report (an empty list emits no new report).
+	// A program it lacks reports done at once.
+	PromptReports map[string][]string
 	// OnStart is written when a paste starts an agent: a change the test makes while it starts.
 	OnStart *File
 	// OnPrompt copies a file when a paste prompts an agent, as it is at that moment: how a test
@@ -102,11 +110,12 @@ type Block struct {
 	ID, Window string
 	Label      string // the agent's name; "" for none
 	Cwd        string
-	Kind       string // the program in its foreground; "" for its shell
-	App        string // the app in program_status, as "claude-code"; "" omits it
-	Status     string // what Kind last reported; "" for nothing
-	Reports    int    // how many reports rex recorded: a paste into an agent is one more
-	Screen     string // its screen and scrollback, as `capture` prints them
+	Kind       string   // the program in its foreground; "" for its shell
+	App        string   // the app in program_status, as "claude-code"; "" omits it
+	Status     string   // what Kind last reported; "" for nothing
+	Reports    int      // how many reports rex recorded: a paste into an agent is one more
+	Screen     string   // its screen and scrollback, as `capture` prints them
+	pending    []string // scripted statuses popped by successive program_status calls
 }
 
 // Agent adds a, its pane and tab ids as the fake's (Pane), to its workspace's session, which is
@@ -265,8 +274,11 @@ func (f *Fake) serve(req *os.File) {
 	}
 }
 
-// Client is a rex client on f in process, which looks at a block every millisecond.
-func (f *Fake) Client() rex.Client { return rex.Client{Run: f.Run, Tick: time.Millisecond} }
+// Client is a rex client on f in process, which looks at a block every millisecond and settles
+// after a millisecond.
+func (f *Fake) Client() rex.Client {
+	return rex.Client{Run: f.Run, Tick: time.Millisecond, Settle: time.Millisecond}
+}
 
 // Run answers one rex call, as a rex.Runner.
 func (f *Fake) Run(ctx context.Context, args ...string) ([]byte, error) { return f.call(ctx, args) }
@@ -579,6 +591,12 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		return json.Marshal(map[string]any{"child": proc{20, "login", ""}, "foreground": proc{22, b.Kind, b.Cwd},
 			"ancestors": []proc{{21, "sh", ""}, {20, "login", ""}}})
 	case "program_status":
+		if len(b.pending) > 0 {
+			b.Status, b.pending = b.pending[0], b.pending[1:]
+			if b.Status != "" {
+				b.Reports++
+			}
+		}
 		if b.Status == "" {
 			return []byte(`{"records":[]}`), nil
 		}
@@ -610,7 +628,12 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 				return nil, err
 			}
 			if fields := strings.Fields(c.text); len(fields) > 0 {
-				b.Kind, b.App, b.Status, b.Reports = cmp.Or(s.Execs[fields[0]], fields[0]), s.Apps[fields[0]], rex.Idle, b.Reports+1
+				b.Kind, b.App = cmp.Or(s.Execs[fields[0]], fields[0]), s.Apps[fields[0]]
+				if seq, ok := s.StartReports[fields[0]]; ok {
+					b.Status, b.pending = "", slices.Clone(seq)
+				} else {
+					b.Status, b.Reports, b.pending = rex.Idle, b.Reports+1, nil
+				}
 			}
 			if s.OnStart != nil {
 				if err := os.WriteFile(s.OnStart.Path, []byte(s.OnStart.Text), 0o644); err != nil {
@@ -630,7 +653,11 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 					return nil, err
 				}
 			}
-			b.Reports++
+			if seq, ok := s.PromptReports[b.Kind]; ok {
+				b.pending = slices.Clone(seq)
+			} else {
+				b.Status, b.Reports, b.pending = rex.Done, b.Reports+1, nil
+			}
 		}
 	case "capture":
 		return []byte(b.Screen), nil

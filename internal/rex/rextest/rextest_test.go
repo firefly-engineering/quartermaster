@@ -1,6 +1,7 @@
 package rextest
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
+
+func onDisk(f *Fake) rex.Client {
+	c := rex.New(f.Bin, nil)
+	c.Tick, c.Settle = time.Millisecond, time.Millisecond
+	return c
+}
 
 // TestFake checks the fake through rex's client, in process and through its executable, as the
 // tests that use it call it: its answers, the calls it logs, and the ones it is made to fail.
@@ -19,7 +26,7 @@ func TestFake(t *testing.T) {
 		client func(*Fake) rex.Client
 	}{
 		{"in process", (*Fake).Client},
-		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+		{"on disk", onDisk},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -63,11 +70,14 @@ func TestFake(t *testing.T) {
 			if err := r.AgentStart(ctx, "web-claude", "claude", pane, []string{"--model", "x y"}); err != nil {
 				t.Error(err)
 			}
+			if got, err := r.PaneGet(ctx, pane); err != nil || got.Kind != "claude" || got.Status != rex.Idle {
+				t.Errorf("PaneGet of the started agent = %+v, %v", got, err)
+			}
 			if err := r.AgentPrompt(ctx, pane, "two\nlines"); err != nil {
 				t.Error(err)
 			}
-			if got, err := r.PaneGet(ctx, pane); err != nil || got.Kind != "claude" || got.Status != rex.Idle {
-				t.Errorf("PaneGet of the started agent = %+v, %v", got, err)
+			if got, err := r.PaneGet(ctx, pane); err != nil || got.Kind != "claude" || got.Status != rex.Done {
+				t.Errorf("PaneGet of the prompted agent = %+v, %v", got, err)
 			}
 			if err := r.TabClose(ctx, "w1/t10"); err != nil {
 				t.Error(err)
@@ -111,7 +121,7 @@ func TestFocus(t *testing.T) {
 		client func(*Fake) rex.Client
 	}{
 		{"in process", (*Fake).Client},
-		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+		{"on disk", onDisk},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -159,7 +169,7 @@ func TestTabRun(t *testing.T) {
 		client func(*Fake) rex.Client
 	}{
 		{"in process", (*Fake).Client},
-		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+		{"on disk", onDisk},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -195,7 +205,7 @@ func TestSupervised(t *testing.T) {
 		client func(*Fake) rex.Client
 	}{
 		{"in process", (*Fake).Client},
-		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+		{"on disk", onDisk},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -262,7 +272,7 @@ func TestTabRename(t *testing.T) {
 		client func(*Fake) rex.Client
 	}{
 		{"in process", (*Fake).Client},
-		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+		{"on disk", onDisk},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -403,4 +413,83 @@ func TestWorkspaceCreateEmpty(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStartAndPromptReports checks scripted startup and post-prompt status sequences through the
+// fake: working then idle settles before AgentStart returns, a new idle report after a paste is
+// not taken, and a newer done report counts as taken.
+func TestStartAndPromptReports(t *testing.T) {
+	t.Parallel()
+	t.Run("startup working then idle settles", func(t *testing.T) {
+		t.Parallel()
+		const settle = 25 * time.Millisecond
+		f := New(t)
+		f.Edit(func(s *State) {
+			s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Cwd: "/src/web"})
+			s.StartReports = map[string][]string{"agy": {rex.Working, rex.Idle}}
+		})
+		c := f.Client()
+		c.Settle = settle
+		c.Patience = time.Second
+		var idleAt time.Time
+		run := c.Run
+		c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+			out, err := run(ctx, args...)
+			if err == nil && idleAt.IsZero() && strings.Contains(string(out), `"state":"idle"`) {
+				idleAt = time.Now()
+			}
+			return out, err
+		}
+		if err := c.AgentStart(t.Context(), "web-agy", "agy", "w1/p1", nil); err != nil {
+			t.Fatal(err)
+		}
+		if idleAt.IsZero() {
+			t.Fatal("AgentStart returned before idle was reported")
+		}
+		if held := time.Since(idleAt); held < settle {
+			t.Fatalf("idle held %s, want at least %s", held, settle)
+		}
+		var reports int
+		var status string
+		f.Edit(func(s *State) {
+			b := s.Block("w1/p1")
+			reports, status = b.Reports, b.Status
+		})
+		if reports != 2 || status != rex.Idle {
+			t.Fatalf("after start: reports=%d status=%q, want 2 and %q", reports, status, rex.Idle)
+		}
+	})
+	t.Run("new idle report after paste is not taken", func(t *testing.T) {
+		t.Parallel()
+		f := New(t)
+		f.Edit(func(s *State) {
+			s.Agent(rex.Agent{Kind: "agy", Name: "web-agy", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/web", Status: rex.Idle})
+			s.Block("w1/p1").Screen = "banner\ninput>\n"
+			s.PromptReports = map[string][]string{"agy": {rex.Idle}}
+		})
+		c := f.Client()
+		c.PromptPatience = 20 * time.Millisecond
+		err := c.AgentPrompt(t.Context(), "w1/p1", "do work")
+		if err == nil || !strings.Contains(err.Error(), "prompt not taken") {
+			t.Fatalf("got %v, want prompt not taken", err)
+		}
+		var reports int
+		f.Edit(func(s *State) { reports = s.Block("w1/p1").Reports })
+		if reports != 2 {
+			t.Fatalf("reports=%d, want 2 (a new idle report was emitted and rejected)", reports)
+		}
+	})
+	t.Run("done newer than paste counts as taken", func(t *testing.T) {
+		t.Parallel()
+		f := New(t)
+		f.Edit(func(s *State) {
+			s.Agent(rex.Agent{Kind: "agy", Name: "web-agy", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/web", Status: rex.Idle})
+			s.PromptReports = map[string][]string{"agy": {rex.Done}}
+		})
+		c := f.Client()
+		c.PromptPatience = time.Second
+		if err := c.AgentPrompt(t.Context(), "w1/p1", "do work"); err != nil {
+			t.Fatalf("got %v, want nil", err)
+		}
+	})
 }
