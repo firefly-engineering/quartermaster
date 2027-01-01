@@ -55,7 +55,7 @@ func newFixture(t *testing.T, change func(*config.Environment)) *fixture {
 		Projects: config.Projects{Root: filepath.Join(dir, "src")}}, "far",
 		Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
 			AskBuilder: true,
-			Bounds:     Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}})
+			Bounds:     Bounds{Poll: time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,36 +240,40 @@ func TestOldBaseIsNotReused(t *testing.T) {
 func TestBuildFails(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		fail func(*vmtest.State)
-		want string
-		left int // of the worklog's
+		fail   func(*vmtest.State)
+		bounds func(*Bounds)
+		want   string
+		left   int // of the worklog's
 	}{
-		"the image":                     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
-		"the install":                   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
-		"an install that stopped early": {func(s *vmtest.State) { s.BadInstall = true }, "was installed, but does not work: ", 0},
-		"the system":                    {func(s *vmtest.State) { s.Fail["config.system.build.toplevel"] = "boom" }, "nix build: boom", 0},
-		"the copy":                      {func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, "to its whole configuration: nix copy: boom", 0},
-		"the switch":                    {func(s *vmtest.State) { s.Fail["switch-to-configuration"] = "boom" }, "to its whole configuration: ssh: boom", 0},
-		"a switch that did not take":    {func(s *vmtest.State) { s.OldBoot = true }, "it booted another system", 0},
-		"a system without the key":      {func(s *vmtest.State) { s.LockedOut = true }, "ssh: permission denied\none of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older", 0},
-		"the installer's system":        {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the systems before it from path:/guests#agent: ssh: boom", 0},
-		"a sudo that asks":              {func(s *vmtest.State) { s.SudoAsks = true }, "devbox must have sudo with no password", 0},
-		"a password for the user":       {func(s *vmtest.State) { s.Passwords = "devbox" }, "sshd must refuse passwords for devbox", 0},
-		"a password for root":           {func(s *vmtest.State) { s.Passwords = "root" }, "sshd must refuse passwords for root", 0},
-		"a password for others":         {func(s *vmtest.State) { s.Passwords = "nobody" }, "sshd must refuse passwords for nobody", 0},
-		"the machine id":                {func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, "resetting the machine id: ssh: boom", 0},
-		"the reference":                 {func(s *vmtest.State) { s.Fail["nix flake metadata"] = "boom" }, "nix flake metadata: boom", 0},
-		"the push":                      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
-		"the devshell":                  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
-		"no flake.lock":                 {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 0},
-		"the clone":                     {func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, "boom", 1},
-		"a base of another make": {func(s *vmtest.State) {
+		"the image":                     {fail: func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, want: "boom"},
+		"the install":                   {fail: func(s *vmtest.State) { s.Silent = true }, bounds: func(b *Bounds) { b.Install = 50 * time.Millisecond }, want: "still running after"},
+		"an install that stopped early": {fail: func(s *vmtest.State) { s.BadInstall = true }, bounds: func(b *Bounds) { b.Boot = 100 * time.Millisecond }, want: "was installed, but does not work: "},
+		"the system":                    {fail: func(s *vmtest.State) { s.Fail["config.system.build.toplevel"] = "boom" }, want: "nix build: boom"},
+		"the copy":                      {fail: func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, want: "to its whole configuration: nix copy: boom"},
+		"the switch":                    {fail: func(s *vmtest.State) { s.Fail["switch-to-configuration"] = "boom" }, want: "to its whole configuration: ssh: boom"},
+		"a switch that did not take":    {fail: func(s *vmtest.State) { s.OldBoot = true }, want: "it booted another system"},
+		"a system without the key":      {fail: func(s *vmtest.State) { s.LockedOut = true }, bounds: func(b *Bounds) { b.Boot = 2 * time.Second }, want: "ssh: permission denied\none of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older"},
+		"the installer's system":        {fail: func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, want: "removing the systems before it from path:/guests#agent: ssh: boom"},
+		"a sudo that asks":              {fail: func(s *vmtest.State) { s.SudoAsks = true }, want: "devbox must have sudo with no password"},
+		"a password for the user":       {fail: func(s *vmtest.State) { s.Passwords = "devbox" }, want: "sshd must refuse passwords for devbox"},
+		"a password for root":           {fail: func(s *vmtest.State) { s.Passwords = "root" }, want: "sshd must refuse passwords for root"},
+		"a password for others":         {fail: func(s *vmtest.State) { s.Passwords = "nobody" }, want: "sshd must refuse passwords for nobody"},
+		"the machine id":                {fail: func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, want: "resetting the machine id: ssh: boom"},
+		"the reference":                 {fail: func(s *vmtest.State) { s.Fail["nix flake metadata"] = "boom" }, want: "nix flake metadata: boom"},
+		"the push":                      {fail: func(s *vmtest.State) { s.Fail[" push "] = "boom" }, want: "sending the project's trunk: git push: boom", left: 1},
+		"the devshell":                  {fail: func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, want: "entering the devshell: ssh: boom", left: 1},
+		"no flake.lock":                 {fail: func(s *vmtest.State) { s.Lock = "" }, want: "o/r has no flake.lock at trunk"},
+		"the clone":                     {fail: func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, want: "boom", left: 1},
+		"a base of another make": {fail: func(s *vmtest.State) {
 			s.Fail["nix build --quiet --impure"] = "error: flake 'path:/guests' does not provide attribute 'nixosConfigurations.agent'"
-		}, "must name a guest made with this quartermaster's lib.mkGuest", 0},
+		}, want: "must name a guest made with this quartermaster's lib.mkGuest"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, nil)
+			if tc.bounds != nil {
+				tc.bounds(&f.vm.at.Bounds)
+			}
 			f.Edit(tc.fail)
 			err := f.vm.Build(t.Context(), "o/r", func(string) {})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -414,7 +418,6 @@ func TestGuestStartedTwiceAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "o/r")
-	f.vm.at.Bounds.Boot = time.Minute
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
@@ -462,9 +465,10 @@ func TestGuestNeverAnswers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "o/r")
+	f.vm.at.Bounds.Boot = time.Second
 	f.Edit(func(s *vmtest.State) { s.Silent = true })
 	_, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
-	if err == nil || !strings.Contains(err.Error(), guestRun("o/r", "issue-1")) || !strings.Contains(err.Error(), "did not answer over ssh within 100ms: ssh: connection refused") {
+	if err == nil || !strings.Contains(err.Error(), guestRun("o/r", "issue-1")) || !strings.Contains(err.Error(), "did not answer over ssh within 1s: ssh: connection refused") {
 		t.Errorf("err %v", err)
 	}
 	if got := f.ours(guestPrefix); len(got) != 0 {
@@ -493,6 +497,7 @@ func TestGivenUpBeforeListed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "o/r")
+	f.vm.at.Bounds.Boot = 50 * time.Millisecond
 	f.Edit(func(s *vmtest.State) { s.Late = 3 })
 	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), "did not answer") {
 		t.Errorf("err %v", err)
@@ -532,6 +537,7 @@ func TestAnotherGuestAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.vm.at.Bounds.Boot = time.Second
 	f.Edit(func(s *vmtest.State) { s.Answers = one.Name })
 	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-2"); err == nil || !strings.Contains(err.Error(), "another machine answers at its address") {
 		t.Errorf("err %v", err)
@@ -621,6 +627,7 @@ func TestPreflight(t *testing.T) {
 	}
 	f := newFixture(t, nil)
 	check(f, "is not installed: run `worklog environment prepare far`")
+	f.vm.at.Bounds.Builder = 100 * time.Millisecond
 	f.Edit(func(s *vmtest.State) { s.Hung = true })
 	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders")
 	if err := f.vm.Build(t.Context(), "", func(string) {}); err == nil || !strings.Contains(err.Error(), "did not answer within") || len(f.ours(prefix)) != 0 {
@@ -628,6 +635,7 @@ func TestPreflight(t *testing.T) {
 	}
 	f.vm.at.AskBuilder = false // as bosun's tick
 	check(f, "is not installed")
+	f.vm.at.Bounds.Builder = time.Minute
 	f.Edit(func(s *vmtest.State) { s.Hung = false })
 	f.build(t, "")
 	f.Forget()
