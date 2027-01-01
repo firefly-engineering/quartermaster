@@ -6,7 +6,7 @@
 // input and output from those types, so their fields carry `json` and `jsonschema` tags; the
 // CLI decodes the same input from one JSON argument and prints the same output as JSON. To add
 // a tool, write its input and output types and its function next to the ones in day.go, and
-// list its Def in [All]. A mutating tool does its edit inside [engine.Engine.Mutate], from
+// list its Def in [AllFrom]. A mutating tool does its edit inside [engine.Engine.Mutate], from
 // Deps.engine; nothing else writes a note.
 //
 // claim.go takes a record's lock for work started by hand (spec §9.3). click.go handles what
@@ -177,8 +177,16 @@ func (d Def[In, Out]) Call(ctx context.Context, input []byte) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// All returns every tool, in spec §6's order.
-func All(d Deps) []Tool {
+func bind[In, Out any](get func() Deps, fn func(Deps, context.Context, In) (Out, error)) func(context.Context, In) (Out, error) {
+	return func(ctx context.Context, in In) (Out, error) { return fn(get(), ctx, in) }
+}
+
+// All returns every tool using fixed dependencies d, in spec §6's order.
+func All(d Deps) []Tool { return AllFrom(func() Deps { return d }) }
+
+// AllFrom returns every tool in spec §6's order, calling get for each invocation so a long-lived
+// server can reload its configuration without re-registering tools.
+func AllFrom(get func() Deps) []Tool {
 	return []Tool{
 		Def[DayOpenInput, DayOpenOutput]{
 			Name: "day_open", Verb: "open",
@@ -187,7 +195,7 @@ func All(d Deps) []Tool {
 				"prepared ahead is kept: it gains only the unmet objectives and, with the obsidian surface on, the sections (Landed, Opened, Still moving: " +
 				"Obsidian views of the day's records) it lacks, and its status line reads open. " +
 				"One that does not parse is refused.",
-			Run: d.dayOpen,
+			Run: bind(get, Deps.dayOpen),
 		},
 		Def[DaySectionsInput, DaySectionsOutput]{
 			Name: "day_sections", Verb: "sections",
@@ -195,7 +203,7 @@ func All(d Deps) []Tool {
 				"objectives: each embeds a view of that day's records. day_open does it for today's note; this is for a " +
 				"note of an earlier day, which gains them only when the developer asks. A note that has them is left alone. The views are Obsidian's: refused " +
 				"when [dashboard] surfaces in the config leaves obsidian out.",
-			Run: d.daySectionsAdd,
+			Run: bind(get, Deps.daySectionsAdd),
 		},
 		Def[DayReadInput, DayReadOutput]{
 			Name: "day_read", Verb: "read", ReadOnly: true,
@@ -206,7 +214,7 @@ func All(d Deps) []Tool {
 				"process. A date reads an older note, of the old layout " +
 				"too, for history; the records are always the open ones now. Today's journal need not exist: with none, \"note\" is " +
 				"null and the records are still listed (a date asked for by name with no note is an error).",
-			Run: d.dayRead,
+			Run: bind(get, Deps.dayRead),
 		},
 		Def[AttentionInput, AttentionOutput]{
 			Name: "attention", Verb: "attention", ReadOnly: true,
@@ -218,14 +226,14 @@ func All(d Deps) []Tool {
 				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
 				"warning says so",
-			Run: d.attention,
+			Run: bind(get, Deps.attention),
 		},
 		Def[ObjectiveSetInput, ObjectiveSetOutput]{
 			Name: "objective_set", Verb: "objective",
 			Description: "Add an objective (no row), or change one by its 1-based row: refine its objective or " +
 				"done-condition (stamped `(refined HH:MM UTC: <reason>)`, reason required), set its progress, or " +
 				"settle it as DONE or DROPPED (progress says why). Opens today's journal lazily if it does not exist yet.",
-			Run: d.objectiveSet,
+			Run: bind(get, Deps.objectiveSet),
 		},
 		Def[ItemUpsertInput, ItemUpsertOutput]{
 			Name: "item_upsert", Verb: "item",
@@ -236,7 +244,7 @@ func All(d Deps) []Tool {
 				"names its own. There is no bucket. An update changes only the fields given and keeps the state, summary " +
 				"and rank. It warns, and writes all the same, when the record is TODO with a /… route and no prompt, " +
 				"so starting it cannot send that command",
-			Run: d.itemUpsert,
+			Run: bind(get, Deps.itemUpsert),
 		},
 		Def[BatchUpsertInput, BatchUpsertOutput]{
 			Name: "batch_upsert", Verb: "batch",
@@ -245,7 +253,7 @@ func All(d Deps) []Tool {
 				"commit. Members are issue records that exist; one that is claimed, or in another open batch, refuses the " +
 				"whole write. A batch that is IN_PROGRESS, DONE or DROPPED is refused. It moves no state: task_dispatch " +
 				"with the batch's id claims it and its members",
-			Run: d.batchUpsert,
+			Run: bind(get, Deps.batchUpsert),
 		},
 		Def[ItemTransitionInput, ItemTransitionOutput]{
 			Name: "item_transition", Verb: "transition",
@@ -253,7 +261,7 @@ func All(d Deps) []Tool {
 				"reason. Refuses an illegal move. Any state but TODO claims the record's issue. DONE or DROPPED sets its " +
 				"closed date and takes it out of Next. A manual action can only be ticked, to DONE. With part N, the " +
 				"journal's Part N of the record's project gains a line linking the record, in the same commit",
-			Run: d.itemTransition,
+			Run: bind(get, Deps.itemTransition),
 		},
 		Def[PartWriteInput, PartWriteOutput]{
 			Name: "part_write", Verb: "part",
@@ -261,39 +269,39 @@ func All(d Deps) []Tool {
 				"batch or Land), title, icon (🔄 running, 🔍 in review, ✅ done; written, never derived) and body. " +
 				"The body is markdown: lines, a table, anchors (a paragraph ending ^<id>); no heading or work item. " +
 				"Opens today's journal lazily if it does not exist yet.",
-			Run: d.partWrite,
+			Run: bind(get, Deps.partWrite),
 		},
 		Def[ActionUpsertInput, ActionUpsertOutput]{
 			Name: "action_upsert", Verb: "action",
 			Description: "Create, reword or move a manual action: a record with a done checkbox, that only the user can do. " +
 				"It keeps the box as it is: item_transition ticks it, and nothing unticks it",
-			Run: d.actionUpsert,
+			Run: bind(get, Deps.actionUpsert),
 		},
 		Def[ProcessSetInput, ProcessSetOutput]{
 			Name: "process_set", Verb: "process",
 			Description: "Legacy: add a Process entry to a note of the old layout, or reword or settle one by its 1-based place. " +
 				"Nothing carries Process over: a process change to keep is a decision record (item_upsert). " +
 				"Opens today's journal lazily if it does not exist yet.",
-			Run: d.processSet,
+			Run: bind(get, Deps.processSet),
 		},
 		Def[NextSetInput, NextSetOutput]{
 			Name: "next_set", Verb: "next",
 			Description: "Write the ranks of Next: the named records, in order, get 1..n (at most five) and every other " +
 				"record loses its rank, in one commit. A finished record cannot be ranked. It warns, and writes all " +
 				"the same, for a TODO record with a /… route and no prompt",
-			Run: d.nextSet,
+			Run: bind(get, Deps.nextSet),
 		},
 		Def[StatusSetInput, StatusSetOutput]{
 			Name: "status_set", Verb: "status",
 			Description: "Rewrite the status line: `**HH:MM UTC, <label>:** <text>`, at the clock's time or at. " +
 				"Opens today's journal lazily if it does not exist yet.",
-			Run: d.statusSet,
+			Run: bind(get, Deps.statusSet),
 		},
 		Def[CarryOverVerdictInput, CarryOverVerdictOutput]{
 			Name: "carryover_verdict", Verb: "verdict",
 			Description: "Removed (ADR 0021): the journal has no carry-over. Always an error naming the ADR. A work item is " +
 				"a record that stays open until item_transition closes it.",
-			Run: d.carryOverVerdict,
+			Run: bind(get, Deps.carryOverVerdict),
 		},
 		Def[MigrateInput, MigrateOutput]{
 			Name: "migrate", Verb: "migrate",
@@ -301,7 +309,7 @@ func All(d Deps) []Tool {
 				"rows not closed, into records, one commit. Idempotent: a record that exists is left alone and reported. The old " +
 				"note is not rewritten. Returns the records created, the existing ones and a map from each old item id to " +
 				"its record's id.",
-			Run: d.migrate,
+			Run: bind(get, Deps.migrate),
 		},
 		Def[DashboardInput, DashboardOutput]{
 			Name: "dashboard", Verb: "dashboard",
@@ -313,7 +321,7 @@ func All(d Deps) []Tool {
 				"formula or file the developer edited is kept unless force, and named in warnings; the others are brought up to what this " +
 				"worklog generates, as every refresh does too. Projects.md is only completed: " +
 				"a project it lacks is added ticked and a value is never flipped, force or not.",
-			Run: d.dashboard,
+			Run: bind(get, Deps.dashboard),
 		},
 		Def[PulseInput, PulseOutput]{
 			Name: "pulse", Verb: "pulse",
@@ -324,7 +332,7 @@ func All(d Deps) []Tool {
 				"rewritten, and nothing is committed. A page with no markers is the developer's and is kept. For terminal, keep " +
 				"the cap and the budgets, with the time, in pulse.json in the worklog's state directory, outside the vault, for " +
 				"worklog dash; budgets_not_kept says why when it could not, which fails nothing. A surface that is off is no failure: result is then off for obsidian. bosun calls it at the end of each tick.",
-			Run: d.pulse,
+			Run: bind(get, Deps.pulse),
 		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
@@ -337,7 +345,7 @@ func All(d Deps) []Tool {
 				"forced. Keeps each project's triage candidates as records of kind triage, and moves one to DONE " +
 				"once its issue leaves triage. Moves a Jira ticket to the status its project names once its work starts, is in review or has merged. Returns what it changed and every record it checked and left, with why. " +
 				"The records of the projects of a GitHub identity in skip_identities are left as they are, and not listed.",
-			Run: d.refresh,
+			Run: bind(get, Deps.refresh),
 		},
 		Def[RitualsInput, RitualsOutput]{
 			Name: "rituals", Verb: "rituals",
@@ -346,7 +354,7 @@ func All(d Deps) []Tool {
 				"and action, and a ritual whose check passes moves its open record to DONE. A check's stdout is discarded " +
 				"and never written; the item's summary holds one short line of its stderr. Returns each ritual's name, " +
 				"scope, due and why. With no ritual configured it writes nothing.",
-			Run: d.rituals,
+			Run: bind(get, Deps.rituals),
 		},
 		Def[PreflightInput, PreflightOutput]{
 			Name: "preflight", Verb: "preflight", ReadOnly: true,
@@ -355,21 +363,21 @@ func All(d Deps) []Tool {
 				"For a GitHub identity with a github_minter of its own, that it resolves. " +
 				"It makes nothing, but keeps what nix says a program in its store needs. Returns every " +
 				"harness with one line per thing missing, and a warning when its program is a script or what it needs of the nix store is not known. bosun runs it at the start of every tick.",
-			Run: d.preflight,
+			Run: bind(get, Deps.preflight),
 		},
 		Def[RecordReadInput, RecordReadOutput]{
 			Name: "record_read", Verb: "record", ReadOnly: true,
 			Description: "Read one record by id or by ref, in whatever state: DONE and DROPPED included, which day_read " +
 				"does not list. The record is null when none exists. It needs no journal. bosun takes a closed " +
 				"record's state from here: its claim check and its events' ids.",
-			Run: d.recordRead,
+			Run: bind(get, Deps.recordRead),
 		},
 		Def[ProjectsReadInput, ProjectsReadOutput]{
 			Name: "projects_read", Verb: "projects", ReadOnly: true,
 			Description: "List the projects and `<owner>/*` tables the config declares, sorted, each with its Linear or Jira " +
 				"mapping and effective accounts perimeter, plus default_accounts and default_environment, those of a project not listed, read-only. " +
 				"bosun takes each project's Linear team, Jira project and perimeter from here.",
-			Run: d.projectsRead,
+			Run: bind(get, Deps.projectsRead),
 		},
 		Def[ProjectsActiveInput, ProjectsActiveOutput]{
 			Name: "projects_active", Verb: "active",
@@ -377,7 +385,7 @@ func All(d Deps) []Tool {
 				"and add the projects it lacks, ticked: the config's, the `known` ones the caller names and every repo " +
 				"a record names. It never flips an existing value, and writes nothing when none is missing. bosun " +
 				"skips an inactive project and takes the list from here.",
-			Run: d.projectsActive,
+			Run: bind(get, Deps.projectsActive),
 		},
 		Def[ProfileInput, ProfileOutput]{
 			Name: "profile", Verb: "profile",
@@ -385,7 +393,7 @@ func All(d Deps) []Tool {
 				"([profile.<name>] projects), whose projects then go first, none (every project alike) or off (bosun starts nothing " +
 				"new; what runs goes on). A profile the config lacks is read as none and returned in unknown. With set it makes the " +
 				"choice, which bosun's next tick follows: only the developer decides that. bosun takes the choice from here.",
-			Run: d.profile,
+			Run: bind(get, Deps.profile),
 		},
 		Def[ViewInput, ViewOutput]{
 			Name: "view", Verb: "view",
@@ -393,7 +401,7 @@ func All(d Deps) []Tool {
 				"config ([profile.<name>] projects) and those with no project, or none (every project). It is apart from what bosun " +
 				"works on (profile), and attention lists what it hides too. A name the config lacks is read as none and returned in " +
 				"unknown. With set it makes the choice: only the developer decides that.",
-			Run: d.view,
+			Run: bind(get, Deps.view),
 		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",
@@ -405,7 +413,7 @@ func All(d Deps) []Tool {
 				"stays as the session. With no channel at headroom it still sends, and says in warnings which quota is ahead of pace. " +
 				"Records the pane, model and harness in the record, unless the record has a ws (a fresh " +
 				"dispatch), which it keeps, and leaves the record's state.",
-			Run: d.promptSend,
+			Run: bind(get, Deps.promptSend),
 		},
 		Def[TaskDispatchInput, TaskDispatchOutput]{
 			Name: "task_dispatch", Verb: "dispatch",
@@ -416,21 +424,21 @@ func All(d Deps) []Tool {
 				"worktree, under dispatch.workspace_root), starts the agent of the channel the item's tier resolves to (as prompt_send picks it; a record that ran before keeps its channel while it has headroom) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
 				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane, model, harness and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
-			Run: d.taskDispatch,
+			Run: bind(get, Deps.taskDispatch),
 		},
 		Def[WorkspaceOpenInput, WorkspaceOpenOutput]{
 			Name: "workspace_open", Verb: "workspace",
 			Description: "Open the rex workspace of a project that has none, at its checkout and with the label a send would give it, " +
 				"without focus, and start nothing in it. A project that has one is left as it is. bosun opens a workspace " +
 				"with this a tick before it starts a triage agent there, so the project's shell has time to load.",
-			Run: d.workspaceOpen,
+			Run: bind(get, Deps.workspaceOpen),
 		},
 		Def[ClaimInput, ClaimOutput]{
 			Name: "claim", Verb: "claim",
 			Description: "Take a work item's lock for work started by hand, not dispatched: a ref (owner/repo#N, a Linear <workspace>/<TEAM>-<N>, jira:<site>/<KEY>-<N>, beadwork:owner/repo/<task>) or a record id. In one write it creates the record when the ref has none, titled from the tracker, " +
 				"and moves it to IN_PROGRESS with summary ('claimed by hand' when absent), as a dispatch's claim does, with no pane and no workspace. A batch's members move with it. A record that is IN_PROGRESS, DONE or DROPPED " +
 				"is refused, with the text of a refused dispatch ('" + vocab.Refused + "'), and nothing is written; so a later dispatch of it is refused as claimed, and bosun's. refresh leaves it IN_PROGRESS.",
-			Run: d.claim,
+			Run: bind(get, Deps.claim),
 		},
 		Def[PrivateTaskInput, PrivateTaskOutput]{
 			Name: "private_task", Verb: "private_task",
@@ -439,7 +447,7 @@ func All(d Deps) []Tool {
 				"always gets needs-triage; returns its beadwork:owner/repo/<task> link. Action comment: ref and text. " +
 				"Refused for a project with no private = { remote = … }. Never copy a private task's text into a PR, branch " +
 				"or commit. Failed syncs come back in warnings.",
-			Run: d.privateTask,
+			Run: bind(get, Deps.privateTask),
 		},
 		Def[TicketInput, TicketOutput]{
 			Name: "ticket", Verb: "ticket",
@@ -448,7 +456,7 @@ func All(d Deps) []Tool {
 				"Action close: reason, completed, not_planned or duplicate. The ticket's record must be IN_PROGRESS, or have the pane of " +
 				"the agent it was sent to. A ticket's text goes into its own project's repository and nowhere else: never another " +
 				"project's record, branch or pull request. refresh moves the ticket's status as its work goes on: no action does",
-			Run: d.ticket,
+			Run: bind(get, Deps.ticket),
 		},
 	}
 }

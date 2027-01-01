@@ -55,7 +55,7 @@ One binary, several subcommands:
 
 | Command | Role |
 |---|---|
-| `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
+| `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]); checks the configuration file's content before each tool call, reloads it when it changes (keeping the last good configuration and warning on tool results and stderr if reload fails), and warns `restart to run the new version` once the binary on its path has been replaced |
 | `worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base`, `Dashboard.md`, `Projects.md` and the dashboard's CSS snippet, or bring them up to date; refused with the `obsidian` surface off ([§4.6], [ADR 0021], [ADR 0022]) |
@@ -1693,7 +1693,13 @@ does not wait for.
 
 It looks at the records' directory, `Projects.md` and `pulse.json` every second, by each file's size
 and modification time, and reads them all again when one changed, and every 30 seconds whatever they
-look like, for the day and the ages. `pulse.json`, in the worklog's state directory, is the cap and
+look like, for the day and the ages. On the same cadence it checks the configuration file's content
+(following symlinks, so a Nix-managed link swap counts) and reloads it when it changes, rebuilding
+what it made from it (environments, machines, surfaces, and any open refused run's diff); a changed
+file that fails to load keeps the last good configuration and shows the error in the status line
+until it is fixed. It also checks whether the executable on its invocation path has been replaced
+(symlink target, file identity, size or timestamp) and shows `restart to run the new version` in
+the status line without restarting itself. `pulse.json`, in the worklog's state directory, is the cap and
 the budgets as the `pulse` tool was last given them: no record has them. When the tool cannot keep
 them it says why in `budgets_not_kept`, and does not fail. A read that fails keeps the
 last view, and the status line says so: no records' directory, or records none of which can be read.

@@ -31,6 +31,9 @@
 //
 // profile.go holds the `[profile.<name>]` tables, what bosun may be told to work on first.
 //
+// watch.go holds [FileWatch] (content digest of a config file, following symlinks) and
+// [ProgramWatch] (detecting when the executable at its invocation path has been replaced).
+//
 // The package reads neither the environment nor the cwd: main resolves the default path and
 // the home directory and passes them in Options.
 package config

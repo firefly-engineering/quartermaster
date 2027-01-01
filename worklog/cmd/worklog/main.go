@@ -50,7 +50,6 @@ import (
 	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
@@ -65,6 +64,7 @@ type host struct {
 	cwd      string   // relative --config and --vault resolve against it; "" when unknown
 	lookPath func(string) (string, error)
 	now      func() time.Time
+	arg0     string    // os.Args[0], the name or path this process was invoked with; "" when unknown
 	exe      string    // this executable's path, which a ritual's tab runs; "" when unknown
 	stdin    io.Reader // what `quota record` reads, and `dash` its keys from; nil reads nothing
 	wake     *waker    // run sets it: what a verb run by hand does to wake bosun
@@ -123,7 +123,11 @@ func osHost() host {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	exe, _ := os.Executable()
-	return host{exe: exe, stdin: os.Stdin, usage: quota.UsageEndpoint,
+	var arg0 string
+	if len(os.Args) > 0 {
+		arg0 = os.Args[0]
+	}
+	return host{arg0: arg0, exe: exe, stdin: os.Stdin, usage: quota.UsageEndpoint,
 		decisionsURL: decision.GeminiEndpoint, tmp: os.TempDir(),
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
@@ -271,12 +275,12 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // dashOptions are the dashboard's, but for its terminal.
 func dashOptions(cfg config.Config, h host) dash.Options {
-	d := deps(cfg, h)
-	flags := cfg.Flags
-	flags.Vault = cfg.Vault.Repo
-	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
-	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Diff: d.RefusedDiff, Now: h.now,
-		Vault: vault, Flags: flags,
+	init := dashSnapshot(cfg, h)
+	prog := config.NewProgramWatch(invokedPath(h))
+	return dash.Options{
+		Read: init.Read, Sources: init.Sources, Diff: init.Diff, Now: h.now,
+		Reload: dashReloader(cfg, h, init), StaleProgram: prog.Changed,
+		Vault: init.Vault, Flags: init.Flags,
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {
 				return "", errors.New("cannot find this worklog executable to run")
@@ -731,15 +735,12 @@ func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra
 	if err := fs.Parse(args); err != nil {
 		return config.Config{}, nil, errUsage // the flag package has said why
 	}
-	cfg, err := config.Load(config.Options{
+	cfg, err := loadConfig(config.Options{
 		Home:        h.home,
 		DefaultPath: defaultConfigPath(h.getenv, h.home),
 		Config:      absolute(*cfgFile, h.cwd),
 		Vault:       absolute(*vault, h.cwd),
-	})
-	if err == nil {
-		err = verifyPrivate(context.Background(), &cfg, h, stderr)
-	}
+	}, h, stderr)
 	if err == nil && h.wake != nil {
 		h.wake.path, h.wake.off = cfg.Bosun.Wake, fs.Lookup("no-wake").Value.String() == "true"
 	}
@@ -1135,7 +1136,7 @@ func serve(args []string, stderr io.Writer, h host) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	h.wake = nil // the server's tools are the agents', not the developer's
-	s, err := server.New(version, tools.All(deps(cfg, h))...)
+	s, err := newServeServer(cfg, stderr, h)
 	if err == nil {
 		err = s.Run(ctx, &mcp.StdioTransport{})
 	}
