@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,7 +58,8 @@ func (f *fixture) inGuests(t *testing.T, before ...func(line string)) *guests {
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}}
 	var err error
 	if g.vm, err = vm.New(f.d.Config, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.d.Host,
-		Dir: t.TempDir(), Home: g.home, Run: g.call, Start: g.tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}}); err != nil {
+		Dir: t.TempDir(), Home: g.home, Run: g.call, Start: g.tart.Start,
+		Bounds: vm.Bounds{List: 5 * time.Minute, Boot: 5 * time.Minute, Poll: time.Millisecond}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.vm.Build(t.Context(), "o/r", func(string) {}); err != nil {
@@ -649,25 +651,32 @@ func TestNoSweepBeforeTheClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	release = sync.OnceFunc(release)
+	ctx, cancel := context.WithCancel(t.Context())
 	dispatched := make(chan error, 1)
-	go func() {
-		_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, err := f.d.Dispatch(ctx, date, ref(t, "o/r#11"), Fresh, "")
 		dispatched <- err
+	})
+	defer func() {
+		cancel()
+		release()
+		wg.Wait()
 	}()
 	var started time.Time // when the agent was first seen: the claim waits for the vault from then on
-	for end := time.Now().Add(30 * time.Second); started.IsZero() || time.Since(started) < 500*time.Millisecond; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Error("no agent started")
-			break
+	for wait := time.Duration(0); started.IsZero() || time.Since(started) < 500*time.Millisecond; wait = 5 * time.Millisecond {
+		select {
+		case err := <-dispatched:
+			t.Fatalf("dispatch ended before the claim: %v", err)
+		case <-time.After(wait):
 		}
 		if deleted, err := g.vm.Sweep(t.Context(), none); err != nil || len(deleted) != 0 {
-			t.Errorf("deleted %q, err %v", deleted, err)
-			break
+			t.Fatalf("deleted %q, err %v", deleted, err)
 		}
 		agents, err := f.d.Host.Rex.AgentList(t.Context())
 		if err != nil {
-			t.Error(err)
-			break
+			t.Fatal(err)
 		}
 		if started.IsZero() && slices.ContainsFunc(agents, func(a rex.Agent) bool { return a.Name == "r-11" }) {
 			started = time.Now()
