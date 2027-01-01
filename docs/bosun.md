@@ -479,7 +479,9 @@ A harness is checked once for the projects with no environment, named or by defa
 `preflight-<harness>-in-<environment>` and holds that environment's projects alone. The default playpen is
 checked the same way when a project's `isolation` alone puts its runs there: its event is
 `preflight-<harness>-in-default-playpen`, and the report calls it `+sandbox`. A project whose machines would not
-all give its runs the same isolation is held by the environment it names, if any. A `vm`
+all give its runs the same isolation is held by the environment it names, if any. One whose runs may be claimed in different environments, as
+it names several or its `isolation` accepts the default playpen beside the one it names, is held by none once a machine is configured for them: which one a run gets follows from the machine, the issue's labels and its tier, and the worklog's dispatch
+checks that one, and answers with a [wait](#caps) when it fails. Its triages are held by the one that its runs would get here. A `vm`
 environment is checked for harnesses of kind `claude` alone, the only ones it runs. That a project's guests lack
 the harness's program is not a failed check but the wait for a template ([caps](#caps)).
 
@@ -795,7 +797,7 @@ own, `max`, beside these. bosun does not count it: the worklog refuses a `fresh`
 one, before anything is made, and bosun tells that refusal from a failure by its text. The pass then
 prints one line, `dispatch: o/web waits on its environment box: ` and the refusal, which names the
 runs holding the places; it dispatches nothing more into that environment this tick, whatever the
-project, and gives the slot to the next candidate. An unblock is refused alike, and its evidence
+project, nor work of that project with the same tier and `needs:` labels, and gives the slot to the next candidate. An unblock is refused alike, and its evidence
 waits for the next tick. This is an expected skip too: no event, no failed tick.
 
 An environment may also have to be prepared for a project first, as a `vm` whose template for the
@@ -805,7 +807,8 @@ dispatch before anything is made, before it counts the places, and bosun tells i
 wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and
 the refusal, which names the command to run, `worklog environment prepare box o/web` or `worklog environment prepare --machine shirka o/web`; it dispatches
 nothing more of that project into its environment this tick, gives the slot back, and goes on with
-the others, those of the same environment included. It is an expected skip, for a pick and an unblock
+the others, those of the same environment included. Of a project whose runs may be claimed in different environments, with a machine configured for them, it holds back only
+the work of the same tier and needs labels, as the rest may get another environment, and has each that is missing prepared. It is an expected skip, for a pick and an unblock
 alike: no failed tick, no stale-skip clock, no backoff. A triage works in the project's session, so
 it never waits for this. The tick then has it [prepared](#images), unless the worklog's `[prepare] auto` is off: then
 only you end this wait. Either way it raises one `template` [event](#events) per project.
@@ -831,10 +834,12 @@ checkout does not hold back the project's picks, which may go elsewhere.
 The event of a project that the dispatch pass visits closes when `refresh` names no run of it as waiting,
 none of its runs is between two stages (`phase: awaiting`), and one of these holds:
 
-- a dispatch of the project gets past the check. With a pool, it may have gone to another machine than the one the event
+- a dispatch of the project gets past the check, unless the project's runs may be claimed in different environments, with a machine configured for them: the dispatch may have gone into
+  another, and the event closes once the tick finds what it names [prepared](#images), or by one of the next two. With `[prepare] auto = false` no tick looks, so only those two close it: while such a project always has work, its event may
+  go on asking for a command that you have run, and you may close it by hand. With a pool, it may have gone to another machine than the one the event
   names: the next dispatch refused there raises the event again;
 - `refresh` started a rework, response or rebase, listed in the `started` of its result, in the
-  environment the project names now, or, when the event names a machine, in a playpen on that one. What the event waits for is there, though the run may fill the cap. The event's title tells
+  environment the event names, or the project names now when its runs are claimed in one alone, or, when the event names a machine, in a playpen on that one. What the event waits for is there, though the run may fill the cap. The event's title tells
   which by the command in it, so one whose title was edited to hold none stays open here; or
 - the pass looked at all of the project's work and found none waiting for a new agent.
 
@@ -848,7 +853,7 @@ The event stays open, so it may outlast the preparation, while:
   the check, and it may be claimed in another environment, of which a dispatch into the project's
   present one proves nothing;
 - the dispatch pass cannot tell (a full cap, no machine free, a hold, a due ritual, a failure), and
-  `refresh` started no run in the project's present environment;
+  `refresh` started no run in either environment said above;
 - for a project that pass does not visit, `refresh` failed or was held, or an owner's repos could not
   be listed, whoever the project's owner is.
 

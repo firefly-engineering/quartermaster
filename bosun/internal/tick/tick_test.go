@@ -268,8 +268,8 @@ func TestTickPublishHeld(t *testing.T) {
 
 // TestTickTemplateOfARun: a rework, response or rebase that the refresh says waits for its environment raises
 // its project's template event, whatever the dispatch pass finds; the event closes once no run waits,
-// also where that pass does not go, and never on a refresh that failed. A run started in the project's
-// present environment closes it where a full cap keeps that pass from telling.
+// also where that pass does not go, and never on a refresh that failed. A run started in the environment
+// the event names closes it where a full cap keeps that pass from telling.
 func TestTickTemplateOfARun(t *testing.T) {
 	t.Parallel()
 	const (
@@ -330,6 +330,10 @@ func TestTickTemplateOfARun(t *testing.T) {
 			set: func(f *fixture) { f.wl.fail("refresh ", "boom") }},
 		{name: "a full cap", toml: full, read: read(event, working), set: inNear},
 		{name: "a run started fills the cap", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("near") + `}`, close: true, set: inNear},
+		{name: "a run started in another of its environments than bosun is told of", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("near") + `}`, close: true,
+			set: func(f *fixture) {
+				f.wl.on("projects ", `{"projects":[{"repo":"o/web","environment":"far","environment_per_run":true}]}`)
+			}},
 		{name: "a run started, the event's title reworded", toml: full, read: read(reworded, working), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},
 		{name: "a run started in another environment", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("far") + `}`, set: inNear},
 		{name: "a run started, another awaits", toml: full, read: read(event, working, other8), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},

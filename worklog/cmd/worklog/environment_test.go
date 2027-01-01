@@ -116,7 +116,7 @@ environment = "guest"
 [projects."o/bare"]
 [projects."o/good"]
 [projects."p/last"]
-environment = "guest"
+environment = ["open", "guest"]
 [projects."p/open"]
 environment = "open"
 [projects."p/none"]
@@ -183,7 +183,7 @@ func TestEnvironmentPrepareDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const unlisted = "projects.environment is guest: "
+	const unlisted = "projects.environment names guest: "
 	if stdout, _ := runHost(t, h, 0, "environment", "prepare", "--config", cfg, "guest"); strings.Count(stdout, unlisted) != 1 || !strings.Contains(stdout, "-listed") {
 		t.Errorf("stdout %q", stdout)
 	}

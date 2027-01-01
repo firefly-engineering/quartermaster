@@ -50,6 +50,38 @@ func TestFullEnvironmentSaysOneLine(t *testing.T) {
 	}
 }
 
+// TestFullEnvironmentIsTheOneNamed: a project may have runs in another environment than the one bosun is told of. The
+// refusal says which is full: that one's projects wait, with the work refused alike, and those of the other go on.
+func TestFullEnvironmentIsTheOneNamed(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	f.Add(ready("o/a", 2))
+	f.Add(ready("o/b", 3))
+	f.Add(ready("x/y", 4))
+	full := func(id string) error { return errors.New(id + ": " + vocab.EnvironmentAtCap("ship") + " (2/2): ^z-1") }
+	n := &notes{failDisp: map[string]error{}}
+	for _, id := range []string{"a-1", "a-2", "y-4"} {
+		n.failDisp[id] = errors.Join(worklog.ErrFull, full(id))
+	}
+	cfg := boxed(ghCfg(4, "o/a", "o/b", "x/y"), "o/a", "o/b")
+	p := cfg.Projects["x/y"]
+	p.Environment = "ship"
+	cfg.Projects["x/y"] = p
+	out, err := exec(t, n, f, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, "waits on its environment ship") != 1 || strings.Contains(out, "waits on its environment box") || !strings.Contains(out, "dispatched ^b-3 in o/b") {
+		t.Errorf("out:\n%s", out)
+	}
+	r := &run{Pass: Pass{Out: &strings.Builder{}}, cfg: cfg}
+	r.waitsOnEnvironment("o/a", "o/a\ndeep", full("a-1"))
+	if !r.environmentFull("o/a", "o/a\ndeep") || r.environmentFull("o/a", "o/a\nquick") || r.environmentFull("o/b", "o/b\ndeep") || !r.environmentFull("x/y", "x/y\nquick") {
+		t.Errorf("full %v", r.full)
+	}
+}
+
 // TestFullEnvironmentHoldsUnblock: an unblock waits likewise, with no record of it written, and
 // the picks of the environment with it.
 func TestFullEnvironmentHoldsUnblock(t *testing.T) {
@@ -101,6 +133,13 @@ func TestPreflightByEnvironment(t *testing.T) {
 	}
 	if !r.preflightHolds("o/b", tier, "", "") {
 		t.Error("a triage, which always works here, is not held")
+	}
+
+	// Nor is one that gets one of several environments here, which may be another than the failing one.
+	p.Elsewhere, p.EnvironmentPerRun = false, true
+	r.cfg.Projects["o/b"] = p
+	if r.runPreflightHolds("o/b", tier, vocab.Marker{}) || r.runPreflightHolds("o/b", tier, vocab.Marker{Ws: "/w", Machine: "ash"}) {
+		t.Error("a run is held for the failure of an environment that it may not use")
 	}
 }
 

@@ -25,7 +25,7 @@ func movedFixture(t *testing.T, kind string) (*fixture, map[string]*environmentt
 	f.names(config.Environment{Kind: config.KindPlaypen})
 	f.d.Config.Account = minted
 	f.d.Config.Environment["to"] = config.Environment{Kind: kind}
-	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "to"}
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"to"}}
 	f.d.Environment = environment.Set{Default: fakes[""], ByName: map[string]environment.Environment{"box": fakes["box"], "to": fakes["to"]},
 		Name: func(repo, claimed string) string { return f.d.Config.Place(repo, claimed).Name }, Reviews: f.d.Config.ReviewEnvironment}
 	return f, fakes
@@ -97,7 +97,7 @@ func TestClaimRecordsAReviewOwed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f, _ := movedFixture(t, tc.kind)
-			project := config.Project{Environment: "to"}
+			project := config.Project{Environment: config.EnvironmentNames{"to"}}
 			if tc.stage {
 				project.Stages = &config.Stages{Review: &config.ReviewStage{}}
 			}
@@ -168,7 +168,7 @@ func TestMovedRunStaysWhereItWasClaimed(t *testing.T) {
 			needs := []string{environment.NeedNix} // which the run's environment does not allow
 			fakes["box"].SetAllows(environment.Allows{SharedStore: true})
 			fakes[""].SetAllows(environment.Allows{SharedStore: true})
-			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "to", Needs: needs}
+			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"to"}, Needs: needs}
 			ws := filepath.Join(f.root, "o", "r", "issue-11")
 			f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "add", "--name", "issue-11", mkParent(t, ws))
 			f.set(t, "r-11", func(r *record.Record) {
@@ -210,7 +210,7 @@ func TestReviewOfARunMovedToTheHost(t *testing.T) {
 func TestBoxedByTheRecord(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}},
-		Projects: config.Projects{Repos: map[string]config.Project{"o/box": {Environment: "box"}, "o/open": {Environment: "open"}}}}
+		Projects: config.Projects{Repos: map[string]config.Project{"o/box": {Environment: config.EnvironmentNames{"box"}}, "o/open": {Environment: config.EnvironmentNames{"open"}}}}}
 	for _, c := range []struct {
 		ws, claimed string
 		want        bool
@@ -257,7 +257,7 @@ func TestCapCountsTheRecordedEnvironment(t *testing.T) {
 			for _, name := range []string{"box", "to"} {
 				f.d.Config.Environment[name] = config.Environment{Kind: config.KindPlaypen, Max: 1}
 			}
-			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: now}
+			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{now}}
 			f.members(t)
 			f.running(t, "r-1")
 			f.set(t, "r-1", func(r *record.Record) { r.Environment = "box" })

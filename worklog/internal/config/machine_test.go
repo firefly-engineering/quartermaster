@@ -50,7 +50,7 @@ isolation = ["playpen"]
 	for _, c := range []struct {
 		repo             string
 		pool, isolations []string
-		environment      string // EnvironmentOf
+		environment      string // EnvironmentsOf
 		place            string // of a run not claimed yet
 		boxed            bool   // on claude, with no sandbox key
 	}{
@@ -67,7 +67,7 @@ isolation = ["playpen"]
 		if got := cfg.Isolations(c.repo); !slices.Equal(got, c.isolations) {
 			t.Errorf("%s: isolations %q", c.repo, got)
 		}
-		if got, _ := cfg.EnvironmentOf(c.repo); got != c.environment {
+		if got := strings.Join(cfg.EnvironmentsOf(c.repo), " "); got != c.environment {
 			t.Errorf("%s: environment %q", c.repo, got)
 		}
 		if p := cfg.Place(c.repo, ""); p.Name != c.place || p.Boxed("claude") != c.boxed {

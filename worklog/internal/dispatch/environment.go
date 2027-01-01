@@ -19,6 +19,12 @@ import (
 // machine is configured to be this one (config.Config.Machined).
 var ErrFull = errors.New(vocab.EnvironmentFull)
 
+// fullError is ErrFull of the environment it names, which bosun reads in its text.
+type fullError string
+
+func (e fullError) Error() string        { return vocab.EnvironmentAtCap(string(e)) }
+func (e fullError) Is(target error) bool { return target == ErrFull }
+
 // Boxed reports whether the agent of r works inside a boundary: a fresh dispatch's, whose
 // checkout says the project, by config.Config.Place. A session's never does. cfg is the whole
 // configuration: a caller with a part of it is given this function over the whole instead.
@@ -62,8 +68,8 @@ func configured(cfg config.Config, name string) error {
 // Unfit is why a new run of repo on harness cannot work where it would, nil when it can: its
 // environment, one of envs, is not configured, or does not allow what the project needs. The harness matters only for a project with no environment, named or by default.
 func Unfit(cfg config.Config, envs environment.Environments, repo, harness string) error {
-	if name, _ := cfg.EnvironmentOf(repo); name != "" {
-		if err := configured(cfg, name); err != nil {
+	if place := cfg.Place(repo, ""); place.Named() {
+		if err := configured(cfg, place.Name); err != nil {
 			return err
 		}
 	}
@@ -73,10 +79,10 @@ func Unfit(cfg config.Config, envs environment.Environments, repo, harness strin
 // lacking is what of a project's needs the place a run of repo on harness works in does not give, nil
 // for none, on this machine with none configured.
 func lacking(cfg config.Config, envs environment.Environments, repo, harness string) error {
-	name, _ := cfg.EnvironmentOf(repo)
-	kind := kindOf(cfg, repo, harness)
-	where := fmt.Sprintf("its environment %q, of kind %s,", name, kind)
-	if name == "" {
+	place := cfg.Place(repo, "")
+	kind := place.Kind(harness)
+	where := fmt.Sprintf("its environment %q, of kind %s,", place.Name, kind)
+	if !place.Named() {
 		where = "the sandbox of harness " + harness
 	}
 	allows, err := allowed(cfg, envs, repo, kind)
@@ -94,18 +100,6 @@ func lacking(cfg config.Config, envs environment.Environments, repo, harness str
 			strconv.Quote(repo), strings.Join(lacks, ", "), where)
 	}
 	return nil
-}
-
-// kindOf is the kind of environment a new run of repo on harness works in, when the project's
-// environment or the harness's sandbox says.
-func kindOf(cfg config.Config, repo, harness string) string {
-	if name, env := cfg.EnvironmentOf(repo); name != "" {
-		return env.Kind
-	}
-	if cfg.Boxed(repo, harness) {
-		return config.KindPlaypen
-	}
-	return config.KindHost
 }
 
 // allowed is what an environment of kind lets a new run of repo do.
@@ -140,7 +134,7 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 		}
 	}
 	keys := cfg.Projects.Keys()
-	if cfg.Projects.Environment != "" {
+	if cfg.Projects.Environment != nil {
 		keys = append(keys, config.AnyRepo)
 	}
 	for _, key := range keys {
@@ -165,11 +159,20 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 		}
 		if key == config.AnyRepo {
 			for i, err := range errs[before:] {
-				errs[before+i] = fmt.Errorf("a repo that no [projects] table covers (\"*/*\" here), in the default environment %q: %w", cfg.Projects.Environment, err)
+				errs[before+i] = fmt.Errorf("a repo that no [projects] table covers (\"*/*\" here), in the default environment %s: %w", quoted(cfg.Projects.Environment), err)
 			}
 		}
 	}
 	return errs
+}
+
+// quoted is names, for a reader.
+func quoted(names []string) string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = strconv.Quote(name)
+	}
+	return strings.Join(out, " or ")
 }
 
 // harnessesOf is the harnesses with a channel of models inside the perimeter of repo, sorted.
@@ -229,8 +232,8 @@ func (d Dispatcher) admit(ctx context.Context, name string, rec *record.Record) 
 		for i, r := range running {
 			ids[i] = "^" + r.ID
 		}
-		return nil, fmt.Errorf("%s: not dispatched: %w: environment %q is at its cap (%d/%d): %s",
-			id, ErrFull, name, len(running), env.Max, strings.Join(ids, ", "))
+		return nil, fmt.Errorf("%s: not dispatched: %w (%d/%d): %s",
+			id, fullError(name), len(running), env.Max, strings.Join(ids, ", "))
 	}
 	if err := d.unchanged(rec); err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ package vocab
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -62,6 +63,25 @@ const Refused = "it is claimed or finished already"
 // EnvironmentFull is what a fresh dispatch into an environment at its cap says (ADR 0032). bosun
 // finds it in the CLI's error text, to tell work that waits for a place from a failure.
 const EnvironmentFull = "its environment has no room for another run"
+
+// EnvironmentAtCap is the refusal that says EnvironmentFull of the environment called name, up to the count of its runs.
+func EnvironmentAtCap(name string) string {
+	return atCap + strconv.Quote(name) + " is at its cap"
+}
+
+const atCap = EnvironmentFull + ": environment "
+
+// FullEnvironmentIn is the name of the environment that text, a refusal that holds an EnvironmentAtCap, says is
+// full; ok is false when it names none.
+func FullEnvironmentIn(text string) (name string, ok bool) {
+	_, rest, _ := strings.Cut(text, atCap)
+	quoted, err := strconv.QuotedPrefix(rest)
+	if err != nil {
+		return "", false
+	}
+	name, err = strconv.Unquote(quoted)
+	return name, err == nil
+}
 
 // EnvironmentNotReady is what a dispatch says whose environment must be prepared for the project
 // first, by bosun or by the developer (ADR 0032, ADR 0036). bosun finds it as it finds EnvironmentFull.

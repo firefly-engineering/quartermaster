@@ -250,7 +250,7 @@ func readProjects(ctx context.Context, src Sources) (worklog.ProjectConfigs, err
 // config (spec §3, ADR 0024).
 func resolve(cfg *config.Config, pcs worklog.ProjectConfigs) error {
 	cfg.ResolveAccounts(pcs.AccountsFor)
-	cfg.ResolveEnvironments(pcs.EnvironmentFor, pcs.ElsewhereFor)
+	cfg.ResolveEnvironments(pcs.EnvironmentFor, pcs.EnvironmentPerRunFor, pcs.ElsewhereFor)
 	cfg.Triage.FollowupLabel = pcs.FollowupLabel
 	cfg.NeedsLabelPrefix = pcs.NeedsLabelPrefix
 	byRepo := map[string]config.LinearSource{}

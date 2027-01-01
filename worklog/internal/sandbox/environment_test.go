@@ -93,7 +93,7 @@ func TestEnvironments(t *testing.T) {
 	cfg := config.Config{
 		Playpen:     config.Playpen{Command: "playpen"},
 		Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen, Command: "other"}, "open": {Kind: config.KindHost}, "far": {Kind: config.KindVM}},
-		Projects:    config.Projects{Root: "/src", Repos: map[string]config.Project{"o/box": {Environment: "box"}, "o/open": {Environment: "open"}, "o/far": {Environment: "far"}}},
+		Projects:    config.Projects{Root: "/src", Repos: map[string]config.Project{"o/box": {Environment: config.EnvironmentNames{"box"}}, "o/open": {Environment: config.EnvironmentNames{"open"}}, "o/far": {Environment: config.EnvironmentNames{"far"}}}},
 	}
 	envs := Environments(cfg, hosttools.Tools{}, func(command string) Paths { return Paths{Exe: command, System: "aarch64-darwin"} }, nil, "")
 	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other"} {
@@ -134,7 +134,7 @@ func TestHostRemove(t *testing.T) {
 	t.Parallel()
 	dir, agents := t.TempDir(), t.TempDir()
 	cfg := config.Config{Environment: map[string]config.Environment{"open": {Kind: config.KindHost}},
-		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Environment: "open"}}}}
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Environment: config.EnvironmentNames{"open"}}}}}
 	envs := Environments(cfg, hosttools.Tools{}, func(string) Paths { return Paths{Dir: dir, Agents: agents} }, nil, "")
 	trusted := filepath.Join(agents, "qm-o-r-agy", "agy", ".gemini", "antigravity-cli", "settings.json")
 	for _, file := range []string{trusted, filepath.Join(RunDir(dir, "o/r", "issue-1"), "policy.yaml")} {

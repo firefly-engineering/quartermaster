@@ -31,9 +31,9 @@ func TestProjectsRead(t *testing.T) {
 	}
 	d.Config.Projects.Repos = map[string]config.Project{
 		"acme/web": {Linear: &config.LinearTeam{Team: "acme/ENG", Project: &checkout}},
-		"acme/api": {Linear: &config.LinearTeam{Team: "acme/ENG"}, Environment: "open"},
-		"acme/cli": {Workspace: "cli", Environment: "box"},
-		"acme/tui": {Environment: "box", Isolation: []string{config.KindHost}},
+		"acme/api": {Linear: &config.LinearTeam{Team: "acme/ENG"}, Environment: config.EnvironmentNames{"open"}},
+		"acme/cli": {Workspace: "cli", Environment: config.EnvironmentNames{"box"}},
+		"acme/tui": {Environment: config.EnvironmentNames{"box"}, Isolation: []string{config.KindHost}},
 		"work/app": {Workspace: "app"},
 		"work/oss": {Accounts: []string{"claude"}},
 	}
@@ -154,12 +154,44 @@ func TestProjectsReadDefaultEnvironment(t *testing.T) {
 	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}, "pi": {Kind: "omp"}}
 	d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
 	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
-	d.Config.Projects.Environment = "box"
+	d.Config.Projects.Environment = config.EnvironmentNames{"box"}
 	d.Config.Projects.Repos = map[string]config.Project{"o/r": {Workspace: "r"}}
 	out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
 	if err != nil || out.DefaultEnvironment != "box" || !slices.Equal(out.DefaultAccounts, []string{"claude"}) ||
 		len(out.Projects) != 1 || out.Projects[0].Environment != "box" {
 		t.Errorf("%+v, %v", out, err)
+	}
+}
+
+// A project whose runs may be claimed in several environments says so once a machine that offers them is configured, as
+// labels are read only then, and is given the one of a run on this machine.
+func TestProjectsReadSeveralEnvironments(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, nil, false)
+	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}}
+	d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
+	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}}
+	d.Config.Projects.Environment = config.EnvironmentNames{"open", "box"}
+	d.Config.Projects.Repos = map[string]config.Project{"o/both": {}, "o/one": {Environment: config.EnvironmentNames{"box"}}}
+	read := func() ProjectsReadOutput {
+		t.Helper()
+		out, err := d.projectsRead(t.Context(), ProjectsReadInput{})
+		if err != nil || len(out.Projects) != 2 || out.DefaultEnvironment != out.Projects[0].Environment || out.DefaultEnvironmentPerRun != out.Projects[0].EnvironmentPerRun ||
+			out.Projects[1].EnvironmentPerRun {
+			t.Fatalf("%+v, %v", out, err)
+		}
+		return out
+	}
+	if p := read().Projects[0]; p.Environment != "open" || p.EnvironmentPerRun {
+		t.Errorf("with no machine: %+v", p)
+	}
+	d.Config.Machine = map[string]config.Machine{"ash": {Capabilities: []string{config.KindHost}}}
+	if p := read().Projects[0]; p.Environment != "open" || p.EnvironmentPerRun {
+		t.Errorf("on a machine that offers the host alone: %+v", p)
+	}
+	d.Config.Machine = map[string]config.Machine{"ash": {Capabilities: []string{config.KindHost, config.KindPlaypen}}}
+	if p := read().Projects[0]; p.Environment != "open" || !p.EnvironmentPerRun {
+		t.Errorf("on a machine that offers both: %+v", p)
 	}
 }
 

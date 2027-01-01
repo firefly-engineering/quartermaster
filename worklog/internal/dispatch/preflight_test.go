@@ -175,7 +175,7 @@ func TestFreshPassesOverAMissingPlaypen(t *testing.T) {
 	}
 	f.d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen, Command: filepath.Join(bin, "own")}}
 	p := f.d.Config.Projects.Repos["o/r"]
-	p.Environment = "box"
+	p.Environment = config.EnvironmentNames{"box"}
 	f.d.Config.Projects.Repos["o/r"] = p
 	f.d.Config.Playpen.Command = filepath.Join(bin, "default") // here, and not there
 	place := func(want string) {

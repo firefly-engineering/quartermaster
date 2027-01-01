@@ -92,7 +92,7 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 // inBox has owner name an environment of kind playpen, which alone sandboxes its runs.
 func inBox(d *Deps, owner string) {
 	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
-	d.Config.Projects.Wildcards = map[string]config.Project{owner: {Environment: "box"}}
+	d.Config.Projects.Wildcards = map[string]config.Project{owner: {Environment: config.EnvironmentNames{"box"}}}
 }
 
 func testBlockedGrace(t *testing.T, sandboxed func(*Deps)) {

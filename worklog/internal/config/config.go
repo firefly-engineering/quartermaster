@@ -810,9 +810,9 @@ func (ch Channel) Quota(h Harness) quota.Quota {
 // strings, every other key an owner/repo or `<owner>/*` table, and no owner/repo is named as either.
 type Projects struct {
 	Root string // projects.root
-	// Environment is projects.environment, the default environment: the [environment.<name>] of every
-	// project that neither names one nor has an owner that does, one no table covers included. "" is none.
-	Environment string
+	// Environment is projects.environment, the default environments: the [environment.<name>]s of every
+	// project that neither names one nor has an owner that does, one no table covers included. Nil is none.
+	Environment EnvironmentNames
 	Repos       map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
 	Wildcards   map[string]Project // projects."<owner>/*", keyed by owner (ADR 0024)
 	// PrivateOff is the projects whose private tracker main turned off at startup, by owner/repo,
@@ -856,10 +856,10 @@ type Project struct {
 	// Devenv says the project's own flake makes its devshell with devenv, which must be evaluated
 	// impurely: a vm's guest and a container then do. Nil inherits the owner's, else is false (IsDevenv).
 	Devenv *bool `toml:"devenv"`
-	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
-	// the owner's `<owner>/*` table's, else the default one (Projects.Environment), else leaves it to
-	// each harness's sandbox.
-	Environment string `toml:"environment"`
+	// Environment names the [environment.<name>] the project's runs work in (ADR 0032), one of each kind at
+	// most. Nil inherits the owner's `<owner>/*` table's, else the default ones (Projects.Environment), else
+	// leaves it to each harness's sandbox. A level replaces the one it overrides whole.
+	Environment EnvironmentNames `toml:"environment"`
 	// Needs is what a run of the project needs of its machine and its environment, each one of
 	// Config.Capabilities. Nil inherits the owner's; an explicit empty list needs nothing.
 	Needs []string `toml:"needs"`
@@ -867,7 +867,7 @@ type Project struct {
 	// owner's; an explicit empty list is this machine alone, as is none (Config.Pool).
 	Pool []string `toml:"pool"`
 	// Isolation is the kinds of environment the project accepts, in order of preference. Nil inherits
-	// the owner's, unless the project names an environment of its own, else is the kind of Environment
+	// the owner's, unless the project names an environment of its own, else is the kinds of Environment
 	// (Config.Isolations).
 	Isolation []string `toml:"isolation"`
 	// Identity names the [identity.<name>] the project's work is done under on GitHub. Absent, it inherits the
@@ -1027,7 +1027,7 @@ func (p Projects) Project(repo string) Project {
 		if r.Devenv != nil {
 			pr.Devenv = r.Devenv
 		}
-		if r.Environment != "" {
+		if r.Environment != nil {
 			pr.Environment = r.Environment
 		}
 		if r.Needs != nil {
@@ -1039,11 +1039,13 @@ func (p Projects) Project(repo string) Project {
 		if r.Pool != nil {
 			pr.Pool = r.Pool
 		}
-		if r.Isolation != nil || r.Environment != "" {
+		if r.Isolation != nil || r.Environment != nil {
 			pr.Isolation = r.Isolation // an environment of its own says how it is isolated too
 		}
 	}
-	pr.Environment = cmp.Or(pr.Environment, p.Environment)
+	if pr.Environment == nil {
+		pr.Environment = p.Environment
+	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
 		pr.Private = nil
 	}
@@ -1728,7 +1730,7 @@ func validateAccounts(cfg Config) error {
 		}
 		return nil
 	}
-	if name, env := cfg.EnvironmentOf(AnyRepo); env.Kind == KindPlaypen {
+	if name := cfg.EnvironmentFor(AnyRepo, KindPlaypen); name != "" {
 		if err := playpenCan(byDefault, AnyRepo, fmt.Sprintf("the default environment %q", name)); err != nil {
 			return err
 		}
@@ -1740,7 +1742,7 @@ func validateAccounts(cfg Config) error {
 		}
 		if slices.Contains(cfg.Isolations(key), KindPlaypen) {
 			in := "a playpen, which its isolation accepts,"
-			if name, env := cfg.EnvironmentOf(key); env.Kind == KindPlaypen {
+			if name := cfg.EnvironmentFor(key, KindPlaypen); name != "" {
 				in = fmt.Sprintf("its environment %q", name)
 			}
 			if err := playpenCan(at, key, in); err != nil {

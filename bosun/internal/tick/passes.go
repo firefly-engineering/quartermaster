@@ -85,7 +85,7 @@ func (r *run) refreshNote(ctx context.Context, held map[string]bool) error {
 //   - of a project that the dispatch pass does not visit, a switched-off one included, unless an
 //     owner's repos could not be listed, as that may hide a project that the pass visits;
 //   - of one that it visits, when a run among started, those whose agent the refresh started, is in the
-//     project's present environment, or, for an event that names a machine, on that one: what it waits for
+//     environment the event names, or the project's present one when it has one alone, or, for one that names a machine, on that one: what it waits for
 //     is there, though a run that fills the cap keeps the pass from finding out. An event whose title, edited
 //     maybe, does not say what it waits for stays. That pass closes the others, and its raise wins.
 //
@@ -109,7 +109,7 @@ func (r *run) settleTemplates(started []worklog.Started, skipped []string) {
 			if waits.Machine != "" {
 				return s.Repo == repo && s.Machine == waits.Machine
 			}
-			return s.Repo == repo && s.Environment == p.Environment
+			return s.Repo == repo && (s.Environment == waits.Environment || !p.EnvironmentPerRun && s.Environment == p.Environment)
 		})
 	})
 }

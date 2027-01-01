@@ -2,16 +2,21 @@ package dispatch
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/container/containertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // containedAway has o/r, which needs nix, go to a container on shirka, a fake Linux machine.
@@ -42,7 +47,7 @@ func (f *fixture) containedAway(t *testing.T, root string) (*machinetest.Fake, *
 	f.d.Config.Environment = map[string]config.Environment{"ship": {Kind: config.KindContainer, Base: "path:/g#agent"}}
 	f.machine("shirka", func(c *config.Machine) { c.Capabilities = append(c.Capabilities, config.KindContainer) })
 	p := f.d.Config.Projects.Repos["o/r"]
-	p.Environment, p.Isolation, p.Needs = "ship", []string{config.KindContainer}, []string{environment.NeedNix}
+	p.Environment, p.Isolation, p.Needs = config.EnvironmentNames{"ship"}, []string{config.KindContainer}, []string{environment.NeedNix}
 	f.d.Config.Projects.Repos["o/r"] = p
 	return m, docker, here
 }
@@ -106,6 +111,82 @@ func TestFreshInAContainerOnAnotherMachine(t *testing.T) {
 	docker.Start("left", "label=playpen.run=1", "volume="+ws)
 	if left := f.box.Remove(PlacedOf(r, ws)); len(left) != 0 || len(docker.Containers()) != 0 || len(docker.Volumes()) != 1 {
 		t.Errorf("left %q, containers %q, volumes %q", left, docker.Containers(), docker.Volumes())
+	}
+}
+
+// guestsHere is the environments of a test whose vm guest, on this machine, is a fake.
+type guestsHere struct {
+	environment.Environments
+	guest *environmenttest.Fake
+}
+
+func (g guestsHere) For(c environment.Placed) (environment.Environment, error) {
+	if c.Claimed == "guest" {
+		return g.guest, nil
+	}
+	return g.Environments.For(c)
+}
+
+// A project that names an environment for each kind works in guests on this machine and in containers on another, from one
+// pool: a run is claimed in the environment of its machine's kind, and one of them that fails its preflight stops none
+// that the other can take.
+func TestFreshInTheEnvironmentOfItsMachine(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.containedAway(t, "/work")
+	bin := t.TempDir()
+	if err := exectest.WriteScript(filepath.Join(bin, "tart"), "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.d.Host.Env = append(slices.Clone(f.d.Host.Env), "PATH="+command.PathOf(f.d.Host.Env)+string(filepath.ListSeparator)+bin)
+	f.d.Config.Environment["guest"] = config.Environment{Kind: config.KindVM}
+	f.members(t)
+	f.running(t, "r-1")
+	real := f.d.Environment
+	for _, c := range []struct {
+		name      string
+		isolation []string // none is that of the environments, in their order
+		full      string   // a machine at its cap
+		lacks     bool     // the guest cannot start the harness
+		machine   string
+		in        string
+	}{
+		{name: "the first of the pool", machine: "ash", in: "guest"},
+		{name: "by its isolation", isolation: []string{config.KindContainer, config.KindVM}, machine: "ash", in: "guest"},
+		{name: "ash is full", full: "ash", machine: "shirka", in: "ship"},
+		{name: "shirka is full", full: "shirka", machine: "ash", in: "guest"},
+		{name: "the guest fails its preflight", lacks: true, machine: "shirka", in: "ship"},
+		{name: "an isolation leaves the guest out", isolation: []string{config.KindContainer}, machine: "shirka", in: "ship"},
+	} {
+		guest := environmenttest.New(t)
+		guest.SetAllows(environment.Allows{Nix: true})
+		if c.lacks {
+			guest.Lack("glm", []string{"no guest"}, nil)
+		}
+		f.d.Environment = guestsHere{real, guest}
+		f.machine("ash", func(m *config.Machine) { m.Capabilities, m.Max = []string{"macos", "nix", config.KindVM}, 0 })
+		f.machine("shirka", func(m *config.Machine) { m.Max = 0 })
+		if c.full != "" {
+			f.set(t, "r-1", func(r *record.Record) { r.Machine = c.full })
+			f.machine(c.full, func(m *config.Machine) { m.Max = 1 })
+		}
+		p := f.d.Config.Projects.Repos["o/r"]
+		p.Pool, p.Isolation, p.Environment = []string{"ash", "shirka"}, c.isolation, config.EnvironmentNames{"guest", "ship"}
+		f.d.Config.Projects.Repos["o/r"] = p
+		at, err := f.d.place(t.Context(), job{repo: "o/r", rec: f.rec(t, "r-11")}, "")
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		at.release()
+		if at.machine != c.machine || at.claimed != c.in {
+			t.Errorf("%s: placed on %q in %q, want on %q in %q", c.name, at.machine, at.claimed, c.machine, c.in)
+		}
+		for _, err := range CheckEnvironments(f.d.Config, f.d.Environment) {
+			if strings.Contains(err.Error(), `"o/r"`) {
+				t.Errorf("%s: the configuration's check: %v", c.name, err)
+			}
+		}
 	}
 }
 

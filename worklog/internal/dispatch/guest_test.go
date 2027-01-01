@@ -551,7 +551,7 @@ func TestMovedOutOfAGuest(t *testing.T) {
 	g.idle(res.Pane)
 	top := g.work(t, "done.txt")
 	f.d.Config.Environment["to"] = config.Environment{Kind: config.KindPlaypen}
-	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "to"}
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"to"}}
 	set := f.d.Environment.(environment.Set)
 	set.ByName["to"] = environmenttest.New(t)
 	set.Name = func(repo, claimed string) string { return f.d.Config.Place(repo, claimed).Name }
@@ -567,7 +567,7 @@ func TestMovedOutOfAGuest(t *testing.T) {
 		t.Errorf("the checkout has %s, want %s", got, top)
 	}
 
-	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box"}
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: config.EnvironmentNames{"box"}}
 	g.idle(res.Pane)
 	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
 	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), `was not made for environment "box"`) || len(g.all()) != 0 {
