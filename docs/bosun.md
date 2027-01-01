@@ -1529,7 +1529,8 @@ programs.quartermaster.bosun = {
 The timer does not inherit your shell's `PATH`: launchd and systemd start `bosun tick` with a
 bare one. The module gives it `PATH` as the home-manager profile's `bin`
 (`config.home.profileDirectory`), then `extraPath`, then the system defaults
-(`/usr/bin:/bin:/usr/sbin:/sbin`), on both platforms. A tool outside those directories, such as
+(`/usr/bin:/bin:/usr/sbin:/sbin`, then `/run/current-system/sw/bin`, where NixOS keeps the
+system's programs), on both platforms. A tool outside those directories, such as
 Homebrew's `/opt/homebrew/bin`, is found only if its directory is in `extraPath`. Whatever bosun
 runs, a ritual check ([rituals](rituals.md)) included, runs with this `PATH`.
 

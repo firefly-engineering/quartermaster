@@ -17,12 +17,22 @@ import (
 )
 
 // Local is the machine the worklog runs on, with host's programs and their environment.
-func Local(host hosttools.Tools) Machine { return local{host} }
+func Local(host hosttools.Tools) Machine { return local{host, systemPath} }
 
-type local struct{ host hosttools.Tools }
+type local struct {
+	host   hosttools.Tools
+	system []string // systemPath
+}
+
+// NixOSPath is where NixOS keeps the system's programs: its /usr/bin and /bin hold only env and sh.
+const NixOSPath = "/run/current-system/sw/bin"
 
 // systemPath is where a program is looked up after PATH, so a narrow one still has rm and test.
-var systemPath = []string{"/usr/bin", "/bin"}
+var systemPath = []string{"/usr/bin", "/bin", NixOSPath}
+
+// findPrograms is the line of a script that has it find the system's programs after what its PATH holds, as
+// systemPath does.
+const findPrograms = "PATH=${PATH:+$PATH:}/usr/bin:/bin:" + NixOSPath
 
 // Run implements Machine. jj, git and gh are host's own clients, which take no more than a
 // directory and arguments: one with an environment, an input or a bound is refused, as the program
@@ -73,7 +83,7 @@ func (l local) run(ctx context.Context, c Command) ([]byte, error) {
 	if env == nil {
 		env = l.host.Env
 	}
-	path, err := command.LookPath(c.Program, env, systemPath...)
+	path, err := command.LookPath(c.Program, env, l.system...)
 	if err != nil {
 		return nil, err
 	}

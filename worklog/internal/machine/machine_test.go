@@ -221,7 +221,7 @@ func TestRemoteLeftBehind(t *testing.T) {
 	f, _, home := studio(t)
 	c := f.Client()
 	c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
-		if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "rm -rf ") }) {
+		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "; rm -rf ") }) {
 			return nil, &rex.ExitError{Args: args, Stderr: []byte("no server")}
 		}
 		return f.Run(ctx, args...)

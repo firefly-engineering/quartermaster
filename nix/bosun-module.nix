@@ -54,6 +54,8 @@ let
       "/bin"
       "/usr/sbin"
       "/sbin"
+      # NixOS keeps the system's programs here: the directories above hold only env and sh there.
+      "/run/current-system/sw/bin"
     ]
   );
 in
@@ -74,9 +76,10 @@ in
       example = [ "/opt/homebrew/bin" ];
       description = ''
         Directories the timer's `PATH` gains after the home-manager profile's `bin` and before the
-        system defaults (`/usr/bin:/bin:/usr/sbin:/sbin`). Ritual checks and the tools they call
-        run with that `PATH` (docs/rituals.md), so a tool outside those directories needs its
-        directory here. Empty by default.
+        system defaults (`/usr/bin:/bin:/usr/sbin:/sbin`, then NixOS's
+        `/run/current-system/sw/bin`). Ritual checks and the tools they call run with that
+        `PATH` (docs/rituals.md), so a tool outside those directories needs its directory
+        here. Empty by default.
       '';
     };
 

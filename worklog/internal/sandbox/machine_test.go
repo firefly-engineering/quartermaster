@@ -520,6 +520,41 @@ func putThere(t *testing.T, m *machinetest.Fake, path, data string) {
 	}
 }
 
+// A reviewer, whose PATH is the system's alone, has the programs of playpen's floor on a machine with one.
+func TestPrepareReviewerHasFloor(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		floor bool
+		want  string
+	}{"with a floor": {true, hostPath + ":" + floorBin}, "with none": {false, hostPath}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := machinetest.New(map[string]machinetest.Program{"/opt/playpen": answer(map[string]string{"check --policy": ""})})
+			if c.floor {
+				m.Mkdir(floorBin)
+			}
+			env, at := playpenOn(t, m, "/box")
+			p := env.p
+			p.Exe, p.System = "/opt/playpen", "x86_64-linux"
+			review := ReviewDir(p.Dir, at.Repo, at.Name)
+			r := Run{Repo: at.Repo, Name: at.Name, Checkout: at.Path, Review: review, Program: "/opt/agent"}
+			if _, err := p.Prepare(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			b, _, _ := m.File(filepath.Join(filepath.Dir(review), "policy.yaml"))
+			var doc struct {
+				Profiles map[string]profile `yaml:"profiles"`
+			}
+			if err := yaml.Unmarshal(b, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if got := doc.Profiles[r.profile()].Env.Set["PATH"]; got != c.want {
+				t.Errorf("the reviewer's PATH is %v, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // The programs of a launch are those of the run's machine, whatever is on this one, and the minters those
 // of this one, which are never looked for there.
 func TestPreflightThere(t *testing.T) {

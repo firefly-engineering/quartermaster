@@ -11,7 +11,7 @@ import (
 // Tools are the system's programs that fixtures run by name. One that a fixture needs and a host may keep
 // elsewhere than in /usr/bin and /bin is added here.
 var Tools = []string{
-	"cat", "chmod", "cp", "cut", "env", "grep", "head", "ls", "mkdir", "mkfifo", "mv", "readlink",
+	"cat", "chmod", "cp", "cut", "env", "grep", "head", "ln", "ls", "mkdir", "mkfifo", "mv", "readlink",
 	"rm", "sed", "sleep", "stat", "sync", "test", "touch", "uname",
 }
 

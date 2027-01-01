@@ -176,6 +176,7 @@ let
         "/bin"
         "/usr/sbin"
         "/sbin"
+        "/run/current-system/sw/bin"
       ]
     );
   envPath =

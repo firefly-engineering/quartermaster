@@ -278,3 +278,27 @@ the run is not of, until its environment's table is back or its agent ends.
 
 A machine may declare `container`, and a run on another machine may work in one:
 [ADR 0037](0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md).
+
+## Amendment: the system's programs on NixOS (2027-01-01)
+
+On NixOS `/usr/bin` and `/bin` hold only `env` and `sh`, so what fell back on them found nothing
+([#852](https://github.com/firefly-engineering/quartermaster/issues/852)). Where the programs come from depends on the side of the
+boundary:
+
+- **Inside a playpen, from playpen's own floor**: the `PATH` ends with the `bin` of the
+  [floor its NixOS module installs](https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0023-the-floor-on-a-non-fhs-host-is-a-declared-closure.md),
+  on a machine that has it. playpen grants that floor on every launch, so nothing more is granted.
+- **Outside, from `/run/current-system/sw/bin`**: the lookup of a program after `PATH`, the scripts run on a machine and the
+  bosun timer end with it. It comes last, so a host that found a program before finds the same one.
+
+Refused:
+
+- **A list of directories per machine, in the config.** NixOS keeps them in one known place, so each developer would write the same
+  value, and a run would fail where it was forgotten.
+- **`/run/current-system/sw/bin` inside the boundary too.** Its programs are links into the store, and the floor grants the store
+  paths of playpen's own coreutils and `sh` alone, which may be others.
+- **A pinned set of tools that the sandbox grants.** It would be a second floor, kept here beside the one playpen has.
+
+The costs: **a reviewer on NixOS has coreutils and `sh`, but no `grep`, `sed`, `find` or `awk`**, until playpen's floor has them. And
+**only the module's floor is supported**: on a machine whose `PLAYPEN_FLOOR` names another, playpen grants that one, and the `PATH`
+does not have its `bin`. The floor's path is playpen's own and is copied here, as playpen documents no command that reports it.

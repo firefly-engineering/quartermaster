@@ -2560,7 +2560,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      plain `path:`, is not cached); one that fails to resolve fails the dispatch with nix's
      reason. Several devshells' closures and `PATH`s are joined in order, §3's `always` entries
      last. A run whose devshells' `PATH`, the system directories left out (macOS's `/usr/bin/git`
-     is a shim that fails inside the sandbox), then holds no executable `jj` for a jj project, or
+     is a shim that fails inside the sandbox; NixOS's `/run/current-system/sw/bin` and the floor's
+     `bin` below are left out too), then holds no executable `jj` for a jj project, or
      no `git` for a git project or a clone, fails here, naming the tool and `always`: nothing is
      launched, the checkout stays and the record is not moved. A reviewer's run skips all of this:
      it gets no devshell, so none is looked for, built or checked, and no jj or git config below,
@@ -2580,7 +2581,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      refused before anything is made, [ADR 0025]), the closure, the
      harness's program (by absolute path, and with its closure when it is in the nix store, [§3]) and the generated config files as its toolchain, a persistent shared
      area `home`, and the environment `PATH` (the devshell's, none for a reviewer, then
-     `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
+     `/usr/bin:/bin:/usr/sbin:/sbin`, then, on a machine that has it, the `bin` of the
+     [floor playpen's NixOS module installs](https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0023-the-floor-on-a-non-fhs-host-is-a-declared-closure.md), `/run/current-system/sw/share/playpen/floor/bin`, which holds coreutils
+     and `sh` but no `grep`: NixOS has only `env` and `sh` in the others. A floor that `PLAYPEN_FLOOR` names instead, which
+     playpen takes first, is not supported: its `bin` is not added, [ADR 0033]), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
      `JJ_CONFIG`, `PAGER=cat`, `GIT_PAGER=cat`, `JJ_PAGER=cat`, `GH_PAGER=cat`,
      `GH_PROMPT_DISABLED=1` (so `jj`, `git` and `gh` never wait on a pager or an interactive
      prompt inside the sandbox, for workers, reviewers and stages on either harness kind) and, for

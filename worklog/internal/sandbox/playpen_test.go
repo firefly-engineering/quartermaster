@@ -22,6 +22,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 )
 
 // fakeNix writes a nix that logs each call to the returned file and answers a devshell whose
@@ -75,7 +76,7 @@ func rootsOf(t *testing.T, r Run) []root {
 // policyOf is policy with r's roots on this machine.
 func policyOf(t *testing.T, name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
 	t.Helper()
-	return policy(name, r, rootsOf(t, r), c, exe, wrapDir, jjConfig, gitConfig)
+	return policy(name, r, rootsOf(t, r), c, hostPath, exe, wrapDir, jjConfig, gitConfig)
 }
 
 func calls(t *testing.T, log string) []string {
@@ -975,6 +976,22 @@ func TestMissingTool(t *testing.T) {
 	} {
 		if got, err := missingTool(t.Context(), local(), c.path, []string{c.tool}); err != nil || got != c.want {
 			t.Errorf("missingTool(%q, %s) = %q, want %q", c.path, c.tool, got, c.want)
+		}
+	}
+}
+
+// NixOS's own directories are the system's too: the one a dispatch outside the boundary has, and the floor's.
+func TestMissingToolOnNixOS(t *testing.T) {
+	t.Parallel()
+	m := machinetest.New(nil)
+	for _, dir := range []string{machine.NixOSPath, floorBin, "/shell/bin"} {
+		putThere(t, m, dir+"/jj", "")
+	}
+	for path, want := range map[string]string{
+		machine.NixOSPath: "jj", floorBin: "jj", machine.NixOSPath + "/:" + floorBin: "jj", floorBin + ":/shell/bin": "",
+	} {
+		if got, err := missingTool(t.Context(), m, path, []string{"jj"}); err != nil || got != want {
+			t.Errorf("missingTool(%q) = %q, %v, want %q", path, got, err, want)
 		}
 	}
 }

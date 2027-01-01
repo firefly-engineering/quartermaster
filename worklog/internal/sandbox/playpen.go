@@ -241,9 +241,13 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, byAbsolutePath(err)
 		}
 	}
-	found, err := machine.Look(ctx, m, filepath.Join(r.Checkout, ".git"))
+	found, err := machine.Look(ctx, m, filepath.Join(r.Checkout, ".git"), floorBin)
 	if err != nil {
 		return nil, err
+	}
+	systemPath := hostPath
+	if found[1].Dir {
+		systemPath += ":" + floorBin
 	}
 	jjRepo, clone := checkout.IsJJ(r.Project), found[0].Dir
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
@@ -312,7 +316,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc, err := policy(profile, r, granted, cl, exe, wrapDir, jjConfig, gitConfig)
+	doc, err := policy(profile, r, granted, cl, systemPath, exe, wrapDir, jjConfig, gitConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +475,7 @@ func (c closureOf) union(o closureOf) closureOf {
 // an executable; "" when each has one. The system's git is Apple's shim on macOS, which fails
 // inside the sandbox.
 func missingTool(ctx context.Context, m machine.Machine, path string, tools []string) (string, error) {
-	system := filepath.SplitList(hostPath)
+	system := append(filepath.SplitList(hostPath), floorBin, machine.NixOSPath)
 	dirs := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool {
 		return !filepath.IsAbs(dir) || slices.Contains(system, filepath.Clean(dir))
 	})
@@ -908,9 +912,17 @@ const (
 	githubMinter = "github"
 )
 
-// hostPath is what follows the devshells' PATH, and all of a reviewer's: the OS's own directories,
-// which the floor grants.
+// hostPath is what follows the devshells' PATH, and all of a reviewer's, but for floorBin: the OS's own
+// directories, which the floor grants.
 const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// floorBin is where playpen's NixOS module puts the system's programs its floor grants, coreutils and sh: the
+// directories of hostPath hold only env and sh there. machine.NixOSPath is no use inside the boundary, as the floor
+// grants the store paths of these alone. Only the module's floor is supported: on a machine whose PLAYPEN_FLOOR names
+// another, playpen grants that one instead, and its bin is not looked for. The path is playpen's own, its src/floor.rs
+// and ADR 0023:
+// https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0023-the-floor-on-a-non-fhs-host-is-a-declared-closure.md
+const floorBin = "/run/current-system/sw/share/playpen/floor/bin"
 
 // roots are the directories r's policy grants, read-write: its checkout, and for a workspace
 // the store it shares with the main checkout, less what git and jj run programs from
@@ -962,8 +974,9 @@ func (r Run) roots(ctx context.Context, m machine.Machine) ([]root, error) {
 // data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
 // on the session phantom (agyRoutes) with the account's model minter. A run in a container is granted wrapDir, which
-// holds its launch script and identity, as its whole toolchain, and its PATH is the image's.
-func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
+// holds its launch script and identity, as its whole toolchain, and its PATH is the image's. Any other's PATH is
+// that of c, then systemPath, the machine's own directories.
+func policy(name string, r Run, granted []root, c closureOf, systemPath, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
 	agy := r.agy()
 	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+4)
 	for _, p := range c.Paths {
@@ -980,9 +993,9 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 	if wrapDir != "" {
 		toolchain = append(toolchain, root{Path: wrapDir})
 	}
-	path := hostPath
+	path := systemPath
 	if c.PATH != "" {
-		path = c.PATH + ":" + hostPath
+		path = c.PATH + ":" + systemPath
 	}
 	minters, routes := r.authenticated()
 	envSet := map[string]any{
