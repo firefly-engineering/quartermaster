@@ -238,7 +238,7 @@ path was not enough to start it ([#833](https://github.com/firefly-engineering/q
   shell's last `exec` of a literal path are read. So a store wrapper whose closure is not known does fail the machine, as its interpreter is
   another store path, and the failure says why the closure is not known. The cost: an interpreter that a project's devshell or playpen's own
   floor would have granted fails it too, until nix there answers or `sandbox_toolchain` names the path. On this machine it stays a warning,
-  as failing would hold work that runs today.
+  as failing would hold work that runs today. (Narrowed below for a generated launch script's interpreter.)
 - **A shell parser reads the script** (`mvdan.cc/sh`), a dependency of the `worklog` binary only: the quoting and expansion rules decide whether a machine is
   failed, and are not ours to keep.
 
@@ -302,3 +302,19 @@ Refused:
 The costs: **a reviewer on NixOS has coreutils and `sh`, but no `grep`, `sed`, `find` or `awk`**, until playpen's floor has them. And
 **only the module's floor is supported**: on a machine whose `PLAYPEN_FLOOR` names another, playpen grants that one, and the `PATH`
 does not have its `bin`. The floor's path is playpen's own and is copied here, as playpen documents no command that reports it.
+
+## Amendment: a generated launch script's interpreter fails preflight on this machine too (2027-01-01)
+
+A playpen launch that runs a script quartermaster writes (such as `agy-phantom` for antigravity,
+[#857](https://github.com/firefly-engineering/quartermaster/issues/857)) starts with `#!/bin/sh`, which on
+NixOS leads into `/nix/store` and is not granted by playpen's floor.
+
+- **What quartermaster generates, it grants.** A playpen launch resolves each generated script's
+  interpreter on the launch machine, grants its resolved path when it lies outside system directories, and
+  grants its nix store closure when it leads into `/nix/store`, with no `sandbox_toolchain` needed.
+- **Preflight fails on this machine too** when that interpreter cannot be resolved or leads into
+  `/nix/store` with an unknown closure not already granted by the launch (as by `sandbox_toolchain`),
+  narrowing "on this machine it stays a warning" in the store-closure amendment above. Unlike a harness's
+  own wrapper—whose interpreter a project's devshell may grant—a generated launch script's `#!` runs on the
+  host before any devshell, and an ungranted store interpreter stops the launch outright on this machine
+  just as it does on another. Naming its store path in `sandbox_toolchain` still mends an unknown closure.

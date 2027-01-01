@@ -125,25 +125,29 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 		}
 		return path, true
 	}
-	if exe, ok := need(launch, "program", program); ok {
-		granted := append([]string{exe}, toolchain...)
-		var its storeNeed
-		for i, path := range slices.Clone(granted) {
-			n, err := launch.needs(path)
-			if err != nil {
-				fail("what %s needs of the nix store cannot be asked: %v", path, err)
-				continue
-			}
-			if n.unknown != nil {
-				warn("what %s needs of the nix store is not known, and must lie under %s, or the launch is refused: %v", path, key, n.unknown)
-			}
-			if granted = append(granted, n.paths...); n.real != "" {
-				granted = append(granted, n.real) // playpen follows the links of what it grants
-			}
-			if i == 0 {
-				its = n
-			}
+	granted := slices.Clone(toolchain)
+	exe, hasExe := need(launch, "program", program)
+	if hasExe {
+		granted = append([]string{exe}, granted...)
+	}
+	var its storeNeed
+	for i, path := range slices.Clone(granted) {
+		n, err := launch.needs(path)
+		if err != nil {
+			fail("what %s needs of the nix store cannot be asked: %v", path, err)
+			continue
 		}
+		if n.unknown != nil {
+			warn("what %s needs of the nix store is not known, and must lie under %s, or the launch is refused: %v", path, key, n.unknown)
+		}
+		if granted = append(granted, n.paths...); n.real != "" {
+			granted = append(granted, n.real) // playpen follows the links of what it grants
+		}
+		if hasExe && i == 0 {
+			its = n
+		}
+	}
+	if hasExe {
 		head, err := launch.head(exe)
 		runs := scriptRuns(head)
 		ungranted := slices.DeleteFunc(slices.Clone(runs), func(path string) bool {
@@ -181,9 +185,9 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 			fail("what %s's interpreter %s needs of the nix store cannot be asked: %v", s.name, interp, err)
 		case n.real == "":
 			fail("%s's interpreter %s does not resolve", s.name, interp)
-		case n.unknown != nil:
-			fail("%s's interpreter %s (%s) is in the nix store, whose closure would not be granted (%v): %s",
-				s.name, interp, n.real, n.unknown, storeMend(n.unknown))
+		case n.unknown != nil && !under(n.real, granted):
+			fail("%s's interpreter %s (%s) is in the nix store, whose closure would not be granted (%v): %s, or name the path in %s",
+				s.name, interp, n.real, n.unknown, storeMend(n.unknown), key)
 		}
 	}
 	need(launch, "tool", "nix")
