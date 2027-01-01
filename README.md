@@ -227,6 +227,48 @@ script whose interpreter, or the program it ends by running, is not granted is a
 runs the same check before it makes a checkout, and bosun runs it at the start of every tick
 ([preflight](docs/bosun.md#preflight)).
 
+## Runs on another machine
+
+A second machine is reached only through its rex server
+([ADR 0033](docs/adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md)). Run `worklog preflight` after each step:
+it checks that a declared machine answers, its `workspace_root` and capabilities, not `git` or `jj`; a failure reads
+`machine shirka: its workspace_root … is not a directory there` ([§6](docs/spec.md#6-mcp-tools)).
+
+1. **There:** a rex server serving file copies (restart an older one if they fail), `git`, `jj` for a jj project, and
+   `nix`, `playpen` and the harness on its rex tabs' `PATH`. Or give the last two absolute paths: `playpen_command` in
+   `[machine.<name>]` and `sandbox_command` in `[machine.<name>.harness.<harness>]`. Nix store wrappers are granted their
+   closures. NixOS needs [playpen's module](https://github.com/firefly-engineering/playpen/blob/main/docs/install.md#nix).
+   Create `workspace_root` there (absolute path), away from your checkouts; runs use `<root>/<owner>/<repo>/<name>`
+   ([§3](docs/spec.md#3-configuration), [§9.2](docs/spec.md#92-task_dispatch)).
+2. **Here:** once the other has a `[machine.<name>]`, give this one a table, so its `max` (all runs) and `max_by`
+   (one isolation) cap runs here. This machine's table holds for every project with no `pool`: list every capability they
+   use ([§3](docs/spec.md#3-configuration)).
+3. **A project** goes there by `pool` and `isolation`; `needs:<capability>` issue labels ask for capabilities. The
+   account needs both minters, run here ([§3](docs/spec.md#3-configuration)).
+4. **Devshell:** the project's own, if used, must be built there first, by bosun or
+   `worklog environment prepare --machine shirka <owner/repo>` ([§3](docs/spec.md#3-configuration)).
+5. **Tokens:** only bosun's timer or `worklog renew` renews a playpen run's
+   ([§9.2](docs/spec.md#92-task_dispatch)).
+
+```toml
+harness.claude = { kind = "claude" }
+account.claude = { model_minter = ["my-model-minter"], github_minter = ["my-github-minter"] }
+[machine.ash]                               # this machine
+capabilities = ["macos", "nix", "playpen", "host", "claude"]
+max = 3
+[machine.shirka]
+rex = "shirka"                              # rex host label; none here
+workspace_root = "/home/you/quartermaster"
+capabilities = ["linux", "nix", "playpen", "claude"]
+[projects."you/thing"]
+pool = ["ash", "shirka"]
+isolation = ["playpen"]
+```
+
+Leave shirka's `quartermaster commands` workspace alone: the worklog runs commands there
+([§9.2](docs/spec.md#92-task_dispatch)). No `vm` goes there yet; `nix` in the boundary needs a `container`
+([§3](docs/spec.md#3-configuration), [ADR 0037](docs/adr/0037-a-container-is-a-kind-of-environment-that-playpen-supervises.md)).
+
 ## Install
 
 The flake exports, for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`

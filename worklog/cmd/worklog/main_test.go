@@ -21,6 +21,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 
+	"github.com/firefly-engineering/quartermaster"
 	"github.com/firefly-engineering/quartermaster/docs"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
@@ -1464,21 +1465,40 @@ func TestConfigCheck(t *testing.T) {
 // nothing to warn of.
 func TestConfigCheckSpecExample(t *testing.T) {
 	t.Parallel()
-	var example string
-	_ = ast.Walk(goldmark.New().Parser().Parse(text.NewReader(docs.Spec)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		b, ok := n.(*ast.FencedCodeBlock)
-		if !ok || !entering || string(b.Language(docs.Spec)) != "toml" {
-			return ast.WalkContinue, nil
-		}
-		example = string(b.Lines().Value(docs.Spec))
-		return ast.WalkStop, nil
-	})
+	example := firstTOML(docs.Spec)
 	if !strings.Contains(example, "\n[environment.box]") {
 		t.Fatalf("not the example config of §3:\n%s", example)
 	}
 	if code, stderr := checkConfig(t, example); code != 0 || stderr != "" {
 		t.Errorf("code %d, stderr %q", code, stderr)
 	}
+}
+
+// The README's example of two machines is one that `config check` passes, with nothing to warn of. It
+// is a part of a developer's config, so the notice of a key it has no reason to state is let through.
+func TestConfigCheckReadmeExample(t *testing.T) {
+	t.Parallel()
+	example := firstTOML(quartermaster.README)
+	if !strings.Contains(example, "[machine.") {
+		t.Fatalf("not the example config of two machines:\n%s", example)
+	}
+	if code, stderr := checkConfig(t, example); code != 0 || strings.Contains(stderr, "warning:") {
+		t.Errorf("code %d, stderr %q", code, stderr)
+	}
+}
+
+// firstTOML is the first toml block of the markdown src, "" when it has none.
+func firstTOML(src []byte) string {
+	var block string
+	_ = ast.Walk(goldmark.New().Parser().Parse(text.NewReader(src)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		b, ok := n.(*ast.FencedCodeBlock)
+		if !ok || !entering || string(b.Language(src)) != "toml" {
+			return ast.WalkContinue, nil
+		}
+		block = string(b.Lines().Value(src))
+		return ast.WalkStop, nil
+	})
+	return block
 }
 
 // `config check` refuses what a dispatch would: each project whose environment lacks what it
