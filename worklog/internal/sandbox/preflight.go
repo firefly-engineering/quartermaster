@@ -87,11 +87,12 @@ func once[T any](f func(string) (T, error)) func(string) (T, error) {
 }
 
 // lacks is what a sandboxed launch of harness lacks, one line each, none when it lacks nothing: the harness's program,
+// the interpreter of any generated launch script (unresolved or with an unknown nix store closure, on any machine),
 // nix, command, the environment's playpen, and the program of each minter of its account. It is of a launch on the machine
 // called on, "" for this one, with its programs looked for in launch, and the minters', which run on this
 // machine whatever the run's is, in here. Nothing is started but nix, asked what a store path needs, and nothing is minted or fetched.
 //
-// A program that is a script is a warning, as what it runs must be granted too and is not all known, unless it is in the
+// A harness program that is a script is a warning, as what it runs must be granted too and is not all known, unless it is in the
 // nix store, whose closure is. On another machine it is a failure when it runs what neither the launch nor the system is known to
 // grant; here it stays a warning, as a devshell's closure may hold that, which only a launch knows.
 func lacks(cfg config.Config, command, on, harness string, launch, here programs) (failures, warnings []string) {
@@ -147,6 +148,27 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 			its = n
 		}
 	}
+	for _, s := range playpenScripts(cfg.Harness[harness].Kind) {
+		interp, ok := need(launch, s.name+"'s interpreter", s.interpreter)
+		if !ok {
+			continue
+		}
+		n, err := launch.needs(interp)
+		if err != nil {
+			fail("what %s's interpreter %s needs of the nix store cannot be asked: %v", s.name, interp, err)
+			continue
+		}
+		grants, complete := scriptGrants(n)
+		granted = append(granted, grants...)
+		if !complete {
+			if n.unknown != nil {
+				fail("%s's interpreter %s (%s) is in the nix store, whose closure is not known (%v): %s",
+					s.name, interp, n.real, n.unknown, storeMend(n.unknown))
+			} else {
+				fail("%s's interpreter %s does not resolve", s.name, interp)
+			}
+		}
+	}
 	if hasExe {
 		head, err := launch.head(exe)
 		runs := scriptRuns(head)
@@ -172,22 +194,6 @@ func lacks(cfg config.Config, command, on, harness string, launch, here programs
 			}
 		case !its.inStore() || its.unknown != nil || len(ungranted) > 0:
 			warn("program %s is a script: what it runs must lie under %s, or the launch is refused", exe, key)
-		}
-	}
-	for _, s := range playpenScripts(cfg.Harness[harness].Kind) {
-		interp, ok := need(launch, s.name+"'s interpreter", s.interpreter)
-		if !ok {
-			continue
-		}
-		n, err := launch.needs(interp)
-		switch {
-		case err != nil:
-			fail("what %s's interpreter %s needs of the nix store cannot be asked: %v", s.name, interp, err)
-		case n.real == "":
-			fail("%s's interpreter %s does not resolve", s.name, interp)
-		case n.unknown != nil && !under(n.real, granted):
-			fail("%s's interpreter %s (%s) is in the nix store, whose closure would not be granted (%v): %s, or name the path in %s",
-				s.name, interp, n.real, n.unknown, storeMend(n.unknown), key)
 		}
 	}
 	need(launch, "tool", "nix")

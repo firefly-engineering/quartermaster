@@ -299,9 +299,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			if err != nil {
 				return nil, fmt.Errorf("asking what %s's interpreter %s needs of the nix store: %w", s.name, s.interpreter, err)
 			}
-			cl = cl.union(closureOf{Paths: n.paths})
-			if n.real != "" && !under(n.real, systemDirs) && !under(n.real, cl.Paths) && !under(n.real, r.Toolchain) && n.real != exe {
-				extra = append(extra, n.real)
+			grants, _ := scriptGrants(n)
+			for _, g := range grants {
+				if !under(g, cl.Paths) && !under(g, r.Toolchain) && !under(g, extra) && g != exe {
+					extra = append(extra, g)
+				}
 			}
 		}
 	}

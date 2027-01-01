@@ -313,8 +313,11 @@ NixOS leads into `/nix/store` and is not granted by playpen's floor.
   interpreter on the launch machine, grants its resolved path when it lies outside system directories, and
   grants its nix store closure when it leads into `/nix/store`, with no `sandbox_toolchain` needed.
 - **Preflight fails on this machine too** when that interpreter cannot be resolved or leads into
-  `/nix/store` with an unknown closure not already granted by the launch (as by `sandbox_toolchain`),
-  narrowing "on this machine it stays a warning" in the store-closure amendment above. Unlike a harness's
-  own wrapper—whose interpreter a project's devshell may grant—a generated launch script's `#!` runs on the
-  host before any devshell, and an ungranted store interpreter stops the launch outright on this machine
-  just as it does on another. Naming its store path in `sandbox_toolchain` still mends an unknown closure.
+  `/nix/store` with an unknown closure, narrowing "on this machine it stays a warning" in the
+  store-closure amendment above. `playpen` runs `agy-phantom` inside the boundary under the launch's
+  policy, which for a worker also holds the devshell's closure, so a devshell holding the same bash
+  store path would grant it; however, preflight cannot know any project's devshell, a reviewer gets
+  none, and the script is quartermaster's own, so failing preflight is preferred—at the cost of holding
+  back some worker launches whose devshell would happen to grant it. Only having nix answer for the
+  store closure clears an unknown closure: naming the interpreter or its store path in
+  `sandbox_toolchain` adds no library such as glibc.

@@ -36,6 +36,27 @@ func playpenScripts(kind string) []launchScript {
 	return nil
 }
 
+// scriptGrants is what a playpen launch grants for a generated script's interpreter whose storeNeed
+// is n, and whether those grants are complete. A path under systemDirs needs no grant of its own
+// (playpen's floor covers it); one in the nix store needs its whole closure, so an unknown closure
+// grants nothing and is incomplete; any other resolved path is granted as itself; an unresolved path
+// is incomplete.
+func scriptGrants(n storeNeed) (paths []string, complete bool) {
+	switch {
+	case n.real == "":
+		return nil, false
+	case n.inStore():
+		if n.unknown != nil {
+			return nil, false
+		}
+		return n.paths, true
+	case under(n.real, systemDirs):
+		return nil, true
+	default:
+		return []string{n.real}, true
+	}
+}
+
 // storeDir holds nix's store paths, each a name of its own.
 const storeDir = "/nix/store/"
 

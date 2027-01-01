@@ -218,10 +218,11 @@ the default (`[projects] environment`), or, with neither, a harness with the dep
 - `nix`, which builds the project's devshell closure;
 - playpen (the environment's `command`, else `playpen.command`; on another machine `[machine.<name>] playpen_command`, else that command, an
   absolute one by its name);
-- the program of the account's `model_minter` and `github_minter`.
+- the program of the account's `model_minter` and `github_minter`;
+- the interpreter of any launch script quartermaster generates for the run (`/bin/sh` for `agy-phantom` in a playpen, or for the token wrapper on another machine's bare host), which must resolve to an executable file and, in a playpen when it leads into `/nix/store`, have a known closure (granted automatically, with no `sandbox_toolchain` needed).
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it
-with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. With a `vm` or a `container` environment configured, it checks the same for a reviewer in the default playpen. A program that is
+with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. With a `vm` or a `container` environment configured, it checks the same for a reviewer in the default playpen. A harness's own program that is
 a script gets a `warning:` line, which fails nothing, unless it is in the nix store and its closure is known. On another machine, a
 script whose interpreter, or the program it ends by running, is not granted is a failure. The check only reads files, and asks nix for the closure of a program in its store, so it checks no login, no minter's output and no network. A `fresh` dispatch
 runs the same check before it makes a checkout, and bosun runs it at the start of every tick
