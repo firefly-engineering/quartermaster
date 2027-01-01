@@ -88,6 +88,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `docs/examples/container/flake.nix` | the spec's example of a container image's flake, evaluated by the flake check `container` |
 | `docs/examples/guest/flake.nix` | the spec's example of a guest flake, evaluated by the flake check `guest` |
 | `docs/embed.go` | embeds documentation for tests that validate documented examples |
+| `readme.go` | embeds the README for the test that loads its documented example |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
 | `nix/` | package, skill bundle, home-manager module, guest and image builders for vm and container environments, and checks |
 

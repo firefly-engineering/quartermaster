@@ -34,7 +34,7 @@ var packageRoots = []string{"bosun", "internal", "worklog"}
 //go:embed AGENTS.md
 var agentsMD []byte
 
-//go:embed bosun worklog internal skills docs/embed.go docs/examples nix .claude-plugin/plugin.json
+//go:embed bosun worklog internal skills readme.go docs/embed.go docs/examples nix .claude-plugin/plugin.json
 var repoFS embed.FS
 
 func TestAgentsLayout(t *testing.T) {
